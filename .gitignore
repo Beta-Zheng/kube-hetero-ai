@@ -1,0 +1,11 @@
+config.env
+.env
+__pycache__/
+*.pyc
+bin/
+.venv/
+sim/
+docs/*.md
+docs/notes/
+
+

@@ -1,0 +1,14 @@
+{
+  "online_requests": 60,
+  "online_ttft_p50_ms": 120.61,
+  "online_ttft_p99_ms": 965.59,
+  "online_output_tps": 142.8,
+  "offline_requests": 28,
+  "offline_output_tps": 177.71,
+  "hardware_snapshot": {
+    "hetero_gpu_util_ratio": 0.68,
+    "hetero_gpu_mem_used_bytes": 30670848000.0,
+    "hetero_gpu_mem_total_bytes": 68719476736.0,
+    "hetero_gpu_power_watts": 193.0
+  }
+}

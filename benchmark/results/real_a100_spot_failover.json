@@ -1,0 +1,58 @@
+{
+  "killed_pids": [
+    4645,
+    5066
+  ],
+  "pre_kill_gpu_snapshot": {
+    "gpu_name": "NVIDIA A100-SXM4-40GB",
+    "gpu_util_pct": 0.0,
+    "mem_used_mib": 33506.0,
+    "mem_total_mib": 40960.0,
+    "power_watts": 49.93
+  },
+  "post_kill_gpu_snapshot": {
+    "gpu_name": "NVIDIA A100-SXM4-40GB",
+    "gpu_util_pct": 0.0,
+    "mem_used_mib": 6.0,
+    "mem_total_mib": 40960.0,
+    "power_watts": 64.64
+  },
+  "fault_detection": {
+    "fault_detection_ms": 161.52,
+    "first_failure_detail": "ConnectError"
+  },
+  "inflight_sse_streams": [
+    {
+      "stream_id": 0,
+      "partial_chunks_received": 21,
+      "error_type": "RemoteProtocolError",
+      "error_detail": "peer closed connection without sending complete message body (incomplete chunked read)",
+      "duration_ms": 483.92,
+      "closed_cleanly": true
+    },
+    {
+      "stream_id": 1,
+      "partial_chunks_received": 21,
+      "error_type": "RemoteProtocolError",
+      "error_detail": "peer closed connection without sending complete message body (incomplete chunked read)",
+      "duration_ms": 475.97,
+      "closed_cleanly": true
+    },
+    {
+      "stream_id": 2,
+      "partial_chunks_received": 21,
+      "error_type": "RemoteProtocolError",
+      "error_detail": "peer closed connection without sending complete message body (incomplete chunked read)",
+      "duration_ms": 475.56,
+      "closed_cleanly": true
+    },
+    {
+      "stream_id": 3,
+      "partial_chunks_received": 21,
+      "error_type": "RemoteProtocolError",
+      "error_detail": "peer closed connection without sending complete message body (incomplete chunked read)",
+      "duration_ms": 482.97,
+      "closed_cleanly": true
+    }
+  ]
+}

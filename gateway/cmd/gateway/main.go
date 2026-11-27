@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/charm/kube-hetero-ai/gateway/internal/config"
+	"github.com/charm/kube-hetero-ai/gateway/internal/meter"
+	"github.com/charm/kube-hetero-ai/gateway/internal/proxy"
+	"github.com/charm/kube-hetero-ai/gateway/internal/router"
+	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	cfg := config.Load()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	rdb := redis.NewClient(&redis.Options{
+		Addr:         cfg.RedisAddr,
+		PoolSize:     64,
+		MinIdleConns: 8,
+	})
+	defer rdb.Close()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Fatalf("redis ping failed (%s): %v", cfg.RedisAddr, err)
+	}
+
+	redisMeter := meter.NewRedisMeter(rdb)
+	ledger, err := meter.NewLedger(ctx, cfg.PostgresDSN, redisMeter)
+	if err != nil {
+		log.Fatalf("postgres ledger init failed: %v", err)
+	}
+	defer ledger.Close()
+
+	go ledger.RunFlushLoop(ctx)
+
+	registry := router.NewDiscoveryRegistry(cfg.Backends, cfg.PollInterval)
+	go registry.Start(ctx)
+
+	scorer := router.NewScorer()
+	handler := proxy.NewHandler(cfg, registry, scorer, redisMeter, ledger)
+
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.Use(gin.Recovery())
+
+	r.GET("/healthz", handler.Healthz)
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	r.GET("/v1/models", handler.ListModels)
+	r.POST("/v1/chat/completions", handler.ChatCompletions)
+	r.GET("/admin/backends", handler.AdminBackends)
+	r.POST("/admin/nodes/register", handler.AdminRegisterNode)
+	r.POST("/admin/tenants/:tenant_id/quota", handler.AdminUpsertTenantQuota)
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("KubeHetero-AI gateway listening on %s", cfg.ListenAddr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("gateway server error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("shutting down gateway...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}

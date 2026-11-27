@@ -1,0 +1,41 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: offline-batch-infer-
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    hetero.ai/workload: offline-batch
+    kueue.x-k8s.io/queue-name: hetero-local-queue
+    kueue.x-k8s.io/priority-class: offline-batch-low
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        hetero.ai/workload: offline-batch
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: batch-worker
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -c
+            - |
+              import time, os
+              ckpt = "/tmp/batch_offset.txt"
+              start = int(open(ckpt).read()) if os.path.exists(ckpt) else 0
+              for step in range(start, 20):
+                  print(f"[OfflineBatch] processing item {step}/20 on slot-1", flush=True)
+                  open(ckpt, "w").write(str(step + 1))
+                  time.sleep(2)
+              print("[OfflineBatch] finished cleanly", flush=True)
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

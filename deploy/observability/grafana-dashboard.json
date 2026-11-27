@@ -1,0 +1,94 @@
+{
+  "title": "KubeHetero-AI: Heterogeneous GPU & FinOps Overview",
+  "uid": "kube-hetero-ai-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "tags": ["kube-hetero-ai", "finops", "vllm", "gpu"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Heterogeneous GPU Utilization (%)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "hetero_gpu_util_ratio * 100",
+          "legendFormat": "{{node_id}} ({{gpu_model}})"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "GPU HBM Used vs Total (GiB)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "hetero_gpu_mem_used_bytes / 1073741824",
+          "legendFormat": "Used {{node_id}}"
+        },
+        {
+          "expr": "hetero_gpu_mem_total_bytes / 1073741824",
+          "legendFormat": "Total {{node_id}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "vLLM KV Cache Usage & Waiting Queue",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "max by (node_id) (vllm:gpu_cache_usage_perc) * 100",
+          "legendFormat": "KV% {{node_id}}"
+        },
+        {
+          "expr": "max by (node_id) (vllm:num_requests_waiting)",
+          "legendFormat": "Waiting {{node_id}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Gateway TTFT P99 & P50 (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(hetero_gateway_ttft_seconds_bucket[1m])) by (le, node_id)) * 1000",
+          "legendFormat": "P99 {{node_id}}"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(hetero_gateway_ttft_seconds_bucket[1m])) by (le, node_id)) * 1000",
+          "legendFormat": "P50 {{node_id}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Gateway Request Rate by Node & Status",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "sum by (node_id, status, disconnected) (rate(hetero_gateway_requests_total[1m]))",
+          "legendFormat": "{{node_id}} [{{status}}] disc={{disconnected}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Token Throughput by Tenant & GPU Model (tok/s)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "expr": "sum by (tenant_id, gpu_model, type) (rate(hetero_gateway_tokens_total[1m]))",
+          "legendFormat": "{{tenant_id}} / {{gpu_model}} ({{type}})"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "race_50": {
+    "ok_200": 19,
+    "rejected_429": 31,
+    "balance": 498,
+    "used": 1002,
+    "frozen": 0
+  },
+  "sse_disconnect": {
+    "aborted_count": 3,
+    "aborted_completion_tokens": [
+      4,
+      4,
+      4
+    ],
+    "completed_count": 7,
+    "tenant_balance": 17819,
+    "tenant_used": 2181,
+    "tenant_frozen": 0
+  }
+}

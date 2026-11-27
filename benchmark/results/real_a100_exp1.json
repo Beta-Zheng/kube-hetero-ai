@@ -1,0 +1,228 @@
+{
+  "model": "Qwen3.5-9B",
+  "hardware": "NVIDIA A100-SXM4-40GB",
+  "hourly_price_usd": 2.4,
+  "warmup_and_env": {
+    "torch_version": "2.14.1+cu130",
+    "vllm_version": "0.34.0",
+    "httpx_version": "0.28.1",
+    "staging": {
+      "source": "huggingface_direct_gcp",
+      "skipped_download": false,
+      "stage_seconds": 62.2,
+      "total_gb": 18.002,
+      "stage_throughput_mb_s": 296.39
+    },
+    "tmp_seq_read_512mb": {
+      "file": "model.safetensors-00001-of-00004.safetensors",
+      "read_mb": 512.0,
+      "seconds": 0.196,
+      "throughput_mb_s": 2606.22
+    },
+    "vllm_cold_start_seconds": "already_started_gt180s"
+  },
+  "hardware_snapshot": {
+    "gpu_name": "NVIDIA A100-SXM4-40GB",
+    "gpu_util_pct": 99.0,
+    "mem_used_mib": 33506.0,
+    "mem_total_mib": 40960.0,
+    "power_watts": 258.13
+  },
+  "cases": [
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 181,
+      "concurrency": 1,
+      "num_requests": 6,
+      "wall_seconds": 5.518,
+      "ttft_p50_ms": 52.69,
+      "ttft_p99_ms": 54.85,
+      "tpot_p50_ms": 13.76,
+      "output_throughput_tps": 69.58,
+      "total_throughput_tps": 266.38,
+      "cost_per_1m_output_usd": 9.5806,
+      "cost_per_1m_total_usd": 2.5027,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 99.0,
+        "mem_used_mib": 33068.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 247.55
+      }
+    },
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 181,
+      "concurrency": 4,
+      "num_requests": 12,
+      "wall_seconds": 2.969,
+      "ttft_p50_ms": 132.19,
+      "ttft_p99_ms": 137.66,
+      "tpot_p50_ms": 13.58,
+      "output_throughput_tps": 258.68,
+      "total_throughput_tps": 990.26,
+      "cost_per_1m_output_usd": 2.5772,
+      "cost_per_1m_total_usd": 0.6732,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 100.0,
+        "mem_used_mib": 33168.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 251.7
+      }
+    },
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 181,
+      "concurrency": 8,
+      "num_requests": 16,
+      "wall_seconds": 2.087,
+      "ttft_p50_ms": 143.2,
+      "ttft_p99_ms": 161.28,
+      "tpot_p50_ms": 14.15,
+      "output_throughput_tps": 490.73,
+      "total_throughput_tps": 1878.57,
+      "cost_per_1m_output_usd": 1.3585,
+      "cost_per_1m_total_usd": 0.3549,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 84.0,
+        "mem_used_mib": 33314.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 248.42
+      }
+    },
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 181,
+      "concurrency": 16,
+      "num_requests": 24,
+      "wall_seconds": 2.239,
+      "ttft_p50_ms": 234.45,
+      "ttft_p99_ms": 282.22,
+      "tpot_p50_ms": 15.32,
+      "output_throughput_tps": 686.04,
+      "total_throughput_tps": 2626.24,
+      "cost_per_1m_output_usd": 0.9718,
+      "cost_per_1m_total_usd": 0.2538,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 92.0,
+        "mem_used_mib": 33506.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 257.81
+      }
+    },
+    {
+      "prompt_target": 2048,
+      "avg_prompt_tokens": 1225,
+      "concurrency": 1,
+      "num_requests": 6,
+      "wall_seconds": 5.605,
+      "ttft_p50_ms": 55.52,
+      "ttft_p99_ms": 119.8,
+      "tpot_p50_ms": 13.77,
+      "output_throughput_tps": 68.51,
+      "total_throughput_tps": 1379.86,
+      "cost_per_1m_output_usd": 9.7308,
+      "cost_per_1m_total_usd": 0.4831,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 99.0,
+        "mem_used_mib": 33506.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 255.19
+      }
+    },
+    {
+      "prompt_target": 2048,
+      "avg_prompt_tokens": 1225,
+      "concurrency": 4,
+      "num_requests": 12,
+      "wall_seconds": 2.894,
+      "ttft_p50_ms": 102.88,
+      "ttft_p99_ms": 112.77,
+      "tpot_p50_ms": 13.64,
+      "output_throughput_tps": 265.36,
+      "total_throughput_tps": 5344.44,
+      "cost_per_1m_output_usd": 2.5123,
+      "cost_per_1m_total_usd": 0.1247,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 100.0,
+        "mem_used_mib": 33506.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 257.27
+      }
+    },
+    {
+      "prompt_target": 2048,
+      "avg_prompt_tokens": 1225,
+      "concurrency": 8,
+      "num_requests": 16,
+      "wall_seconds": 2.017,
+      "ttft_p50_ms": 112.79,
+      "ttft_p99_ms": 122.98,
+      "tpot_p50_ms": 14.2,
+      "output_throughput_tps": 507.61,
+      "total_throughput_tps": 10223.6,
+      "cost_per_1m_output_usd": 1.3133,
+      "cost_per_1m_total_usd": 0.0652,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 80.0,
+        "mem_used_mib": 33506.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 258.13
+      }
+    },
+    {
+      "prompt_target": 6144,
+      "avg_prompt_tokens": 3637,
+      "concurrency": 1,
+      "num_requests": 4,
+      "wall_seconds": 3.904,
+      "ttft_p50_ms": 62.92,
+      "ttft_p99_ms": 217.44,
+      "tpot_p50_ms": 13.86,
+      "output_throughput_tps": 65.58,
+      "total_throughput_tps": 3792.16,
+      "cost_per_1m_output_usd": 10.1663,
+      "cost_per_1m_total_usd": 0.1758,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 99.0,
+        "mem_used_mib": 33506.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 261.96
+      }
+    },
+    {
+      "prompt_target": 6144,
+      "avg_prompt_tokens": 3637,
+      "concurrency": 4,
+      "num_requests": 8,
+      "wall_seconds": 2.016,
+      "ttft_p50_ms": 141.36,
+      "ttft_p99_ms": 150.56,
+      "tpot_p50_ms": 13.73,
+      "output_throughput_tps": 253.98,
+      "total_throughput_tps": 14687.28,
+      "cost_per_1m_output_usd": 2.6249,
+      "cost_per_1m_total_usd": 0.0454,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "NVIDIA A100-SXM4-40GB",
+        "gpu_util_pct": 100.0,
+        "mem_used_mib": 33506.0,
+        "mem_total_mib": 40960.0,
+        "power_watts": 259.01
+      }
+    }
+  ],
+  "prefix_cache_probe_6144": {
+    "prompt_tokens": 3653,
+    "cold_ttft_ms": 297.08,
+    "warm_ttft_ms": 63.0,
+    "ttft_reduction_pct": 78.79
+  }
+}

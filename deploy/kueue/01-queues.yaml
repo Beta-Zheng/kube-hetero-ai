@@ -1,0 +1,64 @@
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: flavor-virtual-slot
+spec:
+  nodeLabels: {}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: flavor-metax-c500
+spec:
+  nodeLabels: {}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: flavor-nvidia-a100
+spec:
+  nodeLabels: {}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: WorkloadPriorityClass
+metadata:
+  name: online-realtime-high
+value: 1000
+description: "High priority class for online low-latency inference traffic."
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: WorkloadPriorityClass
+metadata:
+  name: offline-batch-low
+value: 100
+description: "Preemptible low priority class for offline batch inference jobs."
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: hetero-cluster-queue
+spec:
+  cohort: hetero-ai-cohort
+  namespaceSelector: {}
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "pods"]
+      flavors:
+        - name: flavor-virtual-slot
+          resources:
+            - name: "cpu"
+              nominalQuota: "8"
+            - name: "memory"
+              nominalQuota: "16Gi"
+            - name: "pods"
+              nominalQuota: "16"
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: hetero-local-queue
+  namespace: kube-hetero-ai
+spec:
+  clusterQueue: hetero-cluster-queue

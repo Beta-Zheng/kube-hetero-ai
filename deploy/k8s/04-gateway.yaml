@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: gateway
+    spec:
+      containers:
+        - name: gateway
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["/app/gateway"]
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: REDIS_ADDR
+              value: "redis.kube-hetero-ai.svc.cluster.local:6379"
+            - name: POSTGRES_DSN
+              value: "postgres://hetero:hetero_finops_2026@postgres.kube-hetero-ai.svc.cluster.local:5432/hetero_ai?sslmode=disable"
+            - name: POLL_INTERVAL_MS
+              value: "1200"
+            - name: DEFAULT_ROUTING_POLICY
+              value: "auto"
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: gateway-bin
+              mountPath: /app
+              readOnly: true
+      volumes:
+        - name: gateway-bin
+          hostPath:
+            path: /opt/kube-hetero-ai/bin
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: gateway
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30080

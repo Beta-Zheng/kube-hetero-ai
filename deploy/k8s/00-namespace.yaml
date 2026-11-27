@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    name: kube-hetero-ai

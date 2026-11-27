@@ -1,0 +1,74 @@
+{
+  "agent_health": {
+    "status": "ok",
+    "node_id": "colab-a100-01",
+    "mode": "nvidia",
+    "slot_mode": "online",
+    "gpu_model": "NVIDIA-A100-40G",
+    "vendor": "nvidia",
+    "vram_total_gb": 40.0,
+    "sim_rtt_ms": 180.0,
+    "served_models": [
+      "Qwen3.5-9B"
+    ]
+  },
+  "agent_metrics_before": {
+    "hetero_gpu_util_ratio": 0.0,
+    "hetero_gpu_mem_used_bytes": 35677339648.0,
+    "hetero_gpu_mem_total_bytes": 42949672960.0,
+    "hetero_gpu_power_watts": 49.933
+  },
+  "agent_metrics_after": {
+    "hetero_gpu_util_ratio": 0.99,
+    "hetero_gpu_mem_used_bytes": 35677339648.0,
+    "hetero_gpu_mem_total_bytes": 42949672960.0,
+    "hetero_gpu_power_watts": 254.32
+  },
+  "prefill_curve": [
+    {
+      "prompt_target": 256,
+      "prompt_tokens": 199,
+      "cold_ttft_ms": 61.38,
+      "warm_ttft_ms": 55.11,
+      "ttft_reduction_pct": 10.22,
+      "cold_tpot_ms": 13.83,
+      "warm_tpot_ms": 13.76
+    },
+    {
+      "prompt_target": 1024,
+      "prompt_tokens": 649,
+      "cold_ttft_ms": 124.18,
+      "warm_ttft_ms": 55.25,
+      "ttft_reduction_pct": 55.51,
+      "cold_tpot_ms": 13.77,
+      "warm_tpot_ms": 13.77
+    },
+    {
+      "prompt_target": 2048,
+      "prompt_tokens": 1243,
+      "cold_ttft_ms": 122.76,
+      "warm_ttft_ms": 55.8,
+      "ttft_reduction_pct": 54.55,
+      "cold_tpot_ms": 13.77,
+      "warm_tpot_ms": 13.76
+    },
+    {
+      "prompt_target": 4096,
+      "prompt_tokens": 2449,
+      "cold_ttft_ms": 212.86,
+      "warm_ttft_ms": 60.34,
+      "ttft_reduction_pct": 71.65,
+      "cold_tpot_ms": 13.84,
+      "warm_tpot_ms": 13.81
+    },
+    {
+      "prompt_target": 6144,
+      "prompt_tokens": 3655,
+      "cold_ttft_ms": 294.2,
+      "warm_ttft_ms": 64.85,
+      "ttft_reduction_pct": 77.96,
+      "cold_tpot_ms": 13.89,
+      "warm_tpot_ms": 13.86
+    }
+  ]
+}

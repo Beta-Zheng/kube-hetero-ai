@@ -1,0 +1,125 @@
+package router
+
+import (
+	"testing"
+
+	"github.com/charm/kube-hetero-ai/gateway/internal/config"
+)
+
+func sampleBackends() []BackendState {
+	return []BackendState{
+		{
+			Endpoint: config.BackendEndpoint{
+				NodeID:   "moark-c500-mock",
+				Vendor:   "metax",
+				GPUModel: "MetaX-C500-64G",
+			},
+			Healthy:      true,
+			SlotMode:     "online",
+			VRAMTotalGB:  64,
+			RTTMs:        30,
+			ServedModels: []string{"Qwen3.5-9B", "Qwen3-4B", "Qwen3.8-27B-W8A8"},
+		},
+		{
+			Endpoint: config.BackendEndpoint{
+				NodeID:      "colab-a100-mock",
+				Vendor:      "nvidia",
+				GPUModel:    "NVIDIA-A100-80G",
+				Preemptible: true,
+			},
+			Healthy:      true,
+			SlotMode:     "online",
+			VRAMTotalGB:  80,
+			RTTMs:        180,
+			ServedModels: []string{"Qwen3.5-9B", "Qwen3-4B", "Qwen3.8-27B"},
+		},
+	}
+}
+
+func TestScorerShortRealtimePrefersLowRTTC500(t *testing.T) {
+	s := NewScorer()
+	dec, err := s.Select(sampleBackends(), RouteRequest{
+		Model:        "Qwen3.5-9B",
+		PromptTokens: 256,
+		SLA:          "realtime",
+		Policy:       "auto",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Selected.Endpoint.NodeID != "moark-c500-mock" {
+		t.Fatalf("expected moark-c500-mock for low-RTT short request, got %s", dec.Selected.Endpoint.NodeID)
+	}
+}
+
+func TestScorerOverloadedC500OverflowsToA100(t *testing.T) {
+	s := NewScorer()
+	backends := sampleBackends()
+	backends[0].KVCacheUsagePerc = 0.92
+	backends[0].Waiting = 12
+
+	dec, err := s.Select(backends, RouteRequest{
+		Model:        "Qwen3.5-9B",
+		PromptTokens: 256,
+		SLA:          "realtime",
+		Policy:       "auto",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Selected.Endpoint.NodeID != "colab-a100-mock" {
+		t.Fatalf("expected overflow to colab-a100-mock when C500 KV=0.92 waiting=12, got %s", dec.Selected.Endpoint.NodeID)
+	}
+}
+
+func TestPredicateFilters27BByVRAMAndQuantization(t *testing.T) {
+	s := NewScorer()
+	backends := sampleBackends()
+	backends[1].VRAMTotalGB = 40
+	backends[1].Endpoint.GPUModel = "NVIDIA-A100-40G"
+	backends[1].ServedModels = []string{"Qwen3.5-9B", "Qwen3.8-27B"}
+
+	if _, err := s.Select(backends, RouteRequest{Model: "Qwen3.8-27B", PromptTokens: 128}); err == nil {
+		t.Fatalf("expected 40G A100 to be filtered out for 27B BF16")
+	}
+
+	decW8, err := s.Select(backends, RouteRequest{Model: "Qwen3.8-27B-W8A8", PromptTokens: 128})
+	if err != nil {
+		t.Fatalf("unexpected error for W8A8 on 64G C500: %v", err)
+	}
+	if decW8.Selected.Endpoint.NodeID != "moark-c500-mock" {
+		t.Fatalf("expected moark-c500-mock for W8A8, got %s", decW8.Selected.Endpoint.NodeID)
+	}
+}
+
+func TestScorerLongContextAndPrefixAffinity(t *testing.T) {
+	s := NewScorer()
+	backends := sampleBackends()
+
+	decLong, err := s.Select(backends, RouteRequest{
+		Model:        "Qwen3.5-9B",
+		PromptTokens: 6000,
+		Policy:       "auto",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if decLong.Selected.Endpoint.NodeID != "colab-a100-mock" {
+		t.Fatalf("expected colab-a100-mock for long context prefill, got %s", decLong.Selected.Endpoint.NodeID)
+	}
+
+	prefixKey := ComputePrefixKey("system: you are a scheduling expert")
+	s.RecordPrefixAffinity(prefixKey, "colab-a100-mock")
+	decHit, err := s.Select(backends, RouteRequest{
+		Model:        "Qwen3.5-9B",
+		PromptTokens: 4096,
+		PrefixKey:    prefixKey,
+		Policy:       "auto",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !decHit.PrefixHit || decHit.Selected.Endpoint.NodeID != "colab-a100-mock" {
+		t.Fatalf("expected prefix hit on colab-a100-mock, got hit=%v node=%s", decHit.PrefixHit, decHit.Selected.Endpoint.NodeID)
+	}
+}

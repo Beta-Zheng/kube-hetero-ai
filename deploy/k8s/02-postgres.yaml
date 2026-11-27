@@ -1,0 +1,176 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: postgres
+type: Opaque
+stringData:
+  POSTGRES_DB: hetero_ai
+  POSTGRES_USER: hetero
+  POSTGRES_PASSWORD: hetero_finops_2026
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-sql
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: postgres
+data:
+  01-schema.sql: |
+    CREATE TABLE IF NOT EXISTS gpu_pricing (
+        gpu_model TEXT PRIMARY KEY,
+        vendor TEXT NOT NULL,
+        region TEXT NOT NULL,
+        vram_gb INT NOT NULL,
+        hourly_price_usd NUMERIC(10,4) NOT NULL,
+        input_price_per_1m NUMERIC(10,4) NOT NULL,
+        output_price_per_1m NUMERIC(10,4) NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    INSERT INTO gpu_pricing (gpu_model, vendor, region, vram_gb, hourly_price_usd, input_price_per_1m, output_price_per_1m)
+    VALUES
+        ('MetaX-C500-64G', 'metax', 'cn-east', 64, 1.2000, 0.1500, 0.4500),
+        ('NVIDIA-A100-40G', 'nvidia', 'us-central-spot', 40, 1.6000, 0.2000, 0.6000),
+        ('NVIDIA-A100-80G', 'nvidia', 'us-central-spot', 80, 2.4000, 0.2500, 0.7500)
+    ON CONFLICT (gpu_model) DO NOTHING;
+
+    CREATE TABLE IF NOT EXISTS tenant_quotas (
+        tenant_id TEXT PRIMARY KEY,
+        api_key TEXT UNIQUE NOT NULL,
+        rpm_limit INT NOT NULL,
+        tpm_limit INT NOT NULL,
+        balance_tokens BIGINT NOT NULL,
+        frozen_tokens BIGINT NOT NULL DEFAULT 0,
+        total_used_tokens BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    INSERT INTO tenant_quotas (tenant_id, api_key, rpm_limit, tpm_limit, balance_tokens)
+    VALUES
+        ('tenant-online', 'sk-hetero-online-dev', 600, 200000, 10000000),
+        ('tenant-bench', 'sk-hetero-bench-dev', 1200, 500000, 50000000)
+    ON CONFLICT (tenant_id) DO NOTHING;
+
+    CREATE TABLE IF NOT EXISTS usage_records (
+        id BIGSERIAL PRIMARY KEY,
+        request_id TEXT UNIQUE NOT NULL,
+        tenant_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        target_slot TEXT NOT NULL,
+        gpu_model TEXT NOT NULL,
+        prompt_tokens INT NOT NULL,
+        completion_tokens INT NOT NULL,
+        total_tokens INT NOT NULL,
+        cost_usd NUMERIC(12,6) NOT NULL,
+        ttft_ms DOUBLE PRECISION,
+        total_latency_ms DOUBLE PRECISION,
+        disconnected BOOLEAN NOT NULL DEFAULT FALSE,
+        status_code INT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_tenant_created
+        ON usage_records(tenant_id, created_at DESC);
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: postgres
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: postgres-secret
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "hetero", "-d", "hetero_ai"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "hetero", "-d", "hetero_ai"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: postgres-pvc
+        - name: init-sql
+          configMap:
+            name: postgres-init-sql
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432

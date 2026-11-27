@@ -1,0 +1,49 @@
+{
+  "baseline": {
+    "online_requests": 60,
+    "online_ttft_p50_ms": 120.61,
+    "online_ttft_p99_ms": 965.59,
+    "online_output_tps": 142.8,
+    "offline_requests": 28,
+    "offline_output_tps": 177.71,
+    "hardware_snapshot": {
+      "hetero_gpu_util_ratio": 0.68,
+      "hetero_gpu_mem_used_bytes": 30670848000.0,
+      "hetero_gpu_mem_total_bytes": 68719476736.0,
+      "hetero_gpu_power_watts": 193.0
+    }
+  },
+  "isolated_colocation": {
+    "online_requests": 68,
+    "online_ttft_p50_ms": 131.49,
+    "online_ttft_p99_ms": 225.23,
+    "online_ttft_p99_drop_pct": 76.67,
+    "online_output_tps": 152.14,
+    "offline_requests": 16,
+    "offline_output_tps": 95.46,
+    "hardware_snapshot": {
+      "hetero_gpu_util_ratio": 0.87,
+      "hetero_gpu_mem_used_bytes": 58127810560.0,
+      "hetero_gpu_mem_total_bytes": 68719476736.0,
+      "hetero_gpu_power_watts": 211.0
+    }
+  },
+  "peak_preemption_dual_slot": {
+    "switchover_ms": 1518.76,
+    "probe_node": "moark-c500-real",
+    "online_requests": 104,
+    "online_ttft_p50_ms": 196.48,
+    "online_ttft_p99_ms": 368.54,
+    "online_output_tps": 229.65,
+    "nodes_used": [
+      "moark-c500-real",
+      "moark-c500-slot1"
+    ],
+    "hardware_snapshot": {
+      "hetero_gpu_util_ratio": 0.68,
+      "hetero_gpu_mem_used_bytes": 58127810560.0,
+      "hetero_gpu_mem_total_bytes": 68719476736.0,
+      "hetero_gpu_power_watts": 208.0
+    }
+  }
+}
