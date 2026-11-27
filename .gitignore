@@ -7,5 +7,9 @@ bin/
 sim/
 docs/*.md
 docs/notes/
+docs/charts/sim_128gpu_national.png
+deploy/scripts/grab_a100_80g.ps1
+
+
 
 
