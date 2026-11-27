@@ -3,6 +3,7 @@
 面向 **MetaX C500 与 NVIDIA A100** 异构算力的 Kubernetes 推理网关、单卡混部调度原型与 FinOps 计量实验项目。
 
 本项目聚焦验证四个具体工程问题：
+
 1. **异构节点统一接入（`agent/`）**：通过轻量 `hetero-node-agent` 统一采集 MetaX `mx-smi` 与 NVIDIA `pynvml` 指标，反向代理 `vLLM` OpenAI SSE 接口（支持无卡 `mock` 联调）。
 2. **智能路由与 Token 级防超卖计量（`gateway/`）**：基于 Go + Redis Lua + PostgreSQL 验证硬件规格/量化亲和过滤、多因子打分路由、并发配额原子预扣与 SSE 断连按实发 Token 结算。
 3. **单卡双槽位混部与 K8s 弹性抢占（`controller/` + `deploy/`）**：在 Kubernetes 上结合 `Kueue + KEDA + Slot-Bridge Controller` 编排离线批处理作业与在线槽位扩缩抢占。
@@ -25,13 +26,13 @@
 所有节点地址、宿主机挂载路径、代理与端点统一通过 [config.env.example](config.env.example) 与 K8s `ConfigMap` 配置：
 
 ```bash
-# 1. 复制配置模板并按实际环境修改
+# 1. 复制配置模板并填写实际环境与 POSTGRES_PASSWORD
 cp config.env.example config.env
 
 # 2. 安装控制面工具链（Go / uv / Python venv）
 bash deploy/scripts/setup_dev_toolchain.sh
 
-# 3. 部署 Redis / PostgreSQL / Kueue / KEDA / Mock GPU Agents / ServiceMonitor
+# 3. 自动创建 postgres-secret 并部署 Redis / PostgreSQL / Kueue / KEDA / Mock GPU Agents / ServiceMonitor
 bash deploy/scripts/deploy_runtime_k8s.sh
 bash deploy/scripts/verify_runtime.sh
 

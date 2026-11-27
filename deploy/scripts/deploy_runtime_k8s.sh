@@ -12,9 +12,22 @@ export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.16
 
 HOST_REPO_DIR="${HOST_REPO_DIR:-${BASE_DIR}}"
 HOST_VENV_DIR="${HOST_VENV_DIR:-${BASE_DIR}/.venv}"
+KUBE_NAMESPACE="${KUBE_NAMESPACE:-kube-hetero-ai}"
 
-echo "=== [1/6] Applying namespace, Redis, and PostgreSQL ==="
+echo "=== [1/6] Applying namespace, PostgreSQL Secret, Redis, and PostgreSQL ==="
 kubectl apply -f "${BASE_DIR}/deploy/k8s/00-namespace.yaml"
+
+if [ -n "${POSTGRES_PASSWORD:-}" ]; then
+  kubectl create secret generic postgres-secret -n "${KUBE_NAMESPACE}" \
+    --from-literal=POSTGRES_DB="${POSTGRES_DB:-hetero_ai}" \
+    --from-literal=POSTGRES_USER="${POSTGRES_USER:-hetero}" \
+    --from-literal=POSTGRES_PASSWORD="${POSTGRES_PASSWORD}" \
+    --dry-run=client -o yaml | kubectl apply -f -
+elif ! kubectl get secret postgres-secret -n "${KUBE_NAMESPACE}" >/dev/null 2>&1; then
+  echo "ERROR: POSTGRES_PASSWORD is not set in config.env and secret/postgres-secret does not exist in namespace ${KUBE_NAMESPACE}." >&2
+  exit 1
+fi
+
 kubectl apply -f "${BASE_DIR}/deploy/k8s/01-redis.yaml"
 kubectl apply -f "${BASE_DIR}/deploy/k8s/02-postgres.yaml"
 

@@ -19,6 +19,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if cfg.PostgresDSN == "" {
+		log.Fatal("POSTGRES_DSN environment variable is required")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

@@ -45,7 +45,7 @@ func Load() Config {
 	return Config{
 		ListenAddr:           getEnv("LISTEN_ADDR", ":8080"),
 		RedisAddr:            getEnv("REDIS_ADDR", "redis.kube-hetero-ai.svc.cluster.local:6379"),
-		PostgresDSN:          getEnv("POSTGRES_DSN", "postgres://hetero:hetero_finops_2026@postgres.kube-hetero-ai.svc.cluster.local:5432/hetero_ai?sslmode=disable"),
+		PostgresDSN:          strings.TrimSpace(os.Getenv("POSTGRES_DSN")),
 		PollInterval:         time.Duration(pollMs) * time.Millisecond,
 		DefaultRoutingPolicy: policy,
 		Backends:             parseBackends(os.Getenv("BACKEND_ENDPOINTS")),

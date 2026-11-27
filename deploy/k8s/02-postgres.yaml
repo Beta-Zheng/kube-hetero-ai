@@ -1,17 +1,5 @@
-apiVersion: v1
-kind: Secret
-metadata:
-  name: postgres-secret
-  namespace: kube-hetero-ai
-  labels:
-    app.kubernetes.io/part-of: kube-hetero-ai
-    app.kubernetes.io/component: postgres
-type: Opaque
-stringData:
-  POSTGRES_DB: hetero_ai
-  POSTGRES_USER: hetero
-  POSTGRES_PASSWORD: hetero_finops_2026
----
+# postgres-secret is created dynamically from config.env by deploy/scripts/deploy_runtime_k8s.sh
+# (or pre-created out-of-band in namespace kube-hetero-ai).
 apiVersion: v1
 kind: ConfigMap
 metadata:
