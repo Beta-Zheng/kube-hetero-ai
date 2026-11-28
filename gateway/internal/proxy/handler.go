@@ -59,19 +59,35 @@ func init() {
 	prometheus.MustRegister(reqCounter, ttftHist, tokensCounter)
 }
 
+// statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。
+const statusClientClosedRequest = 499
+
+// QuotaMeter 是 proxy 依赖的 meter.RedisMeter 配额接口子集。
+type QuotaMeter interface {
+	Reserve(ctx context.Context, tenantID, requestID string, reserveTokens int64) (meter.ReserveResult, error)
+	Settle(ctx context.Context, tenantID, requestID string, actualTokens int64) (meter.SettleResult, error)
+}
+
+// TenantLedger 是 proxy 依赖的 meter.Ledger 账本接口子集。
+type TenantLedger interface {
+	LookupTenant(ctx context.Context, apiKey string) (meter.TenantQuota, bool)
+	UpsertTenantQuota(ctx context.Context, q meter.TenantQuota) error
+	Enqueue(rec meter.UsageRecord)
+}
+
 // Handler 把 HTTP 端点与推理代理、FinOps 配额管理、运维管理 API 串联起来。
 // client 的 120s 超时包含流式响应，足以覆盖长文本生成；每请求复用同一个 client 以复用连接池。
 type Handler struct {
 	cfg      config.Config
 	registry *router.DiscoveryRegistry
 	scorer   *router.Scorer
-	meter    *meter.RedisMeter
-	ledger   *meter.Ledger
+	meter    QuotaMeter
+	ledger   TenantLedger
 	client   *http.Client
 }
 
 // NewHandler 用配置、注册中心、评分器、计量器与账本构造代理 Handler。
-func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Scorer, rm *meter.RedisMeter, ld *meter.Ledger) *Handler {
+func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Scorer, rm QuotaMeter, ld TenantLedger) *Handler {
 	return &Handler{
 		cfg:      cfg,
 		registry: reg,
@@ -287,6 +303,11 @@ func (h *Handler) handleUnary(
 		if err != nil {
 			// 传输错误说明节点不可达，立即熔断，让后续请求跳过它。
 			lastErr = err
+			if c.Request.Context().Err() != nil {
+				// The client hung up before the upstream answered; that is not a backend fault.
+				h.settleAndLog(tenant.TenantID, reqID, model, cand.Endpoint.NodeID, cand.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), true, statusClientClosedRequest)
+				return
+			}
 			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, err.Error())
 			continue
 		}
@@ -377,6 +398,11 @@ func (h *Handler) handleStream(
 		r, err := h.client.Do(upReq)
 		if err != nil {
 			lastErr = err
+			if c.Request.Context().Err() != nil {
+				// The client hung up before the upstream answered; that is not a backend fault.
+				h.settleAndLog(tenant.TenantID, reqID, model, cand.Endpoint.NodeID, cand.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), true, statusClientClosedRequest)
+				return
+			}
 			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, err.Error())
 			continue
 		}
