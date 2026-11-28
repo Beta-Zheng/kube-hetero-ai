@@ -151,11 +151,27 @@ class NvidiaCollector(BaseHardwareCollector):
 
 
 class MetaxCollector(BaseHardwareCollector):
-    """MetaX C500 collector parsing mx-smi output."""
+    """MetaX C500 collector parsing mx-smi output (supports both full 64GB and sGPU 32GB slices)."""
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
         try:
             out = subprocess.check_output(["mx-smi"], text=True, timeout=3)
+            # Prefer sGPU slice telemetry when sGPU-M is enabled (e.g. "| 002 0 0 50% | 0/32000 MiB | 0% |")
+            sgpu_m = re.search(
+                r"\|\s*\d+\s+\d+\s+\d+\s+\d+%\s*\|\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(MiB|GiB|MB|GB)\s*\|\s*(\d+(?:\.\d+)?)%",
+                out,
+                re.I,
+            )
+            pwr_m = re.search(r"(\d+(?:\.\d+)?)\s*W\b", out, re.I)
+            if sgpu_m:
+                scale = GIB if "g" in sgpu_m.group(3).lower() else 1024 * 1024
+                return HardwareSample(
+                    util_ratio=float(sgpu_m.group(4)) / 100.0,
+                    mem_used_bytes=float(sgpu_m.group(1)) * scale,
+                    mem_total_bytes=float(sgpu_m.group(2)) * scale,
+                    power_watts=float(pwr_m.group(1)) if pwr_m else cfg.base_power_watts,
+                )
+
             util_m = re.search(r"\|\s*(\d+(?:\.\d+)?)\s*%\s+", out) or re.search(
                 r"GPU\s+Util(?:ization)?\s*[:|]\s*(\d+(?:\.\d+)?)\s*%", out, re.I
             )
@@ -164,7 +180,6 @@ class MetaxCollector(BaseHardwareCollector):
                 out,
                 re.I,
             )
-            pwr_m = re.search(r"(\d+(?:\.\d+)?)\s*W\b", out, re.I)
             if util_m and mem_m:
                 tot_unit = mem_m.group(4).lower()
                 used_unit = (mem_m.group(2) or tot_unit).lower()

@@ -1,0 +1,85 @@
+{
+  "cluster": [
+    {
+      "node_id": "moark-c500-32g-1",
+      "gpu_model": "MetaX-C500-32G",
+      "vram_total_gb": 31.25
+    },
+    {
+      "node_id": "moark-c500-32g-2",
+      "gpu_model": "MetaX-C500-32G",
+      "vram_total_gb": 31.25
+    },
+    {
+      "node_id": "moark-c500-64g",
+      "gpu_model": "MetaX-C500-64G",
+      "vram_total_gb": 64
+    }
+  ],
+  "exp_a_prefix_sticky_routing": {
+    "round_robin": {
+      "policy": "round-robin",
+      "total_requests": 32,
+      "warm_requests": 24,
+      "sticky_node_hit_rate_pct": 70.83,
+      "warm_ttft_p50_ms": 165.47,
+      "warm_ttft_p99_ms": 405.29,
+      "node_counts": {
+        "moark-c500-32g-1": 15,
+        "moark-c500-32g-2": 17
+      }
+    },
+    "auto_sticky": {
+      "policy": "auto",
+      "total_requests": 32,
+      "warm_requests": 24,
+      "sticky_node_hit_rate_pct": 66.67,
+      "warm_ttft_p50_ms": 214.56,
+      "warm_ttft_p99_ms": 863.73,
+      "node_counts": {
+        "moark-c500-32g-1": 16,
+        "moark-c500-32g-2": 16
+      }
+    },
+    "warm_ttft_p99_drop_pct": -113.11
+  },
+  "exp_b_ha_failover": {
+    "total_requests": 18,
+    "success_count": 18,
+    "post_kill_requests": 13,
+    "post_kill_success": 13,
+    "post_kill_nodes": [
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1",
+      "moark-c500-32g-1"
+    ],
+    "failover_to_32g1_100pct": true
+  },
+  "exp_c_hetero_vram_affinity": {
+    "9b_requests": 10,
+    "9b_success": 10,
+    "9b_nodes": {
+      "moark-c500-32g-1": 10
+    },
+    "27b_requests": 6,
+    "27b_success": 6,
+    "27b_nodes": {
+      "moark-c500-64g": 6
+    },
+    "vram_snapshot": {
+      "moark-c500-32g-1": 31.25,
+      "moark-c500-32g-2": 31.25,
+      "moark-c500-64g": 64
+    }
+  }
+}
