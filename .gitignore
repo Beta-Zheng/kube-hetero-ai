@@ -7,7 +7,9 @@ bin/
 sim/
 docs/*.md
 docs/notes/
-docs/charts/sim_128gpu_national.png
+docs/charts/sim_*.png
+docs/sim_presentation.html
+experiment_results_summary.md
 deploy/scripts/grab_a100_80g.ps1
 deploy/scripts/grab_a100_40g.ps1
 
