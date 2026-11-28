@@ -172,6 +172,7 @@ type RedisMeter struct {
 	rdb        *redis.Client
 	reserveSha *redis.Script
 	settleSha  *redis.Script
+	now        func() time.Time
 }
 
 // NewRedisMeter 用 Redis 客户端包装预注册的 Lua 脚本，构造计量器。
@@ -180,7 +181,15 @@ func NewRedisMeter(rdb *redis.Client) *RedisMeter {
 		rdb:        rdb,
 		reserveSha: redis.NewScript(reserveLuaScript),
 		settleSha:  redis.NewScript(settleLuaScript),
+		now:        time.Now,
 	}
+}
+
+func (m *RedisMeter) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 // acctKey 返回租户配额账户的 Redis hash 键名。
@@ -219,7 +228,7 @@ func (m *RedisMeter) ResetTenant(ctx context.Context, tenantID string, rpmLimit,
 		"rpm_limit": rpmLimit,
 		"tpm_limit": tpmLimit,
 	})
-	now := time.Now().UTC()
+	now := m.clock().UTC()
 	curMin := now.Unix() / 60
 	prevMin := curMin - 1
 	pipe.Del(ctx,
@@ -235,7 +244,7 @@ func (m *RedisMeter) ResetTenant(ctx context.Context, tenantID string, rpmLimit,
 // Reserve 原子地检查 RPM/TPM 与余额，并从租户余额中冻结 reserveTokens。
 // 按 UTC 分钟构造当前/上一两个窗口的 key 传给 Lua；secInMin 用于滑动窗口加权。
 func (m *RedisMeter) Reserve(ctx context.Context, tenantID, requestID string, reserveTokens int64) (ReserveResult, error) {
-	now := time.Now().UTC()
+	now := m.clock().UTC()
 	curMin := now.Unix() / 60
 	prevMin := curMin - 1
 	secInMin := now.Second()
