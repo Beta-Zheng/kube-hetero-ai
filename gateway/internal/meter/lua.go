@@ -9,7 +9,18 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// reserveLuaScript 在 Redis 端原子完成请求前的"预扣"：
+// 依次校验租户是否已初始化、RPM/TPM 滑动窗口是否超限、余额是否充足，
+// 通过后冻结 reserveTokens 并累加按分钟计数的限流桶，最后写入请求状态供结算使用。
+//
+// 为什么用 Lua：检查与扣减必须原子，否则并发请求会同时通过校验造成配额超卖；
+// 脚本在 Redis 单线程中整体执行，天然互斥，无需应用层分布式锁。
+//
+// RPM/TPM 采用"上一分钟按剩余秒数加权 + 当前分钟"的滑动窗口近似，
+// 用 prevWeight 平滑整分钟切换时的流量突刺；限流桶 120 秒后自动过期。
+// 请求状态键保留 1 小时，保证后续结算能找到预扣记录并做到幂等。
 const reserveLuaScript = `
+-- KEYS: 1=账户hash, 2/3=当前/上一分钟RPM桶, 4/5=当前/上一分钟TPM桶, 6=请求状态hash
 local acctKey = KEYS[1]
 local rpmCur  = KEYS[2]
 local rpmPrev = KEYS[3]
@@ -17,9 +28,11 @@ local tpmCur  = KEYS[4]
 local tpmPrev = KEYS[5]
 local reqKey  = KEYS[6]
 
+-- ARGV: 1=本次预扣的token数, 2=当前分钟已过去的秒数
 local reserveTokens = tonumber(ARGV[1])
 local secInMin      = tonumber(ARGV[2])
 
+-- 租户未初始化时直接拒绝，避免误把 nil 当成 0 而放行
 local balance = tonumber(redis.call("HGET", acctKey, "balance"))
 if not balance then
     return {0, "TENANT_NOT_INITIALIZED", 0, 0}
@@ -28,42 +41,57 @@ local frozen   = tonumber(redis.call("HGET", acctKey, "frozen") or "0")
 local rpmLimit = tonumber(redis.call("HGET", acctKey, "rpm_limit") or "0")
 local tpmLimit = tonumber(redis.call("HGET", acctKey, "tpm_limit") or "0")
 
+-- 上一分钟权重随时间线性衰减，实现滑动窗口而非固定窗口
 local prevWeight = (60.0 - secInMin) / 60.0
+-- RPM 按请求次数计数，本次请求固定加 1
 local curRPM  = tonumber(redis.call("GET", rpmCur) or "0")
 local prevRPM = tonumber(redis.call("GET", rpmPrev) or "0")
 if rpmLimit > 0 and (prevRPM * prevWeight + curRPM + 1) > rpmLimit then
     return {0, "RPM_EXCEEDED", balance, frozen}
 end
 
+-- TPM 按 token 量计数，使用预估的 reserveTokens
 local curTPM  = tonumber(redis.call("GET", tpmCur) or "0")
 local prevTPM = tonumber(redis.call("GET", tpmPrev) or "0")
 if tpmLimit > 0 and (prevTPM * prevWeight + curTPM + reserveTokens) > tpmLimit then
     return {0, "TPM_EXCEEDED", balance, frozen}
 end
 
+-- 限流通过后仍需余额校验，防止预扣把余额扣成负数
 if balance < reserveTokens then
     return {0, "INSUFFICIENT_QUOTA", balance, frozen}
 end
 
+-- 从可用余额转移到冻结额度，请求结束时再按实际用量结算
 local newBalance = redis.call("HINCRBY", acctKey, "balance", -reserveTokens)
 local newFrozen  = redis.call("HINCRBY", acctKey, "frozen", reserveTokens)
 
+-- 累加当前分钟的限流计数并设置 120s 过期，避免永久残留
 redis.call("INCR", rpmCur)
 redis.call("EXPIRE", rpmCur, 120)
 redis.call("INCRBY", tpmCur, reserveTokens)
 redis.call("EXPIRE", tpmCur, 120)
 
+-- 记录预扣量、状态与所用 TPM 桶，结算脚本据此做幂等与多退少补
 redis.call("HSET", reqKey, "reserved", reserveTokens, "state", "reserved", "tpm_key", tpmCur)
 redis.call("EXPIRE", reqKey, 3600)
 
 return {1, "OK", newBalance, newFrozen}
 `
 
+// settleLuaScript 在请求完成后原子地把预扣额度按实际用量结算：
+// 少用则退还差额，多用则从余额补扣（最多扣到余额为 0），并累加 used 累计用量。
+//
+// 幂等性：只有 state 仍为 "reserved" 才会执行，重复结算会返回 ALREADY_SETTLED，
+// 避免断连回调与正常返回路径同时结算造成双重扣费。
+// 退还时会同步回退预扣阶段累加的 TPM 计数，使限流统计贴合真实消耗。
 const settleLuaScript = `
+-- KEYS: 1=账户hash, 2=请求状态hash; ARGV: 1=实际消耗token数
 local acctKey = KEYS[1]
 local reqKey  = KEYS[2]
 local actual  = tonumber(ARGV[1])
 
+-- 非 reserved 状态说明已结算过，直接返回当前余额，保证幂等
 local state = redis.call("HGET", reqKey, "state")
 if state ~= "reserved" then
     local b = tonumber(redis.call("HGET", acctKey, "balance") or "0")
@@ -80,11 +108,13 @@ local usedDelta = 0
 local refund    = 0
 local newBalance = balance
 
+-- 少用：解冻全部预扣，仅把差额退还余额
 if actual <= reserved then
     refund = reserved - actual
     usedDelta = actual
     redis.call("HINCRBY", acctKey, "frozen", -reserved)
     newBalance = redis.call("HINCRBY", acctKey, "balance", refund)
+-- 多用：解冻预扣后从余额补扣超额部分，扣款上限为当前余额
 else
     local extra = actual - reserved
     local deduct = math.min(balance, extra)
@@ -96,6 +126,7 @@ end
 local newFrozen = tonumber(redis.call("HGET", acctKey, "frozen") or "0")
 local newUsed   = redis.call("HINCRBY", acctKey, "used", usedDelta)
 
+-- 退还的额度不应继续占用 TPM 限流窗口，按实际退还量回退计数
 if refund > 0 and tpmKey and tpmKey ~= "" then
     local curTPM = tonumber(redis.call("GET", tpmKey) or "0")
     local dec = math.min(curTPM, refund)
@@ -104,18 +135,20 @@ if refund > 0 and tpmKey and tpmKey ~= "" then
     end
 end
 
+-- 标记已结算，并保存本次实际计费 token 数
 redis.call("HSET", reqKey, "state", "settled", "actual", usedDelta)
 return {1, "SETTLED", newBalance, newFrozen, newUsed}
 `
 
-// QuotaBalance represents a tenant's live token balance in Redis.
+// QuotaBalance 表示租户在 Redis 中的实时 token 计数。
 type QuotaBalance struct {
 	Balance int64 `json:"balance"`
 	Frozen  int64 `json:"frozen"`
 	Used    int64 `json:"used"`
 }
 
-// ReserveResult holds the outcome of an atomic pre-flight reservation.
+// ReserveResult 承载原子预扣的结果。
+// Allowed 为 false 时 Reason 给出拒绝原因（如 RPM_EXCEEDED / INSUFFICIENT_QUOTA）。
 type ReserveResult struct {
 	Allowed bool
 	Reason  string
@@ -123,7 +156,8 @@ type ReserveResult struct {
 	Frozen  int64
 }
 
-// SettleResult holds the outcome of an idempotent post-flight settlement.
+// SettleResult 承载幂等结算的结果。
+// Settled 为 false 且 Reason 为 ALREADY_SETTLED 表示本次是重复结算。
 type SettleResult struct {
 	Settled bool
 	Reason  string
@@ -132,14 +166,15 @@ type SettleResult struct {
 	Used    int64
 }
 
-// RedisMeter executes atomic token reservation and settlement scripts in Redis.
+// RedisMeter 在 Redis 中执行原子预扣与结算脚本。
+// 两个字段缓存已注册脚本对象，go-redis 会优先用 EVALSHA 发送，减少脚本传输开销。
 type RedisMeter struct {
 	rdb        *redis.Client
 	reserveSha *redis.Script
 	settleSha  *redis.Script
 }
 
-// NewRedisMeter wraps a Redis client with preloaded Lua scripts.
+// NewRedisMeter 用 Redis 客户端包装预注册的 Lua 脚本，构造计量器。
 func NewRedisMeter(rdb *redis.Client) *RedisMeter {
 	return &RedisMeter{
 		rdb:        rdb,
@@ -148,15 +183,18 @@ func NewRedisMeter(rdb *redis.Client) *RedisMeter {
 	}
 }
 
+// acctKey 返回租户配额账户的 Redis hash 键名。
 func acctKey(tenantID string) string {
 	return "quota:" + tenantID + ":acct"
 }
 
+// reqKey 返回单个请求预扣状态的 Redis hash 键名。
 func reqKey(tenantID, requestID string) string {
 	return "quota:" + tenantID + ":req:" + requestID
 }
 
-// EnsureTenant initializes a tenant's Redis hash if not already present (HSETNX preserves live state).
+// EnsureTenant 在租户 Redis hash 不存在时初始化各字段。
+// 使用 HSETNX 而非 HSET，确保重新加载元数据时不会覆盖运行中的实时余额。
 func (m *RedisMeter) EnsureTenant(ctx context.Context, tenantID string, rpmLimit, tpmLimit int, balance int64) error {
 	key := acctKey(tenantID)
 	pipe := m.rdb.TxPipeline()
@@ -169,7 +207,8 @@ func (m *RedisMeter) EnsureTenant(ctx context.Context, tenantID string, rpmLimit
 	return err
 }
 
-// ResetTenant overwrites a tenant's Redis quota hash and clears recent rate-limit buckets.
+// ResetTenant 覆盖租户的 Redis 配额 hash，并清除当前与上一分钟的 RPM/TPM 限流桶。
+// 与 EnsureTenant 不同，这里是有意重置：管理端调整配额后应立即生效。
 func (m *RedisMeter) ResetTenant(ctx context.Context, tenantID string, rpmLimit, tpmLimit int, balance int64) error {
 	key := acctKey(tenantID)
 	pipe := m.rdb.TxPipeline()
@@ -193,13 +232,15 @@ func (m *RedisMeter) ResetTenant(ctx context.Context, tenantID string, rpmLimit,
 	return err
 }
 
-// Reserve atomically checks RPM/TPM and freezes reserveTokens from the tenant balance.
+// Reserve 原子地检查 RPM/TPM 与余额，并从租户余额中冻结 reserveTokens。
+// 按 UTC 分钟构造当前/上一两个窗口的 key 传给 Lua；secInMin 用于滑动窗口加权。
 func (m *RedisMeter) Reserve(ctx context.Context, tenantID, requestID string, reserveTokens int64) (ReserveResult, error) {
 	now := time.Now().UTC()
 	curMin := now.Unix() / 60
 	prevMin := curMin - 1
 	secInMin := now.Second()
 
+	// KEYS 顺序必须与 reserveLuaScript 中的声明一一对应。
 	keys := []string{
 		acctKey(tenantID),
 		fmt.Sprintf("quota:%s:rpm:%d", tenantID, curMin),
@@ -220,7 +261,8 @@ func (m *RedisMeter) Reserve(ctx context.Context, tenantID, requestID string, re
 	}, nil
 }
 
-// Settle atomically reconciles frozen reservation against actualTokens.
+// Settle 原子地按 actualTokens 结算预扣额度，多退少补。
+// 负值在入口被夹到 0，防止异常上游计数反向增加租户余额。
 func (m *RedisMeter) Settle(ctx context.Context, tenantID, requestID string, actualTokens int64) (SettleResult, error) {
 	if actualTokens < 0 {
 		actualTokens = 0
@@ -239,7 +281,8 @@ func (m *RedisMeter) Settle(ctx context.Context, tenantID, requestID string, act
 	}, nil
 }
 
-// GetBalance fetches the current balance, frozen, and used counters from Redis.
+// GetBalance 从 Redis 读取租户当前的可用、冻结与已用 token 计数。
+// 用一次 HMGET 取回全部字段，避免多次往返产生不一致快照。
 func (m *RedisMeter) GetBalance(ctx context.Context, tenantID string) (QuotaBalance, error) {
 	vals, err := m.rdb.HMGet(ctx, acctKey(tenantID), "balance", "frozen", "used").Result()
 	if err != nil {
@@ -252,6 +295,8 @@ func (m *RedisMeter) GetBalance(ctx context.Context, tenantID string) (QuotaBala
 	}, nil
 }
 
+// toInt64 把 Lua 返回的 dynamic 值（数字或字符串）统一转成 int64。
+// 无法解析时返回 0，避免脚本返回值类型变化导致调用方 panic。
 func toInt64(v any) int64 {
 	switch x := v.(type) {
 	case int64:

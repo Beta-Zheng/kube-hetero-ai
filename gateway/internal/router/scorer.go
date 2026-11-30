@@ -11,9 +11,12 @@ import (
 	"sync/atomic"
 )
 
+// ErrNoEligibleBackend 表示没有健康后端同时满足模型服务能力与硬件门槛，
+// 代理层据此返回 503 而不是把请求发给不合格节点。
 var ErrNoEligibleBackend = errors.New("no healthy backend satisfies model and hardware predicates")
 
-// RouteRequest describes the scheduling attributes of an incoming inference request.
+// RouteRequest 描述一次推理请求的调度属性。
+// SLA 取 "realtime" 或 "batch"；Policy 取 "auto" / "round-robin" / "least-conn"。
 type RouteRequest struct {
 	Model        string
 	PromptTokens int
@@ -22,7 +25,8 @@ type RouteRequest struct {
 	PrefixKey    string
 }
 
-// RouteDecision captures the chosen backend and ordered fallback candidates.
+// RouteDecision 承载选中的后端及按优先级排序的备选列表。
+// Candidates 供代理层做失败切换；Score 与 PrefixHit 用于观测打分结果。
 type RouteDecision struct {
 	Selected   BackendState
 	Candidates []BackendState
@@ -31,7 +35,8 @@ type RouteDecision struct {
 	PrefixHit  bool
 }
 
-// Scorer implements predicate filtering, multi-factor compute-network scoring, and prefix affinity.
+// Scorer 实现谓词过滤、多因子计算/网络打分与前缀亲和。
+// rrCounter 用原子自增实现无锁轮询；prefixMap 记录前缀到节点的粘性映射。
 type Scorer struct {
 	rrCounter  atomic.Uint64
 	prefixMu   sync.RWMutex
@@ -39,7 +44,8 @@ type Scorer struct {
 	unitPrices map[string]float64
 }
 
-// NewScorer initializes a Scorer with default GPU cost factors.
+// NewScorer 创建评分器并初始化默认 GPU 单价因子。
+// 未列出的 GPU 型号在 computeCost 中回退到单价 1.0。
 func NewScorer() *Scorer {
 	return &Scorer{
 		prefixMap: make(map[string]string),
@@ -51,7 +57,9 @@ func NewScorer() *Scorer {
 	}
 }
 
-// ComputePrefixKey hashes a system/prompt prefix for sticky prefix cache affinity.
+// ComputePrefixKey 对系统/提示词前缀做哈希，生成用于粘性前缀缓存的键。
+// 只取前 512 字节并截取 SHA-256 的前 8 字节：前缀相同的请求能命中同一节点缓存，
+// 同时又避免把整段长提示词存进内存。
 func ComputePrefixKey(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -64,7 +72,9 @@ func ComputePrefixKey(text string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// RecordPrefixAffinity pins a prefix hash to the selected node ID.
+// RecordPrefixAffinity 把前缀哈希绑定到选中的节点，实现会话级粘性路由。
+// 注意潜在竞态：并发成功的请求可能覆盖同一前缀的归属，以最后一次成功为准。
+// 映射超过 4096 条时整体清空，防止长期运行下内存无界增长。
 func (s *Scorer) RecordPrefixAffinity(prefixKey, nodeID string) {
 	if prefixKey == "" || nodeID == "" {
 		return
@@ -77,13 +87,15 @@ func (s *Scorer) RecordPrefixAffinity(prefixKey, nodeID string) {
 	s.prefixMap[prefixKey] = nodeID
 }
 
-// Select filters eligible backends and ranks them according to the requested routing policy.
+// Select 先过滤出合格后端，再按路由策略排序返回选中节点与备选列表。
+// 未知策略统一回落到 auto 多因子打分，避免配置拼写错误导致无后端可用。
 func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecision, error) {
 	eligible := FilterEligible(backends, req.Model)
 	if len(eligible) == 0 {
 		return RouteDecision{}, ErrNoEligibleBackend
 	}
 
+	// 策略名大小写与空白不敏感，空值按 auto 处理。
 	policy := strings.ToLower(strings.TrimSpace(req.Policy))
 	if policy == "" {
 		policy = "auto"
@@ -91,6 +103,7 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 
 	switch policy {
 	case "round-robin":
+		// 原子自增后取模，构造从起始位置轮转的有序候选，天然无锁且线程安全。
 		idx := int(s.rrCounter.Add(1)-1) % len(eligible)
 		ordered := make([]BackendState, 0, len(eligible))
 		for i := 0; i < len(eligible); i++ {
@@ -99,6 +112,7 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 		return RouteDecision{Selected: ordered[0], Candidates: ordered, Score: 0, Policy: policy}, nil
 
 	case "least-conn":
+		// 优先选在途请求最少的节点；持平时用 RTT 打破僵局。
 		sort.SliceStable(eligible, func(i, j int) bool {
 			li := eligible[i].Running + eligible[i].Waiting
 			lj := eligible[j].Running + eligible[j].Waiting
@@ -111,6 +125,7 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 		return RouteDecision{Selected: eligible[0], Candidates: eligible, Score: score, Policy: policy}, nil
 
 	default:
+		// auto：先查前缀归属，再对每个候选计算综合代价（越低越优）。
 		type scoredItem struct {
 			state     BackendState
 			cost      float64
@@ -140,6 +155,7 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 	}
 }
 
+// lookupPrefixOwner 查询前缀绑定的节点 ID；未命中返回空串。
 func (s *Scorer) lookupPrefixOwner(prefixKey string) string {
 	if prefixKey == "" {
 		return ""
@@ -149,13 +165,17 @@ func (s *Scorer) lookupPrefixOwner(prefixKey string) string {
 	return s.prefixMap[prefixKey]
 }
 
+// computeCost 计算候选节点的综合代价，值越小越优先。
+// 五项代价依次为：RTT、队列等待、KV 缓存超阈值的二次惩罚、GPU 单价、前缀命中奖励（负项）。
+// 长上下文或 batch 请求会降低 RTT 权重、提高前缀奖励，偏向吞吐与缓存命中而非低延迟。
 func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) float64 {
-	// Dynamic weights per project-proposal.md §5.2
+	// 权重取值参见 project-proposal.md §5.2。
 	w1, w2, w3, w4, w5 := 1.2, 1.0, 2500.0, 15.0, 35.0
 	if req.PromptTokens > 2048 || strings.EqualFold(req.SLA, "batch") {
 		w1, w2, w3, w4, w5 = 0.12, 1.2, 2000.0, 8.0, 120.0
 	}
 
+	// 按厂商使用不同的 TPOT/prefill 经验值，使异构硬件的队列时延估计更贴近实际。
 	estTPOT := 26.0
 	prefillMsPerTok := 0.09
 	if strings.EqualFold(b.Endpoint.Vendor, "nvidia") {
@@ -164,6 +184,7 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 	}
 
 	queueDelay := float64(b.Waiting+b.Running)*estTPOT + float64(req.PromptTokens)*prefillMsPerTok
+	// KV 缓存超过 75% 才计入惩罚，且用平方放大拥堵节点的代价。
 	kvExcess := math.Max(0, b.KVCacheUsagePerc-0.75)
 	unitCost := s.unitPrices[b.Endpoint.GPUModel]
 	if unitCost == 0 {
@@ -177,7 +198,8 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 	return w1*b.RTTMs + w2*queueDelay + w3*(kvExcess*kvExcess) + w4*unitCost - w5*hitBonus
 }
 
-// FilterEligible removes unhealthy slots, unserved models, and insufficient VRAM nodes.
+// FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。
+// 显存判断是保守的：仅当节点上报了 VRAMTotalGB 且小于门槛时才剔除，未知显存不拦。
 func FilterEligible(backends []BackendState, model string) []BackendState {
 	minVRAM := requiredVRAMGB(model)
 	out := make([]BackendState, 0, len(backends))
@@ -196,6 +218,9 @@ func FilterEligible(backends []BackendState, model string) []BackendState {
 	return out
 }
 
+// requiredVRAMGB 根据模型名估算最低显存需求（GB）。
+// 量化后缀（w8a8/int8/int4/awq/gptq）可显著降低 27B/32B 模型的门槛，
+// 从而让量化模型能被 64G 卡承载，避免误判导致无节点可用。
 func requiredVRAMGB(model string) float64 {
 	m := strings.ToLower(model)
 	quantized := strings.Contains(m, "w8a8") ||

@@ -1,4 +1,20 @@
-"""Unified heterogeneous GPU node agent (Mock / NVIDIA / MetaX C500)."""
+"""统一的异构 GPU 节点 Agent（支持 Mock / NVIDIA / MetaX C500 三种采集后端）。
+
+本模块以 FastAPI 服务的形式运行在每一个异构 GPU 节点上，主要职责包括：
+
+1. 硬件遥测采集：通过可插拔的采集器（见 ``BaseHardwareCollector``）上报
+   GPU 利用率、显存占用与功耗，并归一化为 ``HardwareSample``。
+2. Prometheus 指标暴露：按项目提案 §5.1 的统一指标 schema 暴露节点级与
+   模型级指标（``/metrics``），供调度器与 KEDA 做弹性伸缩决策。
+3. 推理接口：提供 OpenAI 兼容的 ``/v1/chat/completions``，既可在未接入
+   真实引擎时高保真地模拟生成，也可在配置 ``UPSTREAM_VLLM_URL`` 时把请求
+   透明代理到上游 vLLM。
+4. 节点状态控制：通过 ``/admin/slot_state`` 暴露在线/离线/休眠、并发数、
+   KV 缓存比例、RTT 等状态，供 Gateway / Controller 动态注入与观测。
+
+采集器与上游探测均带降级逻辑（失败时回退到 Mock 或跳过），以保证 Agent
+在无 GPU 的开发环境或部分依赖缺失时仍能正常启动并提供数据。
+"""
 
 from __future__ import annotations
 
@@ -19,12 +35,31 @@ import httpx
 from prometheus_client import CONTENT_TYPE_LATEST, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
 
+# 1 GiB 对应的字节数，用于把“GB / MiB”等显存单位统一换算为字节。
 GIB = 1024 * 1024 * 1024
 
 
 @dataclass
 class AgentConfig:
-    """Runtime configuration loaded from environment variables."""
+    """运行期配置，全部由环境变量注入（在模块导入时读取一次）。
+
+    字段含义：
+
+    * ``mode``：采集器模式，``mock`` / ``nvidia`` / ``metax``，决定使用哪个
+      ``BaseHardwareCollector`` 实现。
+    * ``node_id`` / ``gpu_model`` / ``vendor``：节点身份标签，用于 Prometheus
+      指标和响应体，供调度侧识别异构资源。
+    * ``vram_total_gb``：显存总量（GB），Mock 模式下作为合成遥测的基准。
+    * ``sim_rtt_ms``：模拟的节点网络往返时延，参与首 token 延迟计算。
+    * ``served_models``：本节点声称可服务的模型列表；代理模式下会被上游
+      ``/v1/models`` 的返回结果动态覆盖。
+    * ``slot_count``：槽位数量，供 KEDA 等外部控制器观测。
+    * ``tpot_ms``：每输出 token 耗时（毫秒），模拟模式下的生成节奏。
+    * ``base_power_watts``：空载功耗基准，合成遥测的功耗基线。
+    * ``stage_download_seconds`` / ``engine_load_seconds``：模型下载与推理
+      引擎加载耗时，作为指标上报以反映冷启动开销。
+    * ``upstream_vllm_url``：上游 vLLM 引擎地址；非空时 Agent 进入代理模式。
+    """
 
     mode: Literal["mock", "nvidia", "metax"] = os.getenv("AGENT_MODE", "mock").lower()  # type: ignore[assignment]
     node_id: str = os.getenv("NODE_ID", "mock-node-0")
@@ -32,6 +67,7 @@ class AgentConfig:
     vendor: str = os.getenv("VENDOR", "metax")
     vram_total_gb: float = float(os.getenv("VRAM_TOTAL_GB", "64"))
     sim_rtt_ms: float = float(os.getenv("SIM_RTT_MS", "30"))
+    # 按逗号切分模型列表并丢弃空片段，避免空模型名进入服务列表。
     served_models: List[str] = field(
         default_factory=lambda: [
             m.strip()
@@ -40,18 +76,38 @@ class AgentConfig:
         ]
     )
     slot_count: int = int(os.getenv("SLOT_COUNT", "2"))
+    # 不同厂商的默认生成节奏不同：NVIDIA 更快（18ms），其余（MetaX）取 26ms。
     tpot_ms: float = float(
         os.getenv("TPOT_MS", "18" if os.getenv("VENDOR", "metax") == "nvidia" else "26")
     )
     base_power_watts: float = float(os.getenv("BASE_POWER_WATTS", "95"))
     stage_download_seconds: float = float(os.getenv("STAGE_DOWNLOAD_SECONDS", "0"))
     engine_load_seconds: float = float(os.getenv("ENGINE_LOAD_SECONDS", "12.5"))
+    # 去掉尾部斜杠，保证后续拼接 "/health" 等路径时不会出现 "//"。
     upstream_vllm_url: str = os.getenv("UPSTREAM_VLLM_URL", "").strip().rstrip("/")
 
 
 @dataclass
 class SlotRuntimeState:
-    """Mutable runtime state used for live simulation and KEDA/Gateway control."""
+    """可变运行时状态，供实时模拟以及 KEDA / Gateway 控制使用。
+
+    这是全进程共享的单实例（见模块下方的 ``state``）。由于 FastAPI 以异步
+    并发方式处理请求，任何对多个字段的复合更新都必须在 ``_lock`` 保护下
+    进行，以避免竞态。
+
+    字段含义：
+
+    * ``slot_mode``：节点槽位状态。``offline`` 时健康检查返回 503 且遥测
+      归零；``sleeping`` 时保留少量基础占用；``online`` 时正常服务。
+    * ``active_requests``：当前进行中的模拟请求数。
+    * ``injected_waiting``：由外部注入的“排队中请求数”，用于模拟拥塞。
+    * ``injected_kv_cache_ratio``：外部注入的 KV 缓存占用比例；``None`` 表示
+      未注入，此时按 ``active_requests`` 估算。
+    * ``sim_rtt_ms``：当前生效的模拟 RTT。
+    * ``slot_count``：当前槽位数。
+    * ``model_running``：每个模型正在运行的请求数。
+    * ``_lock``：保护上述字段的 ``asyncio.Lock``。
+    """
 
     slot_mode: Literal["online", "offline", "sleeping"] = "online"
     active_requests: int = 0
@@ -65,7 +121,15 @@ class SlotRuntimeState:
 
 @dataclass
 class HardwareSample:
-    """Normalized GPU telemetry snapshot across vendors."""
+    """跨厂商归一化后的 GPU 遥测快照。
+
+    所有采集器都把各自厂商的原始输出转换成这一统一结构，使上层指标与
+    状态逻辑无需关心底层差异。
+
+    * ``util_ratio``：GPU 利用率，归一化到 [0, 1]。
+    * ``mem_used_bytes`` / ``mem_total_bytes``：已用 / 总显存，单位为字节。
+    * ``power_watts``：当前功耗，单位为瓦。
+    """
 
     util_ratio: float
     mem_used_bytes: float
@@ -74,42 +138,71 @@ class HardwareSample:
 
 
 class BaseHardwareCollector:
-    """Abstract hardware telemetry collector."""
+    """硬件遥测采集器的抽象基类。
+
+    子类只需实现 ``collect``，把厂商特定的采集方式（API、CLI 或合成数据）
+    转换为统一的 ``HardwareSample``。
+    """
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+        """采集一次硬件遥测快照。
+
+        :param cfg: 运行期配置，提供显存总量、功耗基准等参数。
+        :param state: 运行时状态，模拟采集器据此生成随负载变化的遥测。
+        :return: 归一化后的硬件采样结果。
+        """
         raise NotImplementedError
 
 
 class MockCollector(BaseHardwareCollector):
-    """High-fidelity synthetic telemetry collector for zero-GPU dev and testing."""
+    """无 GPU 环境下使用的高保真合成遥测采集器。
+
+    根据槽位状态与并发数合成出随负载变化的利用率、显存与功耗，用于开发、
+    测试以及真实采集器不可用时的降级回退。
+    """
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+        """按当前槽位状态与负载合成一份遥测快照。"""
         total_bytes = cfg.vram_total_gb * GIB
+        # 离线时完全不占用算力，仅保留总量信息；休眠时保留极低利用率与
+        # 固定的基础显存（模拟常驻权重），避免指标出现突变式的零值。
         if state.slot_mode == "offline":
             return HardwareSample(0.0, 0.0, total_bytes, 35.0)
         if state.slot_mode == "sleeping":
             return HardwareSample(0.02, 1.5 * GIB, total_bytes, 45.0)
 
+        # 权重占用按显存的 35% 估算，但封顶 20GB，防止大显存卡失真。
         base_weights_gb = min(cfg.vram_total_gb * 0.35, 20.0)
+        # 外部注入值优先；否则用并发请求数近似 KV 缓存占用比例并封顶 0.95。
         kv_ratio = (
             state.injected_kv_cache_ratio
             if state.injected_kv_cache_ratio is not None
             else min(0.95, state.active_requests * 0.08)
         )
+        # 显存占用 = 权重 + 剩余显存 × KV 比例，并限制在总量的 96% 以内，
+        # 为系统预留余量，避免合成出“显存打满”的不真实结果。
         mem_used = min(
             total_bytes * 0.96,
             (base_weights_gb + (cfg.vram_total_gb - base_weights_gb) * kv_ratio) * GIB,
         )
+        # 利用率由基础值 + 并发贡献 + 排队贡献组成，封顶 0.99；功耗随
+        # 利用率线性增长（210W 为满载增量）。
         util = min(0.99, 0.08 + state.active_requests * 0.14 + state.injected_waiting * 0.03)
         power = cfg.base_power_watts + util * 210.0
         return HardwareSample(util, mem_used, total_bytes, power)
 
 
 class NvidiaCollector(BaseHardwareCollector):
-    """NVIDIA collector backed by pynvml with nvidia-smi CLI fallback."""
+    """NVIDIA GPU 采集器：优先使用 pynvml，失败时回退到 nvidia-smi 命令行。
+
+    采用两级降级：pynvml（进程内调用、开销小）→ nvidia-smi CLI → 合成数据，
+    任一层出错都不会让 Agent 崩溃，只是遥测精度逐步下降。
+    """
 
     def __init__(self) -> None:
         self._nvml = None
+        # pynvml 属于可选依赖：导入或初始化失败时保持 _nvml 为 None，
+        # 后续 collect 会自然退到命令行方案。
         try:
             import pynvml  # type: ignore
 
@@ -119,17 +212,22 @@ class NvidiaCollector(BaseHardwareCollector):
             self._nvml = None
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+        """采集 NVIDIA GPU 遥测；全程失败时回退到 MockCollector。"""
         if self._nvml is not None:
             try:
                 handle = self._nvml.nvmlDeviceGetHandleByIndex(0)
+                # NVML 返回百分比 / 毫瓦，这里统一换算为比率与瓦特。
                 util = self._nvml.nvmlDeviceGetUtilizationRates(handle).gpu / 100.0
                 mem = self._nvml.nvmlDeviceGetMemoryInfo(handle)
                 power = self._nvml.nvmlDeviceGetPowerUsage(handle) / 1000.0
                 return HardwareSample(util, float(mem.used), float(mem.total), power)
             except Exception:
+                # NVML 调用偶尔会因驱动状态失败，吞掉异常并走 CLI 回退。
                 pass
 
         try:
+            # nvidia-smi 以 MiB 为单位输出显存，需乘以 1024*1024 转为字节；
+            # timeout 防止命令卡死拖垮指标拉取。
             out = subprocess.check_output(
                 [
                     "nvidia-smi",
@@ -147,23 +245,32 @@ class NvidiaCollector(BaseHardwareCollector):
                 power_watts=float(line[3].strip()),
             )
         except Exception:
+            # 连 CLI 也不可用时（如无 GPU 的开发机），返回合成数据兜底。
             return MockCollector().collect(cfg, state)
 
 
 class MetaxCollector(BaseHardwareCollector):
-    """MetaX C500 collector parsing mx-smi output (supports both full 64GB and sGPU 32GB slices)."""
+    """沐曦（MetaX）C500 采集器，解析 ``mx-smi`` 命令输出。
+
+    同时支持两种输出形态：启用 sGPU-M 切片时的 32GB 分片视图，以及整卡
+    64GB 视图；解析失败时同样回退到合成数据。
+    """
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+        """解析 mx-smi 文本，优先匹配 sGPU 切片行，再匹配整卡行。"""
         try:
             out = subprocess.check_output(["mx-smi"], text=True, timeout=3)
-            # Prefer sGPU slice telemetry when sGPU-M is enabled (e.g. "| 002 0 0 50% | 0/32000 MiB | 0% |")
+            # 优先匹配 sGPU 切片遥测（例如 "| 002 0 0 50% | 0/32000 MiB | 0% |"）：
+            # 切片模式下这是调度真正关心的资源视图，故优先级高于整卡行。
             sgpu_m = re.search(
                 r"\|\s*\d+\s+\d+\s+\d+\s+\d+%\s*\|\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(MiB|GiB|MB|GB)\s*\|\s*(\d+(?:\.\d+)?)%",
                 out,
                 re.I,
             )
+            # 功耗字段是可选的，缺失时用配置中的功耗基线。
             pwr_m = re.search(r"(\d+(?:\.\d+)?)\s*W\b", out, re.I)
             if sgpu_m:
+                # 单位含 "g"（GiB/GB）按 GiB 换算，否则按 MiB 换算。
                 scale = GIB if "g" in sgpu_m.group(3).lower() else 1024 * 1024
                 return HardwareSample(
                     util_ratio=float(sgpu_m.group(4)) / 100.0,
@@ -172,6 +279,8 @@ class MetaxCollector(BaseHardwareCollector):
                     power_watts=float(pwr_m.group(1)) if pwr_m else cfg.base_power_watts,
                 )
 
+            # 整卡视图：利用率可能以表格列或 "GPU Util: xx%" 文本形式出现，
+            # 因此准备两种正则依次尝试。
             util_m = re.search(r"\|\s*(\d+(?:\.\d+)?)\s*%\s+", out) or re.search(
                 r"GPU\s+Util(?:ization)?\s*[:|]\s*(\d+(?:\.\d+)?)\s*%", out, re.I
             )
@@ -182,6 +291,7 @@ class MetaxCollector(BaseHardwareCollector):
             )
             if util_m and mem_m:
                 tot_unit = mem_m.group(4).lower()
+                # 已用显存的单位可能被省略，此时沿用总量单位。
                 used_unit = (mem_m.group(2) or tot_unit).lower()
                 used_val = float(mem_m.group(1))
                 tot_val = float(mem_m.group(3))
@@ -193,11 +303,18 @@ class MetaxCollector(BaseHardwareCollector):
                     power_watts=float(pwr_m.group(1)) if pwr_m else cfg.base_power_watts,
                 )
         except Exception:
+            # mx-smi 缺失或输出格式变化时不让指标接口报错，统一降级。
             pass
         return MockCollector().collect(cfg, state)
 
 
 def build_collector(mode: str) -> BaseHardwareCollector:
+    """按配置中的模式名创建对应的采集器实例。
+
+    :param mode: ``mock`` / ``nvidia`` / ``metax``；未知值统一回退到 Mock，
+        保证历史或手误的配置不会导致启动失败。
+    :return: 采集器实例。
+    """
     collectors = {
         "mock": MockCollector,
         "nvidia": NvidiaCollector,
@@ -206,10 +323,13 @@ def build_collector(mode: str) -> BaseHardwareCollector:
     return collectors.get(mode, MockCollector)()
 
 
-# Unified Prometheus Metrics Schema (project-proposal.md §5.1)
+# 统一 Prometheus 指标 schema（见项目提案 project-proposal.md §5.1）。
+# 标签分两类：NODE_LABELS 描述节点级异构属性，MODEL_LABELS 在其基础上
+# 增加模型名，便于按模型下钻推理指标。
 NODE_LABELS = ["node_id", "gpu_model", "vendor", "mode"]
 MODEL_LABELS = ["node_id", "gpu_model", "model_name"]
 
+# 节点级硬件与冷启动指标：利用率 / 显存 / 功耗 / RTT / 下载与加载耗时。
 HETERO_GPU_UTIL = Gauge("hetero_gpu_util_ratio", "Normalized GPU utilization [0-1]", NODE_LABELS)
 HETERO_MEM_USED = Gauge("hetero_gpu_mem_used_bytes", "Used GPU memory in bytes", NODE_LABELS)
 HETERO_MEM_TOTAL = Gauge("hetero_gpu_mem_total_bytes", "Total GPU memory in bytes", NODE_LABELS)
@@ -218,6 +338,8 @@ HETERO_NODE_RTT_MS = Gauge("hetero_node_rtt_ms", "Observed node RTT in ms", NODE
 STAGE_DOWNLOAD_SECONDS = Gauge("stage_download_seconds", "Drive to NVMe warm-up duration", NODE_LABELS)
 ENGINE_LOAD_SECONDS = Gauge("engine_load_seconds", "Inference engine startup duration", NODE_LABELS)
 
+# 模型级推理指标：请求数、KV 缓存使用率，以及 TTFT / TPOT 延迟直方图。
+# bucket 区间参考 vLLM 常用分布，便于直接对接现有 Grafana 面板。
 VLLM_RUNNING = Gauge("vllm:num_requests_running", "Running inference requests", MODEL_LABELS)
 VLLM_WAITING = Gauge("vllm:num_requests_waiting", "Waiting inference requests", MODEL_LABELS)
 VLLM_KV_USAGE = Gauge("vllm:gpu_cache_usage_perc", "KV cache utilization ratio [0-1]", MODEL_LABELS)
@@ -234,6 +356,8 @@ VLLM_TPOT = Histogram(
     buckets=[0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2],
 )
 
+# 进程级单例：配置在导入时读取；运行状态以配置为初值，并按预置模型
+# 初始化每个模型的运行请求数为 0。
 cfg = AgentConfig()
 state = SlotRuntimeState(
     sim_rtt_ms=cfg.sim_rtt_ms,
@@ -244,7 +368,13 @@ collector = build_collector(cfg.mode)
 
 
 def refresh_metrics() -> HardwareSample:
-    """Synchronize Prometheus gauges with current hardware and slot state."""
+    """把当前硬件与槽位状态同步到所有 Prometheus 仪表。
+
+    每次指标拉取或健康检查都会调用它，因此采集动作本身应当是幂等的；
+    函数返回本次采样结果，便于调用方（如 ``/health``）复用显存总量。
+
+    :return: 本次采集到的硬件快照。
+    """
     sample = collector.collect(cfg, state)
     n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
     HETERO_GPU_UTIL.labels(*n_labels).set(sample.util_ratio)
@@ -255,11 +385,14 @@ def refresh_metrics() -> HardwareSample:
     STAGE_DOWNLOAD_SECONDS.labels(*n_labels).set(cfg.stage_download_seconds)
     ENGINE_LOAD_SECONDS.labels(*n_labels).set(cfg.engine_load_seconds)
 
+    # KV 比例与 MockCollector 使用同一套估算规则，确保指标之间自洽。
     kv_ratio = (
         state.injected_kv_cache_ratio
         if state.injected_kv_cache_ratio is not None
         else min(0.95, state.active_requests * 0.08)
     )
+    # 同一等待数 / KV 比例会写到每个模型上：单模型节点语义等价，
+    # 多模型场景下表示各模型共享节点级拥塞信号。
     for model in cfg.served_models:
         m_labels = (cfg.node_id, cfg.gpu_model, model)
         VLLM_RUNNING.labels(*m_labels).set(state.model_running.get(model, 0))
@@ -272,22 +405,32 @@ upstream_client: Optional[httpx.AsyncClient] = None
 
 
 def _sync_upstream_vllm_metrics(prom_text: str) -> None:
-    """Parse upstream vLLM /metrics text and update normalized vLLM gauges."""
+    """解析上游 vLLM 的 ``/metrics`` 文本并更新归一化后的 vLLM 仪表。
+
+    :param prom_text: 上游返回的 Prometheus 文本（含 ``# HELP`` 等注释行）。
+    :return: 无返回值；副作用是更新三个全局 Gauge。
+
+    同时兼容带冒号与不带冒号（``vllm:xxx`` / ``vllm_xxx``）两种指标名。
+    """
     running_total = 0.0
     waiting_max = 0.0
     kv_max = 0.0
     for line in prom_text.splitlines():
         line = line.strip()
+        # 跳过空行与 "# HELP / # TYPE" 注释行。
         if not line or line.startswith("#"):
             continue
         parts = line.split()
         if len(parts) < 2:
             continue
+        # 去掉标签部分（"{...}"），只保留指标名用于匹配。
         metric_name = parts[0].split("{", 1)[0]
         try:
             val = float(parts[-1])
         except ValueError:
             continue
+        # running 取求和：多行累加得到节点总并发数；waiting 与 KV 比例取
+        # 最大值，反映最拥塞实例而不被平均值稀释。
         if metric_name in ("vllm:num_requests_running", "vllm_num_requests_running"):
             running_total += val
         elif metric_name in ("vllm:num_requests_waiting", "vllm_num_requests_waiting"):
@@ -295,6 +438,7 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
         elif metric_name in ("vllm:gpu_cache_usage_perc", "vllm_gpu_cache_usage_perc"):
             kv_max = max(kv_max, val)
 
+    # 与 refresh_metrics 一致，把节点级聚合值写到每个模型标签上。
     for model in cfg.served_models:
         m_labels = (cfg.node_id, cfg.gpu_model, model)
         VLLM_RUNNING.labels(*m_labels).set(running_total)
@@ -303,16 +447,25 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
 
 
 async def _refresh_upstream_state() -> bool:
-    """Probe upstream vLLM health, models, and metrics when running in proxy mode."""
+    """在代理模式下探测上游 vLLM 的健康状态、模型列表与指标。
+
+    :return: ``True`` 表示未配置代理或上游可用；``False`` 表示探测失败，
+        调用方（如 ``/health``）应据此返回 503。
+
+    副作用：成功时用上游模型列表覆盖 ``cfg.served_models``，并用上游指标
+    刷新 vLLM Gauge；每一步都设短超时，避免拖慢健康检查。
+    """
     if not cfg.upstream_vllm_url or upstream_client is None:
         return True
     try:
+        # 先探活：不健康则直接判定失败，不再请求后续接口。
         h_resp = await upstream_client.get(f"{cfg.upstream_vllm_url}/health", timeout=2.5)
         if h_resp.status_code != 200:
             return False
         m_resp = await upstream_client.get(f"{cfg.upstream_vllm_url}/v1/models", timeout=2.5)
         if m_resp.status_code == 200:
             models = [d.get("id") for d in m_resp.json().get("data", []) if d.get("id")]
+            # 仅在上游确实返回模型时才覆盖，避免空列表误清空本地服务列表。
             if models:
                 cfg.served_models = models
         met_resp = await upstream_client.get(f"{cfg.upstream_vllm_url}/metrics", timeout=2.5)
@@ -320,11 +473,17 @@ async def _refresh_upstream_state() -> bool:
             _sync_upstream_vllm_metrics(met_resp.text)
         return True
     except Exception:
+        # 网络抖动等异常一律视为上游不可用。
         return False
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """FastAPI 生命周期钩子：启动时准备代理客户端并初始化指标，关闭时释放资源。
+
+    仅在配置了上游地址时才创建长连接的 ``AsyncClient``（请求超时 180s、
+    连接超时 5s），并在应用关闭时显式 ``aclose`` 以免连接泄漏。
+    """
     global upstream_client
     if cfg.upstream_vllm_url:
         upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0))
@@ -335,19 +494,30 @@ async def lifespan(_: FastAPI):
         upstream_client = None
 
 
+# 全局 FastAPI 应用：所有路由通过装饰器注册到该实例，由 uvicorn 加载。
 app = FastAPI(title="KubeHetero-AI Node Agent", version="0.1.0", lifespan=lifespan)
 
 
 class ChatMessage(BaseModel):
+    """OpenAI 兼容的聊天消息：``role`` 为角色，``content`` 可为文本或结构化内容。"""
+
     role: str
     content: Any
 
 
 class StreamOptions(BaseModel):
+    """流式响应选项：``include_usage`` 为 True 时在末尾附带 usage 数据块。"""
+
     include_usage: bool = False
 
 
 class ChatCompletionRequest(BaseModel):
+    """聊天补全请求体（OpenAI 兼容子集）。
+
+    ``max_tokens`` 限制在 1..8192；``stream`` 决定返回普通 JSON 还是 SSE
+    流；``stream_options`` 仅在流式时用于决定是否输出 usage 块。
+    """
+
     model: str
     messages: List[ChatMessage]
     max_tokens: int = Field(default=64, ge=1, le=8192)
@@ -357,6 +527,13 @@ class ChatCompletionRequest(BaseModel):
 
 
 class SlotStatePatch(BaseModel):
+    """``/admin/slot_state`` 的部分更新请求体。
+
+    所有字段均可选：请求中缺省的字段保持原值；数值字段带范围约束
+    （等待数 0..500、KV 比例 0..1、RTT 0..5000ms、槽位 1..8），防止外部
+    控制器注入越界值破坏模拟数据。
+    """
+
     slot_mode: Optional[Literal["online", "offline", "sleeping"]] = None
     injected_waiting: Optional[int] = Field(default=None, ge=0, le=500)
     injected_kv_cache_ratio: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -365,6 +542,11 @@ class SlotStatePatch(BaseModel):
 
 
 def _estimate_prompt_tokens(messages: List[ChatMessage]) -> int:
+    """粗略估算提示词 token 数（模拟场景无需精确分词）。
+
+    先把非字符串内容序列化为 JSON 再拼接；按“约 3 个字符一个 token”的
+    经验值折算，并设下限 8，避免极短输入得到 0。
+    """
     text = " ".join(
         m.content if isinstance(m.content, str) else json.dumps(m.content, ensure_ascii=False)
         for m in messages
@@ -373,6 +555,15 @@ def _estimate_prompt_tokens(messages: List[ChatMessage]) -> int:
 
 
 def _synthesize_tokens(model: str, count: int) -> List[str]:
+    """生成 ``count`` 个用于模拟的 token 片段（循环取词表）。
+
+    片段内容带上了节点 GPU 型号与厂商，使响应体本身也携带异构环境标识；
+    ``model`` 参数保留以贴合真实引擎接口形态，当前不参与生成。
+
+    :param model: 请求模型名（当前未使用）。
+    :param count: 需要生成的 token 个数。
+    :return: 长度恰为 ``count`` 的字符串片段列表。
+    """
     vocab = [
         "KubeHetero-AI ",
         "routes ",
@@ -392,9 +583,15 @@ def _synthesize_tokens(model: str, count: int) -> List[str]:
 
 @app.get("/health")
 async def health() -> JSONResponse:
+    """节点健康检查：槽位离线或上游未就绪时返回 503，否则返回节点画像。
+
+    Kubernetes 存活/就绪探针与 Controller 都依赖此接口；响应体携带节点身份、
+    显存总量、RTT 与可服务模型列表，便于调度侧快速判断资源特征。
+    """
     if state.slot_mode == "offline":
         raise HTTPException(status_code=503, detail="node slot is offline")
     if cfg.upstream_vllm_url:
+        # 代理模式下健康状态必须由上游决定，避免把流量打到坏掉的上游。
         ok = await _refresh_upstream_state()
         if not ok:
             raise HTTPException(status_code=503, detail="upstream vLLM engine not ready")
@@ -416,6 +613,11 @@ async def health() -> JSONResponse:
 
 @app.get("/metrics")
 async def metrics() -> Response:
+    """Prometheus 拉取端点：先刷新本地与上游指标，再返回最新快照。
+
+    ``generate_latest`` 序列化 prometheus_client 注册表中的所有指标；
+    ``CONTENT_TYPE_LATEST`` 保证返回正确的文本格式 Content-Type。
+    """
     refresh_metrics()
     if cfg.upstream_vllm_url:
         await _refresh_upstream_state()
@@ -424,12 +626,19 @@ async def metrics() -> Response:
 
 @app.get("/v1/models")
 async def list_models() -> Dict[str, Any]:
+    """返回 OpenAI 兼容的模型列表。
+
+    代理模式下优先透传上游响应；上游不可达或本地模拟模式下，用
+    ``cfg.served_models`` 现场构造列表。``created`` 使用当前时间戳，
+    因为模拟模型没有真实的创建时间。
+    """
     if cfg.upstream_vllm_url and upstream_client is not None:
         try:
             r = await upstream_client.get(f"{cfg.upstream_vllm_url}/v1/models", timeout=5.0)
             if r.status_code == 200:
                 return r.json()
         except Exception:
+            # 上游短暂不可用时回退到本地列表，不影响调用方枚举模型。
             pass
     now = int(time.time())
     return {
@@ -449,6 +658,11 @@ async def list_models() -> Dict[str, Any]:
 
 @app.get("/admin/slot_state")
 async def get_slot_state() -> Dict[str, Any]:
+    """读取当前槽位状态与即时硬件读数，供 Controller / KEDA 观测。
+
+    这里会顺带触发一次 ``refresh_metrics``，使返回中的 ``gpu_util_ratio``
+    与 Prometheus 指标保持同一时刻的快照。
+    """
     sample = refresh_metrics()
     return {
         "node_id": cfg.node_id,
@@ -465,6 +679,11 @@ async def get_slot_state() -> Dict[str, Any]:
 
 @app.post("/admin/slot_state")
 async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
+    """外部注入槽位状态（KEDA / Gateway 控制入口）。
+
+    只更新请求中显式提供的字段；在 ``state._lock`` 内完成整组赋值，
+    保证并发请求看到一致的状态组合而非半更新状态；返回更新后的完整快照。
+    """
     async with state._lock:
         if patch.slot_mode is not None:
             state.slot_mode = patch.slot_mode
@@ -480,9 +699,18 @@ async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
 
 
 async def _proxy_chat_completions(raw_request: Request) -> Any:
+    """把聊天补全请求透明代理到上游 vLLM，保持请求体与响应体原样转发。
+
+    :param raw_request: 原始 FastAPI 请求；直接读取原始字节，避免重复
+        序列化导致字段丢失。
+    :return: 非流式返回 ``Response``；流式返回 ``StreamingResponse``。
+
+    流式分支逐块转发，并在客户端断开时提前停止读取，避免无谓消耗上游连接。
+    """
     assert upstream_client is not None
     raw_body = await raw_request.body()
     try:
+        # 仅解析一次用于判断 stream 标志；转发时仍使用原始字节。
         payload = json.loads(raw_body)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
@@ -491,6 +719,7 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
     target_url = f"{cfg.upstream_vllm_url}/v1/chat/completions"
 
     if not is_stream:
+        # 非流式：一次性转发并透传状态码与 Content-Type。
         r = await upstream_client.post(
             target_url,
             content=raw_body,
@@ -510,10 +739,12 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
             headers={"Content-Type": "application/json"},
         ) as resp:
             if resp.status_code != 200:
+                # 上游错误体原样回传，让调用方看到真实错误原因。
                 err = await resp.aread()
                 yield err
                 return
             async for chunk in resp.aiter_bytes():
+                # 客户端已断开则立即停止，避免继续拉取上游数据。
                 if await raw_request.is_disconnected():
                     break
                 if chunk:
@@ -524,8 +755,21 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(raw_request: Request) -> Any:
+    """OpenAI 兼容的聊天补全接口（节点本地模拟 / 上游代理二选一）。
+
+    处理顺序：校验槽位在线 → 若配置上游则透明代理 → 否则解析请求、校验
+    模型、登记并发占用、按模拟时序生成响应。
+
+    :param raw_request: 原始请求，用于读取 body 与检测客户端断开。
+    :return: 非流式返回 JSON；流式返回 SSE ``StreamingResponse``。
+
+    关键约束：无论正常结束、异常还是客户端中途断开，都必须在 ``finally``
+    中调用 ``release_slot`` 归还并发占用，否则状态会永久泄漏。
+    """
+    # 离线 / 休眠时拒绝新请求：休眠态不接流，离线态完全不可用。
     if state.slot_mode != "online":
         raise HTTPException(status_code=503, detail=f"slot unavailable: {state.slot_mode}")
+    # 代理模式：直接把请求交给上游，本地不做任何模拟生成。
     if cfg.upstream_vllm_url and upstream_client is not None:
         return await _proxy_chat_completions(raw_request)
 
@@ -535,23 +779,30 @@ async def chat_completions(raw_request: Request) -> Any:
 
     req_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
     prompt_tokens = _estimate_prompt_tokens(req.messages)
+    # 输出长度封顶 64：模拟生成为 sleep 循环，限制上限避免长请求长时间
+    # 占用槽位，同时仍让 TTFT / TPOT 两个指标可被观测到。
     out_tokens_target = min(req.max_tokens, 64)
     tokens = _synthesize_tokens(req.model, out_tokens_target)
 
+    # 在锁内同时更新总并发与按模型计数，保证两者一致。
     async with state._lock:
         state.active_requests += 1
         state.model_running[req.model] = state.model_running.get(req.model, 0) + 1
     refresh_metrics()
 
+    # 首 token 延迟 = 网络 RTT + prefill（按提示词长度线性增长但封顶 1.5s）
+    # + 并发排队惩罚，用来模拟真实引擎在负载升高时首包变慢的现象。
     prefill_delay_s = (
         state.sim_rtt_ms / 1000.0
         + min(1.5, prompt_tokens / 12000.0)
         + max(0, state.active_requests - 1) * 0.015
     )
+    # 每输出 token 的间隔由配置给出，同时作为 TPOT 直方图的观测值。
     tpot_s = cfg.tpot_ms / 1000.0
     m_labels = (cfg.node_id, cfg.gpu_model, req.model)
 
     async def release_slot() -> None:
+        """归还本次请求占用的并发额度并刷新指标（max(0, ...) 防重复扣减）。"""
         async with state._lock:
             state.active_requests = max(0, state.active_requests - 1)
             state.model_running[req.model] = max(0, state.model_running.get(req.model, 1) - 1)
@@ -560,6 +811,7 @@ async def chat_completions(raw_request: Request) -> Any:
     if not req.stream:
         try:
             t0 = time.perf_counter()
+            # 用 perf_counter 而非 time.time：单调递增，适合测量耗时。
             await asyncio.sleep(prefill_delay_s)
             VLLM_TTFT.labels(*m_labels).observe(time.perf_counter() - t0)
             await asyncio.sleep(tpot_s * len(tokens))
@@ -585,19 +837,23 @@ async def chat_completions(raw_request: Request) -> Any:
                 "x_gpu_model": cfg.gpu_model,
             }
         finally:
+            # 异常路径同样释放槽位，避免状态泄漏。
             await release_slot()
 
     include_usage = bool(req.stream_options and req.stream_options.include_usage)
 
     async def sse_stream() -> AsyncGenerator[str, None]:
+        """按 SSE 协议逐 token 产出数据块，并在结束时归还并发额度。"""
         t0 = time.perf_counter()
         try:
             await asyncio.sleep(prefill_delay_s)
             VLLM_TTFT.labels(*m_labels).observe(time.perf_counter() - t0)
             created = int(time.time())
             for idx, tok in enumerate(tokens):
+                # 客户端断开后立即停止生成，节省 CPU 与槽位时间。
                 if await raw_request.is_disconnected():
                     break
+                # 首个 token 在 prefill 后立即发出，后续 token 之间才等待 TPOT。
                 if idx > 0:
                     await asyncio.sleep(tpot_s)
                     VLLM_TPOT.labels(*m_labels).observe(tpot_s)
@@ -614,6 +870,7 @@ async def chat_completions(raw_request: Request) -> Any:
                         }
                     ],
                 }
+                # ensure_ascii=False 保留中文，符合 OpenAI 流式 JSON 格式。
                 yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
             finish_chunk = {
@@ -625,6 +882,7 @@ async def chat_completions(raw_request: Request) -> Any:
             }
             yield f"data: {json.dumps(finish_chunk, ensure_ascii=False)}\n\n"
 
+            # usage 块为可选，遵循 OpenAI stream_options.include_usage 约定。
             if include_usage:
                 usage_chunk = {
                     "id": req_id,
@@ -640,8 +898,10 @@ async def chat_completions(raw_request: Request) -> Any:
                 }
                 yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
 
+            # [DONE] 是 OpenAI 流式协议约定的结束标志。
             yield "data: [DONE]\n\n"
         finally:
+            # 流被提前关闭（客户端断开）时也要释放槽位。
             await release_slot()
 
     return StreamingResponse(sse_stream(), media_type="text/event-stream")

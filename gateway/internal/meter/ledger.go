@@ -1,3 +1,6 @@
+// Package meter 实现网关的计量与计费（FinOps）能力：
+// RedisMeter 负责租户配额的原子预扣/结算与 RPM/TPM 滑动窗口限流；
+// Ledger 负责 PostgreSQL 侧的成本定价、租户配额缓存与账单流水异步落库。
 package meter
 
 import (
@@ -10,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TenantQuota mirrors a row in tenant_quotas.
+// TenantQuota 对应 PostgreSQL 表 tenant_quotas 中的一行。
+// Balance/Frozen/Used 分别表示可用、冻结与已用 token；Frozen 是预扣后尚未结算的额度。
 type TenantQuota struct {
 	TenantID        string `json:"tenant_id"`
 	APIKey          string `json:"api_key"`
@@ -21,18 +25,20 @@ type TenantQuota struct {
 	TotalUsedTokens int64  `json:"total_used_tokens"`
 }
 
-// GPUPricing mirrors a row in gpu_pricing.
+// GPUPricing 对应 PostgreSQL 表 gpu_pricing 中的一行，按 GPU 型号索引。
+// InputPricePer1M / OutputPricePer1M 为每百万 token 的输入/输出单价（美元）。
 type GPUPricing struct {
-	GPUModel          string
-	Vendor            string
-	Region            string
-	VRAMGB            int
-	HourlyPriceUSD    float64
-	InputPricePer1M   float64
-	OutputPricePer1M  float64
+	GPUModel         string
+	Vendor           string
+	Region           string
+	VRAMGB           int
+	HourlyPriceUSD   float64
+	InputPricePer1M  float64
+	OutputPricePer1M float64
 }
 
-// UsageRecord represents one completed or disconnected inference transaction.
+// UsageRecord 表示一次已完成的推理事务，也覆盖客户端提前断连的场景。
+// Disconnected 为 true 时，SSE 流中统计到的用量可能不完整，结算侧据此采用估算值。
 type UsageRecord struct {
 	RequestID        string
 	TenantID         string
@@ -48,7 +54,8 @@ type UsageRecord struct {
 	StatusCode       int
 }
 
-// Ledger manages PostgreSQL metadata caches and asynchronous FinOps billing writes.
+// Ledger 管理 PostgreSQL 元数据缓存与异步 FinOps 账单写入。
+// mu 保护 byKey / pricing 两张只读高命中的内存缓存；queue 是背压有界的写入队列。
 type Ledger struct {
 	pool    *pgxpool.Pool
 	meter   *RedisMeter
@@ -58,7 +65,8 @@ type Ledger struct {
 	queue   chan UsageRecord
 }
 
-// NewLedger connects to PostgreSQL, warms caches into Redis, and prepares async billing.
+// NewLedger 连接 PostgreSQL、预热定价与租户缓存到内存并把配额写入 Redis，
+// 同时创建异步写账本所需的缓冲队列。任一步失败都会关闭已建立的连接并返回错误。
 func NewLedger(ctx context.Context, dsn string, redisMeter *RedisMeter) (*Ledger, error) {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -82,12 +90,14 @@ func NewLedger(ctx context.Context, dsn string, redisMeter *RedisMeter) (*Ledger
 	return l, nil
 }
 
-// Close closes the underlying PostgreSQL connection pool.
+// Close 关闭底层 PostgreSQL 连接池。
 func (l *Ledger) Close() {
 	l.pool.Close()
 }
 
-// ReloadMetadata loads gpu_pricing and tenant_quotas from PostgreSQL and seeds Redis.
+// ReloadMetadata 从 PostgreSQL 重新加载 gpu_pricing 与 tenant_quotas，
+// 并把租户配额同步到 Redis。数据先读入临时 map，最后一次性替换缓存，
+// 以尽量缩短写锁持有时间；EnsureTenant 使用 HSETNX，不会覆盖 Redis 中的实时余额。
 func (l *Ledger) ReloadMetadata(ctx context.Context) error {
 	pRows, err := l.pool.Query(ctx, `SELECT gpu_model, vendor, region, vram_gb, hourly_price_usd::float8, input_price_per_1m::float8, output_price_per_1m::float8 FROM gpu_pricing`)
 	if err != nil {
@@ -122,6 +132,7 @@ func (l *Ledger) ReloadMetadata(ctx context.Context) error {
 		}
 	}
 
+	// 整体替换而非逐条更新，避免读到加载过程中的中间状态。
 	l.mu.Lock()
 	l.pricing = pricing
 	l.byKey = byKey
@@ -129,7 +140,8 @@ func (l *Ledger) ReloadMetadata(ctx context.Context) error {
 	return nil
 }
 
-// LookupTenant resolves an API key from the in-memory cache, refreshing from PostgreSQL on miss.
+// LookupTenant 按 API key 解析租户：先读内存缓存，未命中时回源 PostgreSQL 并回填。
+// 这是典型的 read-through 缓存，热点租户不会每次请求都访问数据库。
 func (l *Ledger) LookupTenant(ctx context.Context, apiKey string) (TenantQuota, bool) {
 	l.mu.RLock()
 	t, ok := l.byKey[apiKey]
@@ -146,6 +158,7 @@ func (l *Ledger) LookupTenant(ctx context.Context, apiKey string) (TenantQuota, 
 	if err != nil {
 		return TenantQuota{}, false
 	}
+	// 缓存回填失败不影响本次鉴权：Reserve 若发现 Redis 未初始化会给出明确拒绝。
 	_ = l.meter.EnsureTenant(ctx, loaded.TenantID, loaded.RPMLimit, loaded.TPMLimit, loaded.BalanceTokens)
 	l.mu.Lock()
 	l.byKey[loaded.APIKey] = loaded
@@ -153,7 +166,8 @@ func (l *Ledger) LookupTenant(ctx context.Context, apiKey string) (TenantQuota, 
 	return loaded, true
 }
 
-// UpsertTenantQuota creates or resets a tenant quota in both PostgreSQL and Redis.
+// UpsertTenantQuota 新建或重置租户配额，依次更新 PostgreSQL、Redis 与内存缓存。
+// 冲突时把 frozen/total_used 归零，相当于一次配额重置，而非累加。
 func (l *Ledger) UpsertTenantQuota(ctx context.Context, q TenantQuota) error {
 	_, err := l.pool.Exec(ctx, `
 		INSERT INTO tenant_quotas (tenant_id, api_key, rpm_limit, tpm_limit, balance_tokens, frozen_tokens, total_used_tokens, updated_at)
@@ -179,7 +193,8 @@ func (l *Ledger) UpsertTenantQuota(ctx context.Context, q TenantQuota) error {
 	return nil
 }
 
-// ComputeCostUSD calculates FinOps cost in USD based on gpu_pricing.
+// ComputeCostUSD 按 gpu_pricing 计算单次请求的 FinOps 成本（美元）。
+// 未知 GPU 型号回落到一组保守默认单价，确保账单记录不中断。
 func (l *Ledger) ComputeCostUSD(gpuModel string, promptTokens, completionTokens int) float64 {
 	l.mu.RLock()
 	p, ok := l.pricing[gpuModel]
@@ -190,7 +205,8 @@ func (l *Ledger) ComputeCostUSD(gpuModel string, promptTokens, completionTokens 
 	return (float64(promptTokens)*p.InputPricePer1M + float64(completionTokens)*p.OutputPricePer1M) / 1_000_000.0
 }
 
-// Enqueue submits a usage record to the async PostgreSQL batch writer.
+// Enqueue 把用量记录提交给异步批量写库协程。
+// 队列满时直接丢弃并记录日志：宁可损失明细，也不让计量写入阻塞在线推理请求。
 func (l *Ledger) Enqueue(rec UsageRecord) {
 	select {
 	case l.queue <- rec:
@@ -199,7 +215,9 @@ func (l *Ledger) Enqueue(rec UsageRecord) {
 	}
 }
 
-// RunFlushLoop batches usage_records inserts and syncs Redis balances to PostgreSQL.
+// RunFlushLoop 持续消费队列：积满 64 条或每 200ms 触发一次批量写入，
+// 同时把 Redis 中的最新余额同步回 PostgreSQL。
+// ctx 取消时会先排空队列再退出，尽量不丢失已受理请求的账单。
 func (l *Ledger) RunFlushLoop(ctx context.Context) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
@@ -209,6 +227,7 @@ func (l *Ledger) RunFlushLoop(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
+		// 使用独立 context 而非请求的 ctx，避免上游取消导致落库中途失败。
 		fCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := l.flushBatch(fCtx, batch); err != nil {
 			log.Printf("ledger flushBatch error: %v", err)
@@ -220,6 +239,7 @@ func (l *Ledger) RunFlushLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// 关闭阶段非阻塞排空队列：能取到的都落库，取空后立即退出。
 			for {
 				select {
 				case rec := <-l.queue:
@@ -243,6 +263,9 @@ func (l *Ledger) RunFlushLoop(ctx context.Context) {
 	}
 }
 
+// flushBatch 在一个事务内批量写入 usage_records 并同步租户余额。
+// 插入使用 ON CONFLICT (request_id) DO NOTHING 保证重试/重复结算的幂等性；
+// 余额以 Redis 为准，因此账本只做镜像更新而非本地累加。
 func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
 	tx, err := l.pool.Begin(ctx)
 	if err != nil {
@@ -267,6 +290,7 @@ func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
 			r.TTFTMs, r.TotalLatencyMs, r.Disconnected, r.StatusCode)
 	}
 
+	// 同一批内按租户去重，每个租户只同步一次余额。
 	for tenantID := range tenants {
 		bal, err := l.meter.GetBalance(ctx, tenantID)
 		if err == nil {

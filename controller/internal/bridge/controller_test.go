@@ -8,16 +8,19 @@ import (
 	"time"
 )
 
+// fakeKube 是 KubeAPI 的测试替身：用内存 map 保存 Job 状态，并记录每次挂起/恢复操作。
 type fakeKube struct {
 	replicas int32
 	jobs     map[string]BatchJob
 	patches  []string
 }
 
+// GetDeploymentReplicas 直接返回预设副本数，忽略命名空间与名称参数。
 func (f *fakeKube) GetDeploymentReplicas(_ context.Context, _, _ string) (int32, error) {
 	return f.replicas, nil
 }
 
+// ListBatchJobs 返回当前全部 Job；map 遍历顺序不稳定，测试不依赖返回顺序。
 func (f *fakeKube) ListBatchJobs(_ context.Context, _, _ string) ([]BatchJob, error) {
 	out := make([]BatchJob, 0, len(f.jobs))
 	for _, j := range f.jobs {
@@ -26,6 +29,7 @@ func (f *fakeKube) ListBatchJobs(_ context.Context, _, _ string) ([]BatchJob, er
 	return out, nil
 }
 
+// SetJobSuspended 更新内存中 Job 的挂起状态，并以 "name:suspend=true/false" 记录操作。
 func (f *fakeKube) SetJobSuspended(_ context.Context, _, name string, suspend bool) error {
 	j := f.jobs[name]
 	j.Suspended = suspend
@@ -38,24 +42,31 @@ func (f *fakeKube) SetJobSuspended(_ context.Context, _, name string, suspend bo
 	return nil
 }
 
+// fakeAgent 是 AgentAPI 的测试替身，记录每次槽位模式切换的目标 URL 与模式。
 type fakeAgent struct {
 	modes []string
 }
 
+// SetSlotMode 以 "url->mode" 的形式记录一次模式切换。
 func (a *fakeAgent) SetSlotMode(_ context.Context, url, mode string) error {
 	a.modes = append(a.modes, url+"->"+mode)
 	return nil
 }
 
+// fakeGateway 是 GatewayAPI 的测试替身，记录所有注册到自己身上的节点。
 type fakeGateway struct {
 	registered []NodeRegistration
 }
 
+// RegisterNode 仅记录注册请求，不做真实网络调用。
 func (g *fakeGateway) RegisterNode(_ context.Context, _ string, node NodeRegistration) error {
 	g.registered = append(g.registered, node)
 	return nil
 }
 
+// TestSlotBridgePreemptionAndRecoveryLifecycle 覆盖完整状态机：稳态无操作 ->
+// 扩容挂起离线 Job 并注册 Slot-1 -> 重复调谐幂等 -> 缩容先摘流再恢复 Job ->
+// /metrics 输出正确指标。
 func TestSlotBridgePreemptionAndRecoveryLifecycle(t *testing.T) {
 	kube := &fakeKube{
 		replicas: 1,
