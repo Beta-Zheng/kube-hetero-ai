@@ -83,17 +83,21 @@ kube-hetero-ai/
   - **短文本高并发（`p=256, c=16`）**：C500 输出吞吐 `539.07 tok/s`（TTFT P50 `233.52 ms`、按 `$1.20/hr` 折算成本 `$0.6183/1M Out`）；A100-40GB 吞吐 **`686.04 tok/s`**（TTFT P50 `234.45 ms`、P99 `282.22 ms`、按 `$2.40/hr` 折算 `$0.9718/1M Out`）。
   - **长上下文（`p=6144, c=4`）**：A100-40GB TTFT P50 **`141.36 ms`**、吞吐 **`253.98 tok/s`**（相比 C500 `251.43 ms` / `191.06 tok/s`，首包延迟降 `43.8%`、吞吐高 `32.9%`）。
   - **分级小模型（`Qwen3.5-4B` on A100-40GB）**：`p=256, c=16` 输出吞吐达 **`1003.00 tok/s`**（TPOT `9.67 ms`，`$0.6647/1M Out`）。
+  - **大参数量化亲和（`Qwen3.8-27B` BF16 vs W8A8 on C500 64GB）**（[real_c500_27b_w8a8.json](benchmark/results/real_c500_27b_w8a8.json)、[real_c500_27b_bf16.json](benchmark/results/real_c500_27b_bf16.json)）：
+    - `BF16` 原版权重直接占用 **`50.22 GiB`**，在 `gpu_util=0.95`、`max_model_len=8192/4096` 下均因剩余显存不足以分配 KV/Mamba 状态页而初始化失败；
+    - `W8A8` 量化版权重仅占 **`32.8 GiB`**（总显存占 `58,362 / 65,536 MiB`，冷启动 `324.8 s`），`p=256, c=1` TTFT P50 `94.55 ms` / TPOT `30.48 ms`（`31.74 tok/s`）；甜点并发 `p=256, c=4` 输出吞吐 **`102.84 tok/s`**（TTFT P50 `282.98 ms`，`$3.2414/1M Out`）；`p=2048, c=4` 吞吐 `74.40 tok/s`（GPU `89%`, `268 W`）；`p=6144, c=2` 吞吐 `32.90 tok/s`（Colab A100 80GB 待补测 BF16 对照）。
 
 ![Exp 1 C500 vs A100](docs/charts/exp1_c500_vs_a100.png)
 
 ### 实验 2：Prefix Cache 加速与网关策略验证
 
-- **Prefix Cache 实测（A100-40GB 经 `hetero-node-agent` 代理，`p=256–6144`）**：
-  - `p=256`：`61.38 ms -> 55.11 ms`（`-10.22%`）
-  - `p=2048`：`122.76 ms -> 55.80 ms`（`-54.55%`）
-  - `p=4096`：`212.86 ms -> 60.34 ms`（`-71.65%`）
-  - `p=6144`：`294.20 ms -> 64.85 ms`（**`-77.96%`**）
+- **Prefix Cache 实测（`Qwen3.5-9B` 冷/热对比，`p=256–6144`）**：
+  - **A100-40GB（经 `hetero-node-agent` 代理）**：`p=256` `61.38 -> 55.11 ms`（`-10.22%`）；`p=2048` `122.76 -> 55.80 ms`（`-54.55%`）；`p=4096` `212.86 -> 60.34 ms`（`-71.65%`）；`p=6144` `294.20 -> 64.85 ms`（**`-77.96%`**）。
+  - **C500-64GB（[real_c500_prefill_prefix.json](benchmark/results/real_c500_prefill_prefix.json)）**：`p=256` `45.67 -> 44.38 ms`（`-2.81%`）；`p=2048` `161.74 -> 47.35 ms`（`-70.73%`）；`p=4096` `294.35 -> 60.13 ms`（`-79.57%`）；`p=6144` `403.52 -> 78.72 ms`（**`-80.49%`**）。
 - **Gateway E2E 策略校验**（[test_gateway_e2e.py](benchmark/test_gateway_e2e.py)）：在 Mock 双节点上验证了 KV 高水位溢出路由（`0.92` 触发切流）与 27B 模型显存/量化亲和过滤。
+- **3 节点 C500 真机异构集群联调（1×64GB + 2×32GB）**（[real_3c500_cluster.json](benchmark/results/real_3c500_cluster.json)）：
+  - **HA 双副本无感切流**：`2×C500-32GB` 同跑 `Qwen3.5-9B`，中途强杀 `moark-c500-32g-2` 后，`18/18` 请求 **100% 成功**，故障后 `13` 笔请求全部秒级无缝切流至 `moark-c500-32g-1`。
+  - **64G vs 32G 显存分级亲和**：混合并发发送 `Qwen3.5-9B`（10 笔）与 `Qwen3.8-27B-W8A8`（6 笔），Gateway 依据 `31.25 GiB` vs `64 GiB` 实时上报显存将 `27B-W8A8` 100% 路由至 `moark-c500-64g`，`9B` 路由至 `32G` 节点，零 OOM。
 
 ![Exp 2 Prefix Cache](docs/charts/exp2_prefill_prefix_cache.png)
 

@@ -1,3 +1,6 @@
+// Package router 实现后端服务发现与智能选路：
+// DiscoveryRegistry 周期性探测节点健康与遥测并维护熔断状态，
+// Scorer 基于谓词过滤与多因子打分选出最优节点及备选集。
 package router
 
 import (
@@ -15,6 +18,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+// backendHealthyGauge 按节点/GPU/厂商暴露后端健康度（1=健康，0=不健康），
+// 主动探测与被动熔断都会更新它。
 var backendHealthyGauge = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
 		Name: "hetero_gateway_backend_healthy",
@@ -23,11 +28,13 @@ var backendHealthyGauge = prometheus.NewGaugeVec(
 	[]string{"node_id", "gpu_model", "vendor"},
 )
 
+// init 注册后端健康度指标到默认 Prometheus registry。
 func init() {
 	prometheus.MustRegister(backendHealthyGauge)
 }
 
-// BackendState holds live telemetry and health state for one backend slot.
+// BackendState 保存单个后端槽位的实时遥测与健康状态。
+// Healthy 由主动探测结果与被动熔断共同决定；ConsecutiveFailures 达到阈值后被摘流。
 type BackendState struct {
 	Endpoint            config.BackendEndpoint `json:"endpoint"`
 	Healthy             bool                   `json:"healthy"`
@@ -45,7 +52,8 @@ type BackendState struct {
 	LastError           string                 `json:"last_error,omitempty"`
 }
 
-// ServesModel checks whether the backend advertises the requested model.
+// ServesModel 判断后端是否声明提供指定模型。
+// ServedModels 为空时保守地视为"支持所有模型"，兼容不上报模型列表的旧版 agent。
 func (b BackendState) ServesModel(model string) bool {
 	if len(b.ServedModels) == 0 {
 		return true
@@ -58,7 +66,8 @@ func (b BackendState) ServesModel(model string) bool {
 	return false
 }
 
-// DiscoveryRegistry periodically polls backend /health and /metrics endpoints.
+// DiscoveryRegistry 周期性并发探测后端的 /health 与 /metrics 端点，
+// 维护健康状态快照并支持被动熔断。mu 保护并发读写的 backends map。
 type DiscoveryRegistry struct {
 	mu       sync.RWMutex
 	backends map[string]*BackendState
@@ -66,7 +75,8 @@ type DiscoveryRegistry struct {
 	interval time.Duration
 }
 
-// NewDiscoveryRegistry creates a registry initialized with configured backend endpoints.
+// NewDiscoveryRegistry 用配置的后端列表创建注册中心，并逐个 Register。
+// client 的 1.2s 超时短于探测间隔，避免慢节点累积拖垮整轮探测。
 func NewDiscoveryRegistry(endpoints []config.BackendEndpoint, interval time.Duration) *DiscoveryRegistry {
 	reg := &DiscoveryRegistry{
 		backends: make(map[string]*BackendState, len(endpoints)),
@@ -79,9 +89,11 @@ func NewDiscoveryRegistry(endpoints []config.BackendEndpoint, interval time.Dura
 	return reg
 }
 
-// Register adds or updates a backend endpoint in the registry.
+// Register 新增或更新一个后端端点。
+// 已存在的节点只覆盖 Endpoint，保留健康状态与遥测，避免动态注册时把在线节点误置为初始状态。
 func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) {
 	ep.URL = strings.TrimRight(strings.TrimSpace(ep.URL), "/")
+	// 未指定 NodeID 时用 URL 兜底，保证 map key 非空。
 	if ep.NodeID == "" {
 		ep.NodeID = ep.URL
 	}
@@ -99,8 +111,9 @@ func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) {
 	}
 }
 
-// Start runs background polling until ctx is canceled.
+// Start 启动后台轮询，先立即探测一轮，再按 interval 周期执行，直到 ctx 被取消。
 func (r *DiscoveryRegistry) Start(ctx context.Context) {
+	// 立即探测，避免网关启动后首波请求命中尚未初始化的节点状态。
 	r.PollAll(ctx)
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
@@ -114,7 +127,8 @@ func (r *DiscoveryRegistry) Start(ctx context.Context) {
 	}
 }
 
-// PollAll probes all registered backends concurrently.
+// PollAll 并发探测所有已注册后端，用 WaitGroup 等待整轮完成。
+// 并发而非串行：慢节点不会阻塞其他节点的探测与状态更新。
 func (r *DiscoveryRegistry) PollAll(ctx context.Context) {
 	r.mu.RLock()
 	nodes := make([]config.BackendEndpoint, 0, len(r.backends))
@@ -134,7 +148,8 @@ func (r *DiscoveryRegistry) PollAll(ctx context.Context) {
 	wg.Wait()
 }
 
-// Snapshot returns a deep copy of all backend states.
+// Snapshot 返回所有后端状态的深拷贝。
+// 尤其要复制 ServedModels 切片：否则调用方与探测协程会共享底层数组，产生数据竞争。
 func (r *DiscoveryRegistry) Snapshot() []BackendState {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -147,7 +162,8 @@ func (r *DiscoveryRegistry) Snapshot() []BackendState {
 	return out
 }
 
-// MarkUnhealthy trips the circuit breaker immediately on passive transport/5xx failures.
+// MarkUnhealthy 在转发观察到传输错误或 5xx 时立即触发熔断，无需等待下个探测周期。
+// 会把节点标记为不健康并更新健康度指标，使后续请求尽快绕开它。
 func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -162,6 +178,8 @@ func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(0)
 }
 
+// healthPayload 是节点 agent /health 端点的响应结构。
+// SimRTTMs 是模拟环境下上报的 RTT，仅在 /metrics 未提供 hetero_node_rtt_ms 时使用。
 type healthPayload struct {
 	Status       string   `json:"status"`
 	NodeID       string   `json:"node_id"`
@@ -173,7 +191,10 @@ type healthPayload struct {
 	ServedModels []string `json:"served_models"`
 }
 
+// pollOne 探测单个后端：先取 /health 校验存活与元数据，再取 /metrics 收集遥测。
+// 任一步失败都记入连续失败计数；两步都成功后一次性更新状态并清零失败计数。
 func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
+	// /health 失败直接返回，不浪费一次 /metrics 请求。
 	hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL+"/health", nil)
 	hResp, err := r.client.Do(hReq)
 	if err != nil {
@@ -194,6 +215,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 		return
 	}
 
+	// 解析 Prometheus 文本格式的遥测，作为打分器的主要输入。
 	mReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL+"/metrics", nil)
 	mResp, err := r.client.Do(mReq)
 	if err != nil {
@@ -205,6 +227,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 
 	parsed := parsePrometheusMetrics(string(mBody))
 
+	// 整轮探测结果在写锁内一次性落地，保证 Snapshot 看不到中间状态。
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.backends[ep.NodeID]
@@ -241,6 +264,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	b.Waiting = int(parsed.waiting)
 	b.KVCacheUsagePerc = parsed.kvUsage
 	b.ServedModels = hp.ServedModels
+	// 只有 online 槽位才可承接在线推理；探测成功即清零连续失败计数。
 	b.Healthy = (b.SlotMode == "online")
 	b.ConsecutiveFailures = 0
 	b.LastError = ""
@@ -250,9 +274,12 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	if b.Healthy {
 		val = 1.0
 	}
+	// 主动探测与被动熔断共用同一 gauge，标签保持一致才能正确覆盖旧值。
 	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(val)
 }
 
+// recordFailure 记录一次主动探测失败；连续失败达到 2 次才摘流，
+// 避免偶发抖动导致健康节点被误踢出候选集。
 func (r *DiscoveryRegistry) recordFailure(nodeID, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -269,6 +296,7 @@ func (r *DiscoveryRegistry) recordFailure(nodeID, reason string) {
 	}
 }
 
+// scrapedMetrics 汇集从节点 /metrics 文本中提取的打分所需指标。
 type scrapedMetrics struct {
 	gpuUtil       float64
 	memUsedBytes  float64
@@ -279,6 +307,9 @@ type scrapedMetrics struct {
 	kvUsage       float64
 }
 
+// parsePrometheusMetrics 手工解析 Prometheus 文本格式，只提取已知指标名。
+// 不引入完整 parser 是因为这里只需要少量标量；忽略注释行与无法解析的数值。
+// vllm 多实例场景下 running 取累加、waiting 与 kvUsage 取最大值，以反映最拥堵实例。
 func parsePrometheusMetrics(text string) scrapedMetrics {
 	var out scrapedMetrics
 	for _, line := range strings.Split(text, "\n") {

@@ -1,0 +1,59 @@
+{
+  "model": "Qwen3.5-9B",
+  "hardware": "MetaX-C500-64G",
+  "cold_start_seconds": 242.52,
+  "hardware_snapshot": {
+    "gpu_name": "MetaX-C500-64G",
+    "gpu_util_pct": 72.0,
+    "mem_used_mib": 59412.0,
+    "mem_total_mib": 65536.0,
+    "power_watts": 180.0
+  },
+  "prefill_cache_curve": [
+    {
+      "prompt_target": 256,
+      "prompt_tokens": 205,
+      "cold_ttft_ms": 45.67,
+      "warm_ttft_ms": 44.38,
+      "ttft_reduction_pct": 2.81,
+      "cold_tpot_ms": 14.7,
+      "warm_tpot_ms": 14.7
+    },
+    {
+      "prompt_target": 1024,
+      "prompt_tokens": 656,
+      "cold_ttft_ms": 451.13,
+      "warm_ttft_ms": 39.61,
+      "ttft_reduction_pct": 91.22,
+      "cold_tpot_ms": 14.73,
+      "warm_tpot_ms": 14.73
+    },
+    {
+      "prompt_target": 2048,
+      "prompt_tokens": 1250,
+      "cold_ttft_ms": 161.74,
+      "warm_ttft_ms": 47.35,
+      "ttft_reduction_pct": 70.73,
+      "cold_tpot_ms": 14.75,
+      "warm_tpot_ms": 14.75
+    },
+    {
+      "prompt_target": 4096,
+      "prompt_tokens": 2456,
+      "cold_ttft_ms": 294.35,
+      "warm_ttft_ms": 60.13,
+      "ttft_reduction_pct": 79.57,
+      "cold_tpot_ms": 14.78,
+      "warm_tpot_ms": 14.77
+    },
+    {
+      "prompt_target": 6144,
+      "prompt_tokens": 3662,
+      "cold_ttft_ms": 403.52,
+      "warm_ttft_ms": 78.72,
+      "ttft_reduction_pct": 80.49,
+      "cold_tpot_ms": 14.87,
+      "warm_tpot_ms": 14.84
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+// Package config 负责从环境变量加载网关运行时配置，并解析后端节点列表。
+// 所有配置项均带有集群内默认值，便于在 Kubernetes 中零配置启动。
 package config
 
 import (
@@ -8,7 +10,9 @@ import (
 	"time"
 )
 
-// BackendEndpoint defines a static or dynamically registered inference node agent.
+// BackendEndpoint 描述一个静态配置或运行时动态注册的推理节点 agent。
+// NodeID 是注册中心中的唯一键；URL 是节点基地址（注册时会自动去除尾部斜杠）。
+// Vendor / GPUModel / Region / Preemptible 为路由评分与硬件亲和过滤提供元数据。
 type BackendEndpoint struct {
 	NodeID      string `json:"node_id"`
 	URL         string `json:"url"`
@@ -18,7 +22,9 @@ type BackendEndpoint struct {
 	Preemptible bool   `json:"preemptible"`
 }
 
-// Config holds runtime configuration for the AI gateway.
+// Config 持有 AI 网关的运行时配置。
+// PollInterval 控制后端健康探测频率；DefaultRoutingPolicy 决定未显式指定
+// X-Routing-Policy 请求头时使用的默认路由策略（auto / round-robin / least-conn）。
 type Config struct {
 	ListenAddr           string
 	RedisAddr            string
@@ -28,7 +34,8 @@ type Config struct {
 	Backends             []BackendEndpoint
 }
 
-// Load reads gateway configuration from environment variables with cluster defaults.
+// Load 从环境变量读取网关配置，未设置的项回落到集群内默认值。
+// POLL_INTERVAL_MS 非法或小于 200ms 时会被忽略，防止过密探测压垮后端节点。
 func Load() Config {
 	pollMs := 1500
 	if raw := strings.TrimSpace(os.Getenv("POLL_INTERVAL_MS")); raw != "" {
@@ -52,6 +59,7 @@ func Load() Config {
 	}
 }
 
+// getEnv 读取并 trim 环境变量；值为空时返回 fallback。
 func getEnv(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -59,8 +67,13 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
+// parseBackends 解析 BACKEND_ENDPOINTS，支持三种输入：
+// 空值返回两条内置 mock 节点（MetaX C500 与 NVIDIA A100 竞价实例）；
+// 以 '[' 开头按 JSON 数组解析（可携带 vendor/gpu_model/region 等完整元数据）；
+// 否则按逗号分隔的 "node_id=url" 列表解析，省略 '=' 时 node_id 与 url 相同。
 func parseBackends(raw string) []BackendEndpoint {
 	raw = strings.TrimSpace(raw)
+	// 未配置时给出可演示异构打分差异的默认节点，便于本地直接启动。
 	if raw == "" {
 		return []BackendEndpoint{
 			{
@@ -82,6 +95,7 @@ func parseBackends(raw string) []BackendEndpoint {
 		}
 	}
 
+	// JSON 形式优先；解析失败或为空时继续降级为简写形式，避免配置错误导致服务无法启动。
 	if strings.HasPrefix(raw, "[") {
 		var parsed []BackendEndpoint
 		if err := json.Unmarshal([]byte(raw), &parsed); err == nil && len(parsed) > 0 {

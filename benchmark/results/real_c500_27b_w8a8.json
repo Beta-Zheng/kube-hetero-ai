@@ -1,0 +1,169 @@
+{
+  "model": "Qwen3.8-27B-W8A8",
+  "hardware": "MetaX-C500-64G",
+  "quantization": "W8A8 (compressed-tensors)",
+  "hourly_price_usd": 1.2,
+  "cold_start_seconds": 324.8,
+  "hardware_snapshot": {
+    "gpu_name": "MetaX-C500-64G",
+    "gpu_util_pct": 68.0,
+    "mem_used_mib": 58362.0,
+    "mem_total_mib": 65536.0,
+    "power_watts": 183.0
+  },
+  "cases": [
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 219,
+      "concurrency": 1,
+      "num_requests": 6,
+      "wall_seconds": 12.096,
+      "ttft_p50_ms": 94.55,
+      "ttft_p99_ms": 97.23,
+      "tpot_p50_ms": 30.48,
+      "output_throughput_tps": 31.74,
+      "total_throughput_tps": 140.37,
+      "cost_per_1m_output_usd": 10.5004,
+      "cost_per_1m_total_usd": 2.3746,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 67.0,
+        "mem_used_mib": 58358.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 192.0
+      }
+    },
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 219,
+      "concurrency": 4,
+      "num_requests": 12,
+      "wall_seconds": 7.468,
+      "ttft_p50_ms": 282.98,
+      "ttft_p99_ms": 300.11,
+      "tpot_p50_ms": 34.97,
+      "output_throughput_tps": 102.84,
+      "total_throughput_tps": 454.73,
+      "cost_per_1m_output_usd": 3.2414,
+      "cost_per_1m_total_usd": 0.733,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 69.0,
+        "mem_used_mib": 58360.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 189.0
+      }
+    },
+    {
+      "prompt_target": 256,
+      "avg_prompt_tokens": 219,
+      "concurrency": 8,
+      "num_requests": 16,
+      "wall_seconds": 35.781,
+      "ttft_p50_ms": 458.58,
+      "ttft_p99_ms": 30885.06,
+      "tpot_p50_ms": 35.25,
+      "output_throughput_tps": 28.62,
+      "total_throughput_tps": 126.55,
+      "cost_per_1m_output_usd": 11.6474,
+      "cost_per_1m_total_usd": 2.6341,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 26.0,
+        "mem_used_mib": 58360.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 76.0
+      }
+    },
+    {
+      "prompt_target": 2048,
+      "avg_prompt_tokens": 1263,
+      "concurrency": 1,
+      "num_requests": 6,
+      "wall_seconds": 13.469,
+      "ttft_p50_ms": 314.03,
+      "ttft_p99_ms": 318.13,
+      "tpot_p50_ms": 30.64,
+      "output_throughput_tps": 28.51,
+      "total_throughput_tps": 591.14,
+      "cost_per_1m_output_usd": 11.6918,
+      "cost_per_1m_total_usd": 0.5639,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 74.0,
+        "mem_used_mib": 58362.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 214.0
+      }
+    },
+    {
+      "prompt_target": 2048,
+      "avg_prompt_tokens": 1263,
+      "concurrency": 4,
+      "num_requests": 12,
+      "wall_seconds": 10.322,
+      "ttft_p50_ms": 639.03,
+      "ttft_p99_ms": 1234.59,
+      "tpot_p50_ms": 42.79,
+      "output_throughput_tps": 74.4,
+      "total_throughput_tps": 1542.7,
+      "cost_per_1m_output_usd": 4.4801,
+      "cost_per_1m_total_usd": 0.2161,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 89.0,
+        "mem_used_mib": 58362.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 268.0
+      }
+    },
+    {
+      "prompt_target": 6144,
+      "avg_prompt_tokens": 3675,
+      "concurrency": 1,
+      "num_requests": 4,
+      "wall_seconds": 11.311,
+      "ttft_p50_ms": 889.07,
+      "ttft_p99_ms": 891.49,
+      "tpot_p50_ms": 30.76,
+      "output_throughput_tps": 22.63,
+      "total_throughput_tps": 1322.3,
+      "cost_per_1m_output_usd": 14.7274,
+      "cost_per_1m_total_usd": 0.2521,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 70.0,
+        "mem_used_mib": 58362.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 253.0
+      }
+    },
+    {
+      "prompt_target": 6144,
+      "avg_prompt_tokens": 3675,
+      "concurrency": 2,
+      "num_requests": 6,
+      "wall_seconds": 11.672,
+      "ttft_p50_ms": 1144.23,
+      "ttft_p99_ms": 1787.21,
+      "tpot_p50_ms": 43.27,
+      "output_throughput_tps": 32.9,
+      "total_throughput_tps": 1922.01,
+      "cost_per_1m_output_usd": 10.1321,
+      "cost_per_1m_total_usd": 0.1734,
+      "midrun_gpu_snapshot": {
+        "gpu_name": "MetaX-C500-64G",
+        "gpu_util_pct": 75.0,
+        "mem_used_mib": 58362.0,
+        "mem_total_mib": 65536.0,
+        "power_watts": 252.0
+      }
+    }
+  ],
+  "prefix_cache_probe_6144": {
+    "prompt_tokens": 3691,
+    "cold_ttft_ms": 890.6,
+    "warm_ttft_ms": 886.88,
+    "ttft_reduction_pct": 0.42
+  }
+}

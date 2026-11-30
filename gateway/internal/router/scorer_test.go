@@ -6,6 +6,8 @@ import (
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
 )
 
+// sampleBackends 构造两个典型候选：低 RTT 的 MetaX C500 与高 RTT 的 NVIDIA A100，
+// 用于覆盖异构打分的主要分支。
 func sampleBackends() []BackendState {
 	return []BackendState{
 		{
@@ -36,6 +38,7 @@ func sampleBackends() []BackendState {
 	}
 }
 
+// TestScorerShortRealtimePrefersLowRTTC500 验证短上下文实时请求倾向低 RTT 节点。
 func TestScorerShortRealtimePrefersLowRTTC500(t *testing.T) {
 	s := NewScorer()
 	dec, err := s.Select(sampleBackends(), RouteRequest{
@@ -52,6 +55,8 @@ func TestScorerShortRealtimePrefersLowRTTC500(t *testing.T) {
 	}
 }
 
+// TestScorerOverloadedC500OverflowsToA100 验证高 KV 占用与排队会使低 RTT 节点代价反超，
+// 流量溢出到 A100。
 func TestScorerOverloadedC500OverflowsToA100(t *testing.T) {
 	s := NewScorer()
 	backends := sampleBackends()
@@ -72,6 +77,8 @@ func TestScorerOverloadedC500OverflowsToA100(t *testing.T) {
 	}
 }
 
+// TestPredicateFilters27BByVRAMAndQuantization 验证 27B 模型按显存与量化后缀过滤：
+// 40G A100 承载不了 BF16 27B，而 W8A8 量化版可以落在 64G C500 上。
 func TestPredicateFilters27BByVRAMAndQuantization(t *testing.T) {
 	s := NewScorer()
 	backends := sampleBackends()
@@ -92,6 +99,8 @@ func TestPredicateFilters27BByVRAMAndQuantization(t *testing.T) {
 	}
 }
 
+// TestScorerLongContextAndPrefixAffinity 验证长上下文偏向 prefill 更快的 A100，
+// 以及记录前缀亲和后相同前缀的请求会被粘到该节点。
 func TestScorerLongContextAndPrefixAffinity(t *testing.T) {
 	s := NewScorer()
 	backends := sampleBackends()
