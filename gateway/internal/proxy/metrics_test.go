@@ -102,3 +102,31 @@ func TestPrimeMetricsIsIdempotentAndDoesNotInflateRealTraffic(t *testing.T) {
 		t.Fatalf("primed reqCounter = %v (found=%v) after real request, want 0", got, ok)
 	}
 }
+
+func TestPrimeMetricsURLFallbackAndEmptySkip(t *testing.T) {
+	PrimeMetrics([]config.BackendEndpoint{
+		{NodeID: "  ", URL: "  http://prime-url-fallback:8000/  "},
+		{NodeID: "", URL: "   ", GPUModel: "Skipped-GPU"},
+	})
+
+	wantFallbackNode := "http://prime-url-fallback:8000"
+	if got, ok := gatherCounterValue(t, "hetero_gateway_requests_total", map[string]string{
+		"model": primedLabelValue, "node_id": wantFallbackNode, "gpu_model": "unknown",
+		"status": primedHTTPStatus, "disconnected": primedDisconnected,
+	}); !ok || got != 0 {
+		t.Fatalf("fallback reqCounter = %v (found=%v), want 0", got, ok)
+	}
+	for _, typ := range []string{"prompt", "completion"} {
+		if got, ok := gatherCounterValue(t, "hetero_gateway_tokens_total", map[string]string{
+			"tenant_id": primedLabelValue, "node_id": wantFallbackNode, "gpu_model": "unknown", "type": typ,
+		}); !ok || got != 0 {
+			t.Fatalf("fallback tokensCounter (%s) = %v (found=%v), want 0", typ, got, ok)
+		}
+	}
+
+	if _, ok := gatherCounterValue(t, "hetero_gateway_requests_total", map[string]string{
+		"model": primedLabelValue, "gpu_model": "Skipped-GPU",
+	}); ok {
+		t.Fatalf("empty NodeID and URL should be skipped, but reqCounter series was materialized")
+	}
+}

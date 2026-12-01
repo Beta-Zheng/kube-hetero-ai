@@ -26,6 +26,9 @@ const (
 // Priming is idempotent and does not affect billing or latency statistics: a primed series
 // stays at zero and contributes nothing to rate() aggregates once real traffic with
 // different label values arrives.
+//
+// ttftHist (HistogramVec) is intentionally not primed because Observe(0) would skew
+// latency quantiles and averages.
 func PrimeMetrics(backends []config.BackendEndpoint) {
 	for _, ep := range backends {
 		nodeID := strings.TrimSpace(ep.NodeID)
