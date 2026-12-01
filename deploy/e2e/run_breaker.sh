@@ -30,7 +30,7 @@ spec:
           args:
             - |
               import json, time
-              from http.server import BaseHTTPRequestHandler, HTTPServer
+              from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
               HEALTH = json.dumps({"status":"ok","node_id":"slow-node","slot_mode":"online","gpu_model":"MetaX-C500-64G","vendor":"metax","served_models":["slow-model"],"vram_total_gb":64}).encode()
               METRICS = b"hetero_gpu_mem_total_bytes 68719476736\nhetero_node_rtt_ms 30\n"
               class H(BaseHTTPRequestHandler):
@@ -45,7 +45,7 @@ spec:
                       n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
                       time.sleep(60)  # upstream is "thinking"
                       self._send(200, json.dumps({"id":"slow","choices":[{"message":{"content":"late"}}],"usage":{"prompt_tokens":5,"completion_tokens":1}}).encode(), "application/json")
-              HTTPServer(("0.0.0.0", 8000), H).serve_forever()
+              ThreadingHTTPServer(("0.0.0.0", 8000), H).serve_forever()
 ---
 apiVersion: v1
 kind: Service
@@ -64,6 +64,13 @@ import json, sys
 for b in json.load(sys.stdin)["backends"]:
     print("  %-22s healthy=%s slot=%s ready=%s err=%s" % (
         b["endpoint"]["node_id"], b["healthy"], b["slot_mode"], b.get("ready"), b.get("last_error", "")))'; }
+echo "waiting for slow-node to become healthy in gateway..."
+for i in $(seq 1 20); do
+  if curl -s --max-time 5 "$GW/admin/backends" | python3 -c 'import json,sys; b=[x for x in json.load(sys.stdin)["backends"] if x["endpoint"]["node_id"]=="slow-node"]; sys.exit(0 if b and b[0]["healthy"] else 1)'; then
+    break
+  fi
+  sleep 1
+done
 echo "backends before:"; backends
 
 step "3. Client hangs up after 2s while the upstream is still 'thinking' (stream + unary)"
@@ -79,9 +86,13 @@ sleep 1
 
 step "4. Backend must still be healthy (pre-fix: tripped to false by the client hang-up)"
 for i in $(seq 1 8); do curl -s --max-time 5 "$GW/admin/backends" | grep -q '"node_id":"slow-node"' && break; sleep 1; done
-curl -s --max-time 5 "$GW/admin/backends" | python3 -c 'import json,sys
+if curl -s --max-time 5 "$GW/admin/backends" | python3 -c 'import json,sys
 slow=[b for b in json.load(sys.stdin)["backends"] if b["endpoint"]["node_id"]=="slow-node"]
-print("  PASS  slow-node healthy after 3 client hang-ups" if slow and slow[0]["healthy"] else "  FAIL  slow-node unhealthy after client hang-ups: %s" % (slow[0] if slow else "absent"))'
+sys.exit(0 if slow and slow[0]["healthy"] else 1)'; then
+  echo "  PASS  slow-node healthy after 3 client hang-ups"
+else
+  fail "slow-node unhealthy after client hang-ups"
+fi
 
 echo "backends after:"; backends
 
@@ -96,6 +107,6 @@ kubectl -n "$NS" delete deploy slow-agent svc slow-agent >/dev/null 2>&1 && echo
 step "7. Verdict"
 ROWS=$(kubectl -n "$NS" exec deploy/postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "select count(*) from usage_records where tenant_id='"'"'t-breaker'"'"' and status_code=499 and disconnected and total_tokens=0"' 2>/dev/null | tr -d '[:space:]')
 BAL=$(kubectl -n "$NS" exec deploy/postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "select balance_tokens from tenant_quotas where tenant_id='"'"'t-breaker'"'"'"' 2>/dev/null | tr -d '[:space:]')
-[ "${ROWS:-0}" -ge 4 ] && echo "  PASS  $ROWS usage rows are 499 + disconnected + 0 tokens" || echo "  FAIL  only ${ROWS:-0} rows settled as 499/disconnected/0"
-[ "$BAL" = "1000000" ] && echo "  PASS  balance unchanged (1000000)" || echo "  FAIL  balance=$BAL, want 1000000"
+[ "${ROWS:-0}" -ge 4 ] && echo "  PASS  $ROWS usage rows are 499 + disconnected + 0 tokens" || fail "only ${ROWS:-0} rows settled as 499/disconnected/0"
+[ "$BAL" = "1000000" ] && echo "  PASS  balance unchanged (1000000)" || fail "balance=$BAL, want 1000000"
 echo "summary: $FAILS failures"; exit "$FAILS"
