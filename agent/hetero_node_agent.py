@@ -27,7 +27,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Dict, List, Literal, Optional
+from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -85,6 +85,10 @@ class AgentConfig:
     engine_load_seconds: float = float(os.getenv("ENGINE_LOAD_SECONDS", "12.5"))
     # 去掉尾部斜杠，保证后续拼接 "/health" 等路径时不会出现 "//"。
     upstream_vllm_url: str = os.getenv("UPSTREAM_VLLM_URL", "").strip().rstrip("/")
+    # Mode the slot boots in. An always-on slot boots "online"; an elastic slot that Kueue lends to
+    # offline workloads must boot "offline" (fail closed), because slot_mode lives in memory and a
+    # restarted agent would otherwise re-advertise a slot that may currently belong to someone else.
+    default_slot_mode: str = os.getenv("DEFAULT_SLOT_MODE", "online").strip().lower()  # type: ignore[assignment]
 
 
 @dataclass
@@ -360,6 +364,7 @@ VLLM_TPOT = Histogram(
 # 初始化每个模型的运行请求数为 0。
 cfg = AgentConfig()
 state = SlotRuntimeState(
+    slot_mode=cfg.default_slot_mode,
     sim_rtt_ms=cfg.sim_rtt_ms,
     slot_count=cfg.slot_count,
     model_running={m: 0 for m in cfg.served_models},
@@ -581,34 +586,52 @@ def _synthesize_tokens(model: str, count: int) -> List[str]:
     return [vocab[i % len(vocab)] for i in range(count)]
 
 
+async def _serving_status() -> Tuple[bool, str]:
+    """Whether this agent currently serves inference, and why not if it does not."""
+    if state.slot_mode != "online":
+        return False, f"slot unavailable: {state.slot_mode}"
+    if cfg.upstream_vllm_url and not await _refresh_upstream_state():
+        return False, "upstream vLLM engine not ready"
+    return True, ""
+
+
 @app.get("/health")
 async def health() -> JSONResponse:
-    """节点健康检查：槽位离线或上游未就绪时返回 503，否则返回节点画像。
+    """进程存活检查（Liveness）：进程可达即返回 200。
 
-    Kubernetes 存活/就绪探针与 Controller 都依赖此接口；响应体携带节点身份、
-    显存总量、RTT 与可服务模型列表，便于调度侧快速判断资源特征。
+    槽位与上游就绪状态通过响应体中的 `slot_mode` 与 `ready` 字段透出，避免将进程存活探针与槽位所有权绑定，
+    防止 offline 槽位被 kubelet 误重启后回落默认在线状态。
     """
-    if state.slot_mode == "offline":
-        raise HTTPException(status_code=503, detail="node slot is offline")
-    if cfg.upstream_vllm_url:
-        # 代理模式下健康状态必须由上游决定，避免把流量打到坏掉的上游。
-        ok = await _refresh_upstream_state()
-        if not ok:
-            raise HTTPException(status_code=503, detail="upstream vLLM engine not ready")
+    ready, reason = await _serving_status()
     sample = refresh_metrics()
-    return JSONResponse(
-        {
-            "status": "ok",
-            "node_id": cfg.node_id,
-            "mode": cfg.mode,
-            "slot_mode": state.slot_mode,
-            "gpu_model": cfg.gpu_model,
-            "vendor": cfg.vendor,
-            "vram_total_gb": round(sample.mem_total_bytes / GIB, 2),
-            "sim_rtt_ms": state.sim_rtt_ms,
-            "served_models": cfg.served_models,
-        }
-    )
+    body = {
+        "status": "ok",
+        "node_id": cfg.node_id,
+        "mode": cfg.mode,
+        "slot_mode": state.slot_mode,
+        "ready": ready,
+        "gpu_model": cfg.gpu_model,
+        "vendor": cfg.vendor,
+        "vram_total_gb": round(sample.mem_total_bytes / GIB, 2),
+        "sim_rtt_ms": state.sim_rtt_ms,
+        "served_models": cfg.served_models,
+    }
+    if reason:
+        body["not_ready_reason"] = reason
+    return JSONResponse(body)
+
+
+@app.get("/ready")
+async def readiness() -> JSONResponse:
+    """Readiness for an always-on slot: 503 until inference can actually be served.
+
+    Do not wire this to the Service of an elastic slot: the control plane has to reach the agent
+    precisely while the slot is offline, and a not-ready endpoint is removed from the Service.
+    """
+    ready, reason = await _serving_status()
+    if not ready:
+        raise HTTPException(status_code=503, detail=reason)
+    return JSONResponse({"status": "ready", "node_id": cfg.node_id, "slot_mode": state.slot_mode})
 
 
 @app.get("/metrics")

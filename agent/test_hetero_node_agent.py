@@ -1,0 +1,88 @@
+"""Contract tests for the slot/liveness semantics of hetero-node-agent.
+
+The control plane (Slot-Bridge controller, gateway) depends on these three facts:
+
+1. /health is liveness: it answers 200 even while the slot is offline.
+2. An offline slot is not routable, both at the gateway (slot_mode in /health) and at the agent
+   itself (/v1/chat/completions -> 503).
+3. An elastic slot boots in DEFAULT_SLOT_MODE, so an agent restart cannot re-advertise a slot.
+
+Run: python -m pytest test_hetero_node_agent.py   (or: python test_hetero_node_agent.py)
+"""
+
+import importlib
+import os
+import sys
+from pathlib import Path
+
+AGENT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(AGENT_DIR))
+
+_BASE_ENV = {"AGENT_MODE": "mock", "NODE_ID": "test-slot", "DEFAULT_SLOT_MODE": "online"}
+
+
+def _load_agent(**env_overrides):
+    """Import the module fresh with the given DEFAULT_SLOT_MODE."""
+    os.environ.update(_BASE_ENV)
+    os.environ.update(env_overrides)
+    from prometheus_client import REGISTRY
+
+    # The module registers Prometheus collectors at import time; a second import would panic.
+    for collector in list(REGISTRY._collector_to_names):
+        REGISTRY.unregister(collector)
+    sys.modules.pop("hetero_node_agent", None)
+    return importlib.import_module("hetero_node_agent")
+
+
+def _client(module):
+    from fastapi.testclient import TestClient
+
+    return TestClient(module.app)
+
+
+def test_always_on_slot_boots_online_and_serves():
+    mod = _load_agent(DEFAULT_SLOT_MODE="online")
+    c = _client(mod)
+    health = c.get("/health")
+    assert health.status_code == 200
+    assert health.json()["slot_mode"] == "online" and health.json()["ready"] is True
+    assert c.get("/ready").status_code == 200
+
+
+def test_elastic_slot_boots_offline_fail_closed():
+    mod = _load_agent(DEFAULT_SLOT_MODE="offline")
+    c = _client(mod)
+    health = c.get("/health")
+    # Liveness must not depend on slot ownership: 200 even though the slot is offline.
+    assert health.status_code == 200
+    body = health.json()
+    assert body["slot_mode"] == "offline" and body["ready"] is False
+    assert "offline" in body["not_ready_reason"]
+    # ...but nothing is served from it.
+    assert c.get("/ready").status_code == 503
+    chat = c.post(
+        "/v1/chat/completions",
+        json={"model": mod.cfg.served_models[0], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4},
+    )
+    assert chat.status_code == 503
+
+
+def test_health_stays_200_across_slot_transitions():
+    """Regression: setting the slot offline used to turn /health into 503."""
+    mod = _load_agent(DEFAULT_SLOT_MODE="online")
+    c = _client(mod)
+    for mode in ("offline", "sleeping", "online"):
+        assert c.post("/admin/slot_state", json={"slot_mode": mode}).status_code == 200
+        health = c.get("/health")
+        assert health.status_code == 200, f"/health must be liveness, got {health.status_code} in {mode}"
+        assert health.json()["slot_mode"] == mode
+        assert health.json()["ready"] is (mode == "online")
+        assert c.get("/ready").status_code == (200 if mode == "online" else 503)
+
+
+def test_health_exposes_identity_the_gateway_routes_on():
+    mod = _load_agent(NODE_ID="moark-c500-slot1", GPU_MODEL="MetaX-C500-64G", VENDOR="metax")
+    body = _client(mod).get("/health").json()
+    assert body["node_id"] == "moark-c500-slot1"
+    assert body["gpu_model"] == "MetaX-C500-64G" and body["vendor"] == "metax"
+    assert isinstance(body["served_models"], list) and body["served_models"]
