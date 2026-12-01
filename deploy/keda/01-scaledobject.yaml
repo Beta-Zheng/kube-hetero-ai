@@ -44,16 +44,20 @@ spec:
   maxReplicaCount: 2
   pollingInterval: 5
   cooldownPeriod: 30
+  # The trigger must measure the pressure on the capacity that already exists: the base slot
+  # (node_id moark-c500-mock). A prefix match such as moark-c500.* also picks up the elastic
+  # slot (moark-c500-slot1) once it is online, so the slot being scaled would feed its own scaler
+  # and a saturated slot-1 could never scale itself back down.
   triggers:
     - type: prometheus
       metadata:
         serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
         metricName: vllm_waiting_requests
-        query: max(vllm:num_requests_waiting{node_id=~"moark-c500.*"})
+        query: max(vllm:num_requests_waiting{node_id="moark-c500-mock"})
         threshold: "4"
     - type: prometheus
       metadata:
         serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
         metricName: vllm_kv_cache_usage
-        query: max(vllm:gpu_cache_usage_perc{node_id=~"moark-c500.*"})
+        query: max(vllm:gpu_cache_usage_perc{node_id="moark-c500-mock"})
         threshold: "0.75"

@@ -1,3 +1,8 @@
+# Offline batch inference Job. It occupies the elastic C500 slot (hetero.ai/gpu-slot) while
+# there is no online surge. Kueue admits it against hetero-local-queue; when the controller
+# submits the higher-priority surge Job, Kueue preempts this Job (spec.suspend=true) and
+# re-admits it once the surge is released. Progress lives in Redis so a preempted pod resumes
+# where it stopped instead of starting over.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -9,6 +14,8 @@ metadata:
     kueue.x-k8s.io/queue-name: hetero-local-queue
     kueue.x-k8s.io/priority-class: offline-batch-low
 spec:
+  # Created suspended: Kueue flips suspend=false once it admits the workload.
+  suspend: true
   backoffLimit: 3
   template:
     metadata:
@@ -20,22 +27,38 @@ spec:
         - name: batch-worker
           image: python:3.10-slim
           imagePullPolicy: IfNotPresent
+          env:
+            - name: REDIS_HOST
+              value: redis.kube-hetero-ai.svc.cluster.local
+            - name: JOB_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
           command:
-            - python
+            - sh
             - -c
             - |
-              import time, os
-              ckpt = "/tmp/batch_offset.txt"
-              start = int(open(ckpt).read()) if os.path.exists(ckpt) else 0
+              pip install --quiet --disable-pip-version-check redis==5.0.8 >/dev/null 2>&1
+              # exec: the worker must be PID 1, otherwise SIGTERM lands on sh and is never forwarded
+              # (observed: the pod then sat out the full 30s termination grace period).
+              exec python - <<'PY'
+              import os, time, redis
+              r = redis.Redis(host=os.environ["REDIS_HOST"], port=6379, decode_responses=True)
+              key = f"offline-batch:{os.environ['JOB_NAME']}:offset"
+              start = int(r.get(key) or 0)
+              print(f"[OfflineBatch] resuming at item {start}/20 on slot-1", flush=True)
               for step in range(start, 20):
                   print(f"[OfflineBatch] processing item {step}/20 on slot-1", flush=True)
-                  open(ckpt, "w").write(str(step + 1))
                   time.sleep(2)
+                  r.set(key, str(step + 1))
               print("[OfflineBatch] finished cleanly", flush=True)
+              PY
           resources:
             requests:
               cpu: 100m
               memory: 128Mi
+              hetero.ai/gpu-slot: "1"
             limits:
               cpu: 500m
               memory: 256Mi
+              hetero.ai/gpu-slot: "1"

@@ -43,7 +43,7 @@ spec:
             - name: SERVED_MODELS
               value: "Qwen3.5-9B,Qwen3-4B,Qwen3.8-27B-W8A8"
             - name: SLOT_COUNT
-              value: "2"
+              value: "1"
             - name: TPOT_MS
               value: "26"
           ports:
@@ -205,6 +205,120 @@ spec:
   selector:
     app.kubernetes.io/component: hetero-node-agent
     node-role: mock-a100
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+---
+# Slot-1 of the C500 node gets its own agent so that its state is observed separately from the
+# always-on base slot. It boots offline (fail closed): slot_mode lives in agent memory, and the
+# control plane must hand the slot over explicitly before anything is served on it.
+#
+# The Service has to stay reachable while the slot is offline, because that is exactly when the
+# controller talks to it, so readiness is tied to /health (liveness) and not to /ready.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-c500-slot1
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: mock-c500-slot1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hetero-node-agent
+      node-role: mock-c500-slot1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: hetero-node-agent
+        node-role: mock-c500-slot1
+    spec:
+      containers:
+        - name: agent
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "uvicorn", "hetero_node_agent:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: PYTHONPATH
+              value: "/app:/opt/venv/lib/python3.10/site-packages"
+            - name: AGENT_MODE
+              value: "mock"
+            - name: NODE_ID
+              value: "moark-c500-slot1"
+            - name: DEFAULT_SLOT_MODE
+              value: "offline"
+            - name: GPU_MODEL
+              value: "MetaX-C500-64G"
+            - name: VENDOR
+              value: "metax"
+            - name: VRAM_TOTAL_GB
+              value: "64"
+            - name: SIM_RTT_MS
+              value: "30"
+            - name: SERVED_MODELS
+              value: "Qwen3.5-9B,Qwen3-4B,Qwen3.8-27B-W8A8"
+            - name: SLOT_COUNT
+              value: "1"
+            - name: TPOT_MS
+              value: "26"
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: agent-code
+              mountPath: /app
+              readOnly: true
+            - name: python-venv
+              mountPath: /opt/venv
+              readOnly: true
+      volumes:
+        - name: agent-code
+          hostPath:
+            path: /opt/kube-hetero-ai/agent
+            type: Directory
+        - name: python-venv
+          hostPath:
+            path: /opt/kube-hetero-ai/.venv
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-c500-slot1
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: mock-c500-slot1
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: mock-c500-slot1
   ports:
     - name: http
       port: 8000

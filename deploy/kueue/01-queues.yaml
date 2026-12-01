@@ -44,7 +44,7 @@ spec:
     withinClusterQueue: LowerPriority
     reclaimWithinCohort: Any
   resourceGroups:
-    - coveredResources: ["cpu", "memory", "pods"]
+    - coveredResources: ["cpu", "memory", "pods", "hetero.ai/gpu-slot"]
       flavors:
         - name: flavor-virtual-slot
           resources:
@@ -54,6 +54,11 @@ spec:
               nominalQuota: "16Gi"
             - name: "pods"
               nominalQuota: "16"
+            # Exactly one elastic slot (C500 Slot-1). Offline batch and the online surge Job
+            # each request one unit, so they genuinely contend and Kueue's LowerPriority
+            # preemption (online-realtime-high=1000 over offline-batch-low=100) fires.
+            - name: "hetero.ai/gpu-slot"
+              nominalQuota: "1"
 ---
 apiVersion: kueue.x-k8s.io/v1beta1
 kind: LocalQueue

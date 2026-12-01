@@ -51,8 +51,12 @@ SM_NS_SEL=$(kubectl get prometheus -n monitoring -o jsonpath='{.items[0].spec.se
 echo "Prometheus serviceMonitorSelector: ${SM_SEL}"
 echo "Prometheus serviceMonitorNamespaceSelector: ${SM_NS_SEL}"
 
-echo "=== [5/6] Applying Kueue queues, Mock GPU Agents, and ServiceMonitor ==="
+echo "=== [5/6] Applying Kueue queues, SlotLease CRD, Mock GPU Agents, and ServiceMonitor ==="
 kubectl apply -f "${BASE_DIR}/deploy/kueue/01-queues.yaml"
+# The generated CRD is the source of truth; deploy/crd/ keeps an identical copy for reference.
+kubectl apply -f "${BASE_DIR}/controller/config/crd/bases/hetero.ai_slotleases.yaml"
+# Kueue tracks quota for hetero.ai/gpu-slot; kube-scheduler also needs the node to report it.
+bash "${BASE_DIR}/deploy/scripts/advertise_gpu_slot.sh"
 sed -e "s|/opt/kube-hetero-ai/.venv|${HOST_VENV_DIR}|g" -e "s|/opt/kube-hetero-ai|${HOST_REPO_DIR}|g" \
   "${BASE_DIR}/deploy/k8s/03-mock-agents.yaml" | kubectl apply -f -
 kubectl apply -f "${BASE_DIR}/deploy/observability/01-servicemonitor.yaml"
@@ -61,5 +65,6 @@ echo "=== [6/6] Waiting for workloads to become ready ==="
 kubectl rollout status -n kube-hetero-ai deploy/redis --timeout=3m
 kubectl rollout status -n kube-hetero-ai deploy/postgres --timeout=3m
 kubectl rollout status -n kube-hetero-ai deploy/mock-c500 --timeout=3m
+kubectl rollout status -n kube-hetero-ai deploy/mock-c500-slot1 --timeout=3m
 kubectl rollout status -n kube-hetero-ai deploy/mock-a100 --timeout=3m
 kubectl get pods,pvc,svc -n kube-hetero-ai

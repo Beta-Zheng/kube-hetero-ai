@@ -1,0 +1,35 @@
+# SlotLease for the elastic second slot of the MetaX C500 node.
+#
+# Who owns the slot is decided by Kueue: offline-batch Jobs and the controller-created surge
+# Job both request one unit of hetero.ai/gpu-slot, whose ClusterQueue nominal quota is 1, so
+# they contend. KEDA scales online-slot-lease 1 -> 2 on vLLM queue pressure, the controller
+# submits the high-priority surge Job, Kueue preempts offline-batch-low, and only then is the
+# remote agent switched to online and registered in the gateway.
+apiVersion: hetero.ai/v1alpha1
+kind: SlotLease
+metadata:
+  name: c500-slot-1
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+spec:
+  leaseDeployment: online-slot-lease
+  surgeReplicas: 2
+  offlineJobLabel: hetero.ai/workload=offline-batch
+  queueName: hetero-local-queue
+  slotResource: hetero.ai/gpu-slot
+  node:
+    # Mock cluster: mock-c500-slot1 is a dedicated agent for the elastic slot (the base slot has
+    # its own, mock-c500), so slot-1 state and telemetry are observed on their own.
+    # Real cluster: point this at the tunnel to the C500 slot-1 hetero-node-agent.
+    agentURL: http://mock-c500-slot1.kube-hetero-ai.svc.cluster.local:8000
+    registration:
+      node_id: moark-c500-slot1
+      url: http://mock-c500-slot1.kube-hetero-ai.svc.cluster.local:8000
+      vendor: metax
+      gpu_model: MetaX-C500-64G
+      region: cn-east
+      preemptible: true
+  surgeJob:
+    image: python:3.10-slim
+    gatewayURL: http://gateway.kube-hetero-ai.svc.cluster.local:8080
