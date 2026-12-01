@@ -47,6 +47,7 @@ type BackendState struct {
 	Running             int                    `json:"running"`
 	Waiting             int                    `json:"waiting"`
 	KVCacheUsagePerc    float64                `json:"kv_cache_usage_perc"`
+	Ready               bool                   `json:"ready"`
 	ServedModels        []string               `json:"served_models"`
 	LastUpdated         time.Time              `json:"last_updated"`
 	LastError           string                 `json:"last_error,omitempty"`
@@ -181,9 +182,13 @@ func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 // healthPayload 是节点 agent /health 端点的响应结构。
 // SimRTTMs 是模拟环境下上报的 RTT，仅在 /metrics 未提供 hetero_node_rtt_ms 时使用。
 type healthPayload struct {
-	Status       string   `json:"status"`
-	NodeID       string   `json:"node_id"`
-	SlotMode     string   `json:"slot_mode"`
+	Status   string `json:"status"`
+	NodeID   string `json:"node_id"`
+	SlotMode string `json:"slot_mode"`
+	// Ready is the agent's own verdict on "can serve now" (slot online and upstream vLLM ready).
+	// /health is liveness and returns 200 regardless, so routability must come from the body.
+	// A pointer keeps agents that predate the field routable.
+	Ready        *bool    `json:"ready"`
 	GPUModel     string   `json:"gpu_model"`
 	Vendor       string   `json:"vendor"`
 	VRAMTotalGB  float64  `json:"vram_total_gb"`
@@ -264,8 +269,10 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	b.Waiting = int(parsed.waiting)
 	b.KVCacheUsagePerc = parsed.kvUsage
 	b.ServedModels = hp.ServedModels
-	// 只有 online 槽位才可承接在线推理；探测成功即清零连续失败计数。
-	b.Healthy = (b.SlotMode == "online")
+	// 只有 online 且 ready 为 true 的槽位才可承接在线推理；探测成功即清零连续失败计数。
+	ready := hp.Ready == nil || *hp.Ready
+	b.Ready = ready
+	b.Healthy = (b.SlotMode == "online") && ready
 	b.ConsecutiveFailures = 0
 	b.LastError = ""
 	b.LastUpdated = time.Now()
