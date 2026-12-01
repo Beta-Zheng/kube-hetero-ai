@@ -1,118 +1,115 @@
-// Package main 是 Slot-Bridge Controller 的可执行入口。
-//
-// 进程以固定周期轮询 KEDA 在线租约 Deployment 的副本数，据此在「在线高峰扩容」与
-// 「低谷缩容恢复」两种状态间切换：挂起/恢复 Kueue 离线 Job、切换 Slot-1 Agent 的槽位模式、
-// 向 Go AI 网关注册 Slot-1 节点；同时对外提供 /healthz 健康检查与 /metrics 指标端点。
+// Command controller runs the Slot-Bridge controller: it reconciles SlotLease objects,
+// letting Kueue decide online/offline preemption and translating that into remote slot switches.
 package main
 
 import (
-	"context"
-	"log"
-	"net/http"
+	"flag"
 	"os"
-	"os/signal"
-	"strconv"
-	"syscall"
-	"time"
+	"strings"
 
-	"github.com/charm/kube-hetero-ai/controller/internal/bridge"
+	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC) to allow
+	// authenticating with kubeconfig files when running locally.
+	_ "k8s.io/client-go/plugin/pkg/client/auth"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
+	"github.com/charm/kube-hetero-ai/controller/internal/controller"
+	"github.com/charm/kube-hetero-ai/controller/internal/remotenode"
 )
 
-// getEnv 读取环境变量；当变量未设置或为空字符串时返回 fallback 默认值。
-// 全部可配置项集中经由它读取，便于在集群中只用环境变量覆盖默认行为。
-func getEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
+var (
+	scheme   = runtime.NewScheme()
+	setupLog = ctrl.Log.WithName("setup")
+)
+
+func init() {
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(heterov1.AddToScheme(scheme))
 }
 
-// main 装载配置、初始化依赖、启动后台调谐循环与 HTTP 服务，
-// 并在收到 SIGINT/SIGTERM 时优雅停机。
 func main() {
-	pollMs, _ := strconv.Atoi(getEnv("POLL_INTERVAL_MS", "2000"))
-	// 设置轮询下限，避免配置过小时高频访问 Kubernetes API；解析失败时 Atoi 返回 0，
-	// 同样会被钳到该下限。
-	if pollMs < 500 {
-		pollMs = 500
-	}
+	var metricsAddr string
+	var probeAddr string
+	var enableLeaderElection bool
+	var watchNamespace string
+	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8090", "The address the metrics endpoint binds to.")
+	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8091", "The address the health probe endpoint binds to.")
+	flag.BoolVar(&enableLeaderElection, "leader-elect", true, "Enable leader election to run a single active controller replica.")
+	flag.StringVar(&watchNamespace, "watch-namespace", "", "Namespace to watch. Defaults to the pod's namespace in-cluster; 'all' watches every namespace (requires a ClusterRole).")
+	opts := zap.Options{Development: false}
+	opts.BindFlags(flag.CommandLine)
+	flag.Parse()
 
-	// 控制器配置全部来自环境变量，默认值对应 kube-hetero-ai 命名空间下的典型部署。
-	cfg := bridge.Config{
-		Namespace:       getEnv("KUBE_NAMESPACE", "kube-hetero-ai"),
-		LeaseDeployment: getEnv("LEASE_DEPLOYMENT", "online-slot-lease"),
-		JobLabel:        getEnv("OFFLINE_JOB_LABEL", "hetero.ai/workload=offline-batch"),
-		GatewayURL:      getEnv("GATEWAY_URL", "http://gateway.kube-hetero-ai.svc.cluster.local:8080"),
-		Slot1AgentURL:   getEnv("SLOT1_AGENT_URL", "http://mock-a100.kube-hetero-ai.svc.cluster.local:8000"),
-		Slot1Node: bridge.NodeRegistration{
-			NodeID:      getEnv("SLOT1_NODE_ID", "moark-c500-slot1"),
-			URL:         getEnv("SLOT1_AGENT_URL", "http://mock-a100.kube-hetero-ai.svc.cluster.local:8000"),
-			Vendor:      getEnv("SLOT1_VENDOR", "metax"),
-			GPUModel:    getEnv("SLOT1_GPU_MODEL", "MetaX-C500-64G"),
-			Region:      getEnv("SLOT1_REGION", "cn-east"),
-			Preemptible: true,
-		},
-		PollInterval: time.Duration(pollMs) * time.Millisecond,
-		ListenAddr:   getEnv("LISTEN_ADDR", ":8090"),
-	}
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	// 控制器运行在集群内，依赖 Pod 的 ServiceAccount 访问 Kubernetes API；初始化失败则直接退出。
-	kubeClient, err := bridge.NewInClusterKubeClient()
-	if err != nil {
-		log.Fatalf("in-cluster k8s client init failed: %v", err)
-	}
-	// Agent 与 Gateway 的控制调用共用一个带超时的 HTTP 客户端。
-	httpClient := bridge.NewHTTPClient()
-	ctrl := bridge.NewController(cfg, kubeClient, httpClient, httpClient)
-
-	// 将 SIGINT/SIGTERM 转换为 ctx 取消信号，供调谐循环和 HTTP 服务共用，实现统一停机。
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	// 后台调谐循环：先立即执行一次，再按 PollInterval 周期执行。
-	// 单次调谐失败只记录日志而不退出，依靠下一轮重试达成最终一致（best-effort 语义）；
-	// 每轮结束都检查 ctx.Done()，确保停机信号能及时中断循环。
-	go func() {
-		ticker := time.NewTicker(cfg.PollInterval)
-		defer ticker.Stop()
-		for {
-			if err := ctrl.ReconcileOnce(ctx); err != nil {
-				log.Printf("reconcile error: %v", err)
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+	// The informer cache performs cluster-wide LIST/WATCH by default, which a namespaced Role
+	// cannot authorise. Scope the cache to the namespace this controller is deployed in so a
+	// namespaced Role stays the least-privilege setup; 'all' opts into cluster-wide caching.
+	cacheOpts := cache.Options{}
+	if ns := watchNamespace; ns == "" || ns == "all" {
+		if ns == "" {
+			if podNS := inClusterNamespace(); podNS != "" {
+				cacheOpts.DefaultNamespaces = map[string]cache.Config{podNS: {}}
+				setupLog.Info("caching scoped to pod namespace", "namespace", podNS)
 			}
 		}
-	}()
+	} else {
+		cacheOpts.DefaultNamespaces = map[string]cache.Config{ns: {}}
+		setupLog.Info("caching scoped to namespace", "namespace", ns)
+	}
 
-	mux := http.NewServeMux()
-	// /healthz 仅表示进程存活，不探测 Kubernetes 或下游 Agent/Gateway 的可用性。
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
+		HealthProbeBindAddress: probeAddr,
+		LeaderElection:         enableLeaderElection,
+		LeaderElectionID:       "slot-bridge-controller.hetero.ai",
+		Cache:                  cacheOpts,
 	})
-	// /metrics 输出 Prometheus 文本格式的槽位桥接指标。
-	mux.HandleFunc("/metrics", ctrl.MetricsHandler)
-
-	// ReadHeaderTimeout 限制读取请求头的等待时间，避免慢连接（Slowloris）长期占用连接。
-	srv := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+	if err != nil {
+		setupLog.Error(err, "unable to start manager")
+		os.Exit(1)
 	}
-	// 服务在独立 goroutine 运行中；ErrServerClosed 是 Shutdown 触发的正常退出，不视为错误。
-	go func() {
-		log.Printf("Slot-Bridge Controller listening on %s (lease=%s/%s)", cfg.ListenAddr, cfg.Namespace, cfg.LeaseDeployment)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("http server error: %v", err)
-		}
-	}()
 
-	// 阻塞等待停机信号，再给在途 HTTP 请求最多 5 秒的宽限期完成。
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if err := (&controller.SlotLeaseReconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Remote:   remotenode.NewHTTPClient(),
+		Recorder: mgr.GetEventRecorderFor("slot-bridge-controller"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "SlotLease")
+		os.Exit(1)
+	}
+
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up health check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up ready check")
+		os.Exit(1)
+	}
+
+	setupLog.Info("starting manager", "leaderElection", enableLeaderElection)
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		setupLog.Error(err, "problem running manager")
+		os.Exit(1)
+	}
+}
+
+// inClusterNamespace returns the namespace of the pod this binary runs in, or "" outside a cluster.
+func inClusterNamespace() string {
+	raw, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }

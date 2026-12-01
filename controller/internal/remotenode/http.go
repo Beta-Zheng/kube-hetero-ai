@@ -1,0 +1,136 @@
+// Package remotenode wraps the control-plane side effects of a slot transition:
+// flipping the remote hetero-node-agent slot mode and registering the node in the gateway.
+package remotenode
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
+)
+
+// Slot modes understood by hetero-node-agent /admin/slot_state.
+const (
+	ModeOnline  = "online"
+	ModeOffline = "offline"
+)
+
+// SlotState is what the agent reports about the slot right now, as opposed to what the control
+// plane last asked for. Ready means it can serve: slot online and the upstream engine loaded.
+type SlotState struct {
+	SlotMode string
+	Ready    bool
+}
+
+// RemoteNode abstracts the agent and gateway control calls so the reconciler can be tested offline.
+type RemoteNode interface {
+	// SetSlotMode switches the remote agent's slot between online and offline.
+	SetSlotMode(ctx context.Context, agentURL, mode string) error
+	// RegisterNode registers (or refreshes) the slot endpoint in the AI gateway.
+	RegisterNode(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) error
+	// GetSlotState reads the agent's current slot state from its /health body.
+	GetSlotState(ctx context.Context, agentURL string) (SlotState, error)
+	// NodeRegistered reports whether the gateway currently holds the node in its routing table.
+	NodeRegistered(ctx context.Context, gatewayURL, nodeID string) (bool, error)
+}
+
+// HTTPClient implements RemoteNode over plain HTTP.
+type HTTPClient struct {
+	client *http.Client
+}
+
+// NewHTTPClient creates an HTTP client for agent and gateway control calls.
+func NewHTTPClient() *HTTPClient {
+	return &HTTPClient{client: &http.Client{Timeout: 4 * time.Second}}
+}
+
+func (h *HTTPClient) SetSlotMode(ctx context.Context, agentURL, mode string) error {
+	return h.postJSON(ctx, agentURL+"/admin/slot_state", map[string]string{"slot_mode": mode})
+}
+
+func (h *HTTPClient) RegisterNode(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) error {
+	return h.postJSON(ctx, gatewayURL+"/admin/nodes/register", reg)
+}
+
+// healthBody is the part of the agent /health body the control plane decides on. /health is
+// liveness and answers 200 for an offline slot, so the state has to come from the body.
+type healthBody struct {
+	SlotMode string `json:"slot_mode"`
+	Ready    *bool  `json:"ready"`
+}
+
+func (h *HTTPClient) GetSlotState(ctx context.Context, agentURL string) (SlotState, error) {
+	var body healthBody
+	if err := h.getJSON(ctx, agentURL+"/health", &body); err != nil {
+		return SlotState{}, fmt.Errorf("read agent slot state: %w", err)
+	}
+	// An agent that predates the ready field ties readiness to slot_mode.
+	ready := body.Ready != nil && *body.Ready
+	if body.Ready == nil {
+		ready = body.SlotMode == ModeOnline
+	}
+	return SlotState{SlotMode: body.SlotMode, Ready: ready}, nil
+}
+
+func (h *HTTPClient) NodeRegistered(ctx context.Context, gatewayURL, nodeID string) (bool, error) {
+	var body struct {
+		Backends []struct {
+			Endpoint struct {
+				NodeID string `json:"node_id"`
+			} `json:"endpoint"`
+		} `json:"backends"`
+	}
+	if err := h.getJSON(ctx, gatewayURL+"/admin/backends", &body); err != nil {
+		return false, fmt.Errorf("read gateway routing table: %w", err)
+	}
+	for _, b := range body.Backends {
+		if b.Endpoint.NodeID == nodeID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (h *HTTPClient) getJSON(ctx context.Context, target string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("GET %s status=%d body=%s", target, resp.StatusCode, string(body))
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+}
+
+func (h *HTTPClient) postJSON(ctx context.Context, target string, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("POST %s status=%d body=%s", target, resp.StatusCode, string(body))
+	}
+	return nil
+}

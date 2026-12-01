@@ -1,0 +1,291 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: slotleases.hetero.ai
+spec:
+  group: hetero.ai
+  names:
+    kind: SlotLease
+    listKind: SlotLeaseList
+    plural: slotleases
+    shortNames:
+    - slot
+    singular: slotlease
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.preemptions
+      name: Preemptions
+      type: integer
+    - jsonPath: .status.lastSwitchoverMs
+      name: Switchover(ms)
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: SlotLease binds one remote GPU slot to Kueue-managed online/offline
+          contention.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SlotLeaseSpec defines the desired state of SlotLease.
+            properties:
+              leaseDeployment:
+                description: |-
+                  leaseDeployment is the KEDA-scaled Deployment whose replica count signals online surge:
+                  replicas >= surgeReplicas means slot-1 must serve online traffic.
+                type: string
+              node:
+                description: node describes the remote agent that owns the slot.
+                properties:
+                  agentURL:
+                    description: agentURL is the base URL of the remote agent (e.g.
+                      "http://c500-slot1:8000").
+                    type: string
+                  registration:
+                    description: registration is forwarded verbatim to the gateway
+                      /admin/nodes/register endpoint.
+                    properties:
+                      gpu_model:
+                        type: string
+                      node_id:
+                        type: string
+                      preemptible:
+                        type: boolean
+                      region:
+                        type: string
+                      url:
+                        type: string
+                      vendor:
+                        type: string
+                    required:
+                    - gpu_model
+                    - node_id
+                    - preemptible
+                    - region
+                    - url
+                    - vendor
+                    type: object
+                required:
+                - agentURL
+                - registration
+                type: object
+              offlineJobLabel:
+                description: |-
+                  offlineJobLabel selects the Kueue-managed offline Jobs that occupy the slot when not surging
+                  (e.g. "hetero.ai/workload=offline-batch").
+                type: string
+              queueName:
+                description: queueName is the Kueue LocalQueue both the offline Jobs
+                  and the surge Job are submitted to.
+                type: string
+              slotResource:
+                description: |-
+                  slotResource is the extended resource that represents the single elastic slot (e.g.
+                  "hetero.ai/gpu-slot"). Its ClusterQueue nominal quota must be 1 so that online and
+                  offline workloads actually contend for it.
+                type: string
+              surgeJob:
+                description: |-
+                  surgeJob is the template for the high-priority Job the controller creates to make Kueue
+                  preempt offline workloads. Only the container spec is configurable; the controller sets
+                  resources, labels, priority and queue annotations.
+                properties:
+                  gatewayURL:
+                    description: gatewayURL is the gateway base URL used to register
+                      the slot when it comes online.
+                    type: string
+                  image:
+                    description: image is the container image for the lease-holder
+                      pod. Defaults to "python:3.10-slim".
+                    type: string
+                required:
+                - gatewayURL
+                type: object
+              surgeReplicas:
+                default: 2
+                description: surgeReplicas is the replica threshold on leaseDeployment
+                  that triggers preemption. Defaults to 2.
+                format: int32
+                minimum: 1
+                type: integer
+            required:
+            - leaseDeployment
+            - node
+            - offlineJobLabel
+            - queueName
+            - slotResource
+            type: object
+          status:
+            description: |-
+              SlotLeaseStatus defines the observed state of SlotLease.
+              SlotLeaseStatus is written with a JSON merge patch, which leaves out every field at its zero
+              value. A status field that is "required" in the CRD therefore rejects the patch whenever it is
+              zero (observed on the cluster: `driftCorrections: Required value` on a lease that had never
+              drifted). Keep status fields optional.
+            properties:
+              agentReady:
+                type: boolean
+              conditions:
+                description: conditions expose the latest reconcile outcome.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              driftCorrections:
+                description: |-
+                  driftCorrections counts times the controller read the agent or gateway back in a steady
+                  phase, found them out of step with the lease, and re-applied the desired state.
+                format: int64
+                type: integer
+              lastReadyMs:
+                description: |-
+                  lastReadyMs is how long after the surge request the agent first reported that it can serve.
+                  Unlike lastSwitchoverMs this includes engine load time. 0 means "not seen ready yet";
+                  readyObservedAt is the authoritative marker.
+                format: int64
+                type: integer
+              lastSwitchoverMs:
+                description: lastSwitchoverMs is the duration of the most recent surge-request-to-online
+                  transition.
+                format: int64
+                type: integer
+              observedGeneration:
+                description: observedGeneration is the most recent generation seen
+                  by the controller.
+                format: int64
+                type: integer
+              observedSlotMode:
+                description: observedSlotMode and agentReady are the last state read
+                  back from the agent.
+                type: string
+              offlineJobsSuspended:
+                description: offlineJobsSuspended lists the offline Jobs Kueue has
+                  currently suspended.
+                items:
+                  type: string
+                type: array
+              offlinePodsActive:
+                default: 0
+                description: |-
+                  offlinePodsActive is the number of offline pods that still held the slot at the last
+                  reconcile while the surge was waiting for them to exit. A suspended Job can leave its pod
+                  terminating for seconds, and until it is gone the slot is not free.
+                  No omitempty: status is written with a JSON merge patch, so omitting the zero value made
+                  this field permanently unobservable on the CR (it must be readable as 0 when the slot is free).
+                  The CRD default keeps it observable even before the first surge: in steady state orig and
+                  new both serialize as 0, so the merge patch carries no diff and the API server's defaulting
+                  is what makes GET return 0. Keep the field optional - a required status field breaks the
+                  merge patch with `Required value` whenever it is zero.
+                type: integer
+              phase:
+                description: phase is the current slot lifecycle state.
+                enum:
+                - Offline
+                - Surging
+                - Online
+                type: string
+              preemptions:
+                description: preemptions counts completed offline-to-online switches.
+                format: int64
+                type: integer
+              readyObservedAt:
+                description: |-
+                  readyObservedAt is when the agent was first seen ready (slot online and the upstream engine
+                  loaded) for the latest surge; unset until then.
+                format: date-time
+                type: string
+              surgeJobName:
+                description: surgeJobName is the name of the surge Job when one exists.
+                type: string
+              surgeRequestedAt:
+                description: surgeRequestedAt records when the current (or last) surge
+                  was first observed.
+                format: date-time
+                type: string
+            required:
+            - phase
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
