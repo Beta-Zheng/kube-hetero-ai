@@ -60,6 +60,9 @@ func main() {
 	registry := router.NewDiscoveryRegistry(cfg.Backends, cfg.PollInterval)
 	go registry.Start(ctx)
 
+	// 预先为已配置后端初始化零值计数器序列，使 Grafana 在首条请求前呈现 0 基线而非 "No data"。
+	proxy.PrimeMetrics(cfg.Backends)
+
 	scorer := router.NewScorer()
 	// Handler 把配置、注册中心、评分器、计量器与账本串成完整处理链。
 	handler := proxy.NewHandler(cfg, registry, scorer, redisMeter, ledger)

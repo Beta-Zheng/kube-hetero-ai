@@ -153,6 +153,8 @@ func (h *Handler) AdminRegisterNode(c *gin.Context) {
 	}
 	h.registry.Register(ep)
 	h.registry.PollAll(c.Request.Context())
+	// 动态注册的节点同样需要初始化零值指标序列，确保其 Grafana rate() 面板立即可见。
+	PrimeMetrics([]config.BackendEndpoint{ep})
 	c.JSON(http.StatusOK, gin.H{"status": "registered", "node_id": ep.NodeID})
 }
 
