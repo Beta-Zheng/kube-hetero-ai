@@ -3,6 +3,7 @@ package meter
 import (
 	"context"
 	"math"
+	"sync"
 	"testing"
 	"time"
 )
@@ -94,4 +95,33 @@ func TestRunFlushLoopExitsOnCancelWhenEmpty(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("RunFlushLoop did not exit on context cancel")
 	}
+}
+
+func TestComputeCostUSDConcurrentReads(t *testing.T) {
+	l := &Ledger{
+		pricing: map[string]GPUPricing{
+			"MetaX-C500-64G":  {GPUModel: "MetaX-C500-64G", InputPricePer1M: 0.15, OutputPricePer1M: 0.45},
+			"NVIDIA-A100-80G": {GPUModel: "NVIDIA-A100-80G", InputPricePer1M: 0.30, OutputPricePer1M: 0.90},
+		},
+		byKey: map[string]TenantQuota{
+			"sk-1": {TenantID: "t1", APIKey: "sk-1", BalanceTokens: 1000},
+		},
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 12; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				if c := l.ComputeCostUSD("MetaX-C500-64G", 100, 200); c <= 0 {
+					t.Errorf("unexpected non-positive cost: %v", c)
+				}
+				if q, ok := l.LookupTenant(context.Background(), "sk-1"); !ok || q.TenantID != "t1" {
+					t.Errorf("unexpected LookupTenant result: ok=%v q=%+v", ok, q)
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

@@ -2,8 +2,10 @@ package router
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,5 +90,59 @@ func TestPollUnreachableBackendRecordsFailure(t *testing.T) {
 	got := reg.Snapshot()[0]
 	if got.Healthy || got.Ready || got.ConsecutiveFailures != 1 || got.LastError == "" {
 		t.Fatalf("unreachable backend must be unhealthy with one recorded failure, got %+v", got)
+	}
+}
+
+func TestConcurrentPollSnapshotSelectAndMarkUnhealthy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","node_id":"n1","slot_mode":"online","ready":true,"gpu_model":"MetaX-C500-64G","vendor":"metax","vram_total_gb":64,"served_models":["Qwen3.5-9B"]}`))
+		case "/metrics":
+			_, _ = w.Write([]byte("hetero_node_rtt_ms 18\nvllm:num_requests_running 1\nvllm:num_requests_waiting 0\nvllm:gpu_cache_usage_perc 0.2\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	reg := NewDiscoveryRegistry([]config.BackendEndpoint{
+		{NodeID: "n1", URL: srv.URL, Vendor: "metax", GPUModel: "MetaX-C500-64G"},
+	}, 50*time.Millisecond)
+	reg.PollAll(context.Background())
+	scorer := NewScorer()
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				switch (id + i) % 4 {
+				case 0:
+					reg.PollAll(context.Background())
+				case 1:
+					snap := reg.Snapshot()
+					_, _ = scorer.Select(snap, RouteRequest{
+						Model:        "Qwen3.5-9B",
+						PromptTokens: 128,
+						SLA:          "realtime",
+						Policy:       "auto",
+						PrefixKey:    fmt.Sprintf("pk-%d", i%5),
+					})
+				case 2:
+					scorer.RecordPrefixAffinity(fmt.Sprintf("pk-%d", i%5), "n1")
+				case 3:
+					reg.MarkUnhealthy("n1", "simulated transient")
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	reg.PollAll(context.Background())
+	snap := reg.Snapshot()
+	if len(snap) != 1 || !snap[0].Healthy || !snap[0].Ready {
+		t.Fatalf("expected n1 to recover to healthy after final PollAll, got %+v", snap)
 	}
 }

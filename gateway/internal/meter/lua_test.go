@@ -272,3 +272,41 @@ func TestEnsureTenantPreservesLiveState(t *testing.T) {
 	mustEnsureTenant(t, m, "t", 0, 0, 1000)
 	assertBalance(t, m, "t", QuotaBalance{Balance: 50, Frozen: 50})
 }
+
+func TestConcurrentSettleSameRequestIsIdempotent(t *testing.T) {
+	m, _, _ := newTestMeter(t)
+	mustEnsureTenant(t, m, "t-idem", 0, 0, 500)
+	if res := mustReserve(t, m, "t-idem", "req-same", 200); !res.Allowed {
+		t.Fatalf("reserve failed: %+v", res)
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	var settledCount atomic.Int64
+	var alreadyCount atomic.Int64
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := m.Settle(context.Background(), "t-idem", "req-same", 75)
+			if err != nil {
+				t.Errorf("Settle error: %v", err)
+				return
+			}
+			if res.Settled {
+				settledCount.Add(1)
+			} else if res.Reason == "ALREADY_SETTLED" {
+				alreadyCount.Add(1)
+			} else {
+				t.Errorf("unexpected settle reason: %q", res.Reason)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if settledCount.Load() != 1 || alreadyCount.Load() != workers-1 {
+		t.Fatalf("settled=%d already=%d, want 1 and %d", settledCount.Load(), alreadyCount.Load(), workers-1)
+	}
+	assertBalance(t, m, "t-idem", QuotaBalance{Balance: 425, Frozen: 0, Used: 75})
+}

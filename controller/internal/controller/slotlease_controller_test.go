@@ -1124,3 +1124,53 @@ func TestSlotLeaseStatusSerializesZeroOfflinePodsActive(t *testing.T) {
 		t.Fatalf("offlinePodsActive = %s, want 0", got)
 	}
 }
+
+func TestReconcileRepeatedOnlineScaleIdempotency(t *testing.T) {
+	h := newHarness(t, newLease(), newDeployment(2))
+	h.reconcile() // Offline -> Surging
+	h.reconcile() // Surging -> Online (no offline jobs)
+
+	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOnline {
+		t.Fatalf("phase = %s, want Online", got)
+	}
+	if got := h.lease().Status.Preemptions; got != 1 {
+		t.Fatalf("preemptions = %d, want 1", got)
+	}
+
+	// Reconciling repeatedly while already Online must remain idempotent and not double-count.
+	for i := 0; i < 3; i++ {
+		h.reconcile()
+	}
+	if got := h.lease().Status.Preemptions; got != 1 {
+		t.Fatalf("preemptions after repeated online reconciles = %d, want 1", got)
+	}
+	if got := h.lease().Status.DriftCorrections; got != 0 {
+		t.Fatalf("driftCorrections = %d, want 0", got)
+	}
+}
+
+func TestReconcileScaleDownAgentFailureKeepsPhaseOnline(t *testing.T) {
+	h := newHarness(t, newLease(), newDeployment(2))
+	h.reconcile() // Offline -> Surging
+	h.reconcile() // Surging -> Online
+	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOnline {
+		t.Fatalf("phase = %s, want Online", got)
+	}
+
+	// Scale down to 1 while the agent fails SetSlotMode(offline).
+	h.setReplicas(1)
+	h.remote.slotErr = errors.New("agent unreachable")
+	if _, err := h.reconciler().Reconcile(context.Background(), h.req); err == nil {
+		t.Fatal("expected reconcile error when SetSlotMode(offline) fails")
+	}
+	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOnline {
+		t.Fatalf("phase must stay Online on drain failure so next reconcile retries, got %s", got)
+	}
+
+	// Once agent recovers, the next reconcile completes the scale-down to Offline.
+	h.remote.slotErr = nil
+	h.reconcile()
+	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOffline {
+		t.Fatalf("phase after recovery = %s, want Offline", got)
+	}
+}
