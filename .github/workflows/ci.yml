@@ -1,0 +1,40 @@
+name: KubeHetero-AI CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.6"
+          cache-dependency-path: |
+            gateway/go.sum
+            controller/go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt pytest
+
+      - name: Run L1 lint checks
+        run: make lint
+
+      - name: Run Go race detector tests
+        run: make test-race
+
+      - name: Run Python agent unit tests
+        run: pytest -v agent/test_hetero_node_agent.py
