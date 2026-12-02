@@ -181,11 +181,147 @@ def plot_sim_128gpu_national() -> Path:
     return out_path
 
 
+def plot_exp3_colocation() -> Path:
+    data = load_json(ROOT / "benchmark" / "results" / "real_c500_exp3_colocation.json")
+    phases = [
+        ("Baseline\n(Unisolated)", data["baseline"]),
+        ("Isolated Colocation\n(Slot-0 + Slot-1)", data["isolated_colocation"]),
+        ("Peak Preemption\n(Dual-Slot Online)", data["peak_preemption_dual_slot"]),
+    ]
+    labels = [p[0] for p in phases]
+    p50s = [p[1]["online_ttft_p50_ms"] for p in phases]
+    p99s = [p[1]["online_ttft_p99_ms"] for p in phases]
+    tps = [p[1]["online_output_tps"] for p in phases]
+    utils = [p[1]["hardware_snapshot"]["hetero_gpu_util_ratio"] * 100 for p in phases]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.8))
+    x = list(range(len(labels)))
+    w = 0.34
+    b1 = ax1.bar([i - w / 2 for i in x], p50s, width=w, label="Online TTFT P50 (ms)", color="#2563eb")
+    b2 = ax1.bar([i + w / 2 for i in x], p99s, width=w, label="Online TTFT P99 (ms)", color="#dc2626")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(labels)
+    ax1.set_ylabel("TTFT Latency (ms)")
+    ax1.set_title("Exp 3: Online TTFT Under Colocation & Preemption", fontsize=11.5, fontweight="bold")
+    ax1.grid(axis="y", linestyle="--", alpha=0.35)
+    ax1.legend()
+    for bar in list(b1) + list(b2):
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + 15, f"{h:.1f}", ha="center", va="bottom", fontsize=8.5)
+    drop_pct = data["isolated_colocation"]["online_ttft_p99_drop_pct"]
+    ax1.annotate(
+        f"-{drop_pct:.2f}% P99",
+        xy=(1 + w / 2, p99s[1]),
+        xytext=(1.15, p99s[0] * 0.65),
+        arrowprops=dict(arrowstyle="->", color="#047857", lw=1.5),
+        fontsize=9.5,
+        fontweight="bold",
+        color="#047857",
+        ha="center",
+    )
+
+    b3 = ax2.bar([i - w / 2 for i in x], tps, width=w, label="Online Throughput (tok/s)", color="#059669")
+    b4 = ax2.bar([i + w / 2 for i in x], utils, width=w, label="GPU Utilization (%)", color="#d97706")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels)
+    ax2.set_ylim(0, max(tps) * 1.2)
+    ax2.set_ylabel("Throughput (tok/s) / GPU Util (%)")
+    ax2.set_title("Exp 3: Online Throughput & GPU Utilization (C500 64GB)", fontsize=11.5, fontweight="bold")
+    ax2.grid(axis="y", linestyle="--", alpha=0.35)
+    ax2.legend(loc="upper left")
+    for bar in list(b3) + list(b4):
+        h = bar.get_height()
+        ax2.text(bar.get_x() + bar.get_width() / 2, h + 3, f"{h:.1f}", ha="center", va="bottom", fontsize=8.5)
+    sw_s = data["peak_preemption_dual_slot"]["switchover_ms"] / 1000.0
+    ax2.text(
+        0.56,
+        0.72,
+        f"Slot-1 switchover: {sw_s:.2f}s",
+        transform=ax2.transAxes,
+        ha="center",
+        fontsize=9,
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#fffbeb", edgecolor="#d97706"),
+    )
+
+    fig.suptitle("Experiment 3: Single-GPU Colocation Isolation & Preemptive Switchover (MetaX C500 64GB)", fontsize=12.5, fontweight="bold")
+    fig.tight_layout()
+    out_path = CHARTS_DIR / "exp3_colocation_isolation.png"
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    return out_path
+
+
+def plot_exp4_finops_and_failover() -> Path:
+    finops = load_json(ROOT / "benchmark" / "results" / "real_c500_exp4_finops.json")
+    spot = load_json(ROOT / "benchmark" / "results" / "real_a100_spot_failover.json")
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.8))
+
+    race = finops["race_50"]
+    q_labels = ["200 OK\n(Admitted)", "429 Rejected\n(Overdraft Guard)", "Frozen Tokens\n(After Settle)"]
+    q_vals = [race["ok_200"], race["rejected_429"], race["frozen"]]
+    q_colors = ["#10b981", "#f59e0b", "#64748b"]
+    b1 = ax1.bar(q_labels, q_vals, color=q_colors, width=0.52)
+    ax1.set_ylim(0, max(q_vals) * 1.28)
+    ax1.set_title("Exp 4a: 50-Concurrency Atomic Quota Enforcement", fontsize=11.5, fontweight="bold")
+    ax1.set_ylabel("Requests / Tokens")
+    ax1.grid(axis="y", linestyle="--", alpha=0.35)
+    for bar in b1:
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + 0.8, f"{int(h)}", ha="center", va="bottom", fontsize=9.5)
+    ax1.text(
+        0.65,
+        0.88,
+        f"Used={race['used']} | Balance={race['balance']} | Overdraft=0",
+        transform=ax1.transAxes,
+        ha="center",
+        fontsize=8.8,
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#ecfdf5", edgecolor="#10b981"),
+    )
+
+    streams = spot["inflight_sse_streams"]
+    s_labels = ["Health Probe\nDetect"] + [f"SSE #{s['stream_id']}\nConverge" for s in streams]
+    s_vals = [spot["fault_detection"]["fault_detection_ms"]] + [s["duration_ms"] for s in streams]
+    s_colors = ["#2563eb"] + ["#ef4444"] * len(streams)
+    b2 = ax2.bar(s_labels, s_vals, color=s_colors, width=0.55)
+    ax2.set_ylim(0, max(s_vals) * 1.22)
+    ax2.set_title("Exp 4b: Spot SIGKILL Detection & Stream Convergence (A100)", fontsize=11.5, fontweight="bold")
+    ax2.set_ylabel("Latency (ms)")
+    ax2.grid(axis="y", linestyle="--", alpha=0.35)
+    for bar in b2:
+        h = bar.get_height()
+        ax2.text(bar.get_x() + bar.get_width() / 2, h + 10, f"{h:.1f}ms", ha="center", va="bottom", fontsize=8.5)
+    pre_mem = spot["pre_kill_gpu_snapshot"]["mem_used_mib"]
+    post_mem = spot["post_kill_gpu_snapshot"]["mem_used_mib"]
+    ax2.text(
+        0.28,
+        0.88,
+        f"HBM Released: {pre_mem:.0f} -> {post_mem:.0f} MiB",
+        transform=ax2.transAxes,
+        ha="center",
+        fontsize=8.8,
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#eff6ff", edgecolor="#2563eb"),
+    )
+
+    fig.suptitle("Experiment 4: Concurrent Quota Enforcement & Spot SIGKILL Failover", fontsize=12.5, fontweight="bold")
+    fig.tight_layout()
+    out_path = CHARTS_DIR / "exp4_quota_and_failover.png"
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    return out_path
+
+
 def main() -> None:
-    p1 = plot_exp1_c500_vs_a100()
-    p2 = plot_exp2_prefill_prefix_cache()
-    p3 = plot_sim_128gpu_national()
-    for p in (p1, p2, p3):
+    generated = []
+    if (ROOT / "sim" / "results" / "c500_calibration.json").exists():
+        generated.append(plot_exp1_c500_vs_a100())
+    if (ROOT / "sim" / "results" / "c500_prefill_prefix.json").exists():
+        generated.append(plot_exp2_prefill_prefix_cache())
+    if (ROOT / "sim" / "results" / "sim_128gpu_national.json").exists():
+        generated.append(plot_sim_128gpu_national())
+    generated.append(plot_exp3_colocation())
+    generated.append(plot_exp4_finops_and_failover())
+    for p in generated:
         print(f"Generated {p} ({p.stat().st_size} bytes)")
 
 
