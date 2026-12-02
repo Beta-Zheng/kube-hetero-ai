@@ -5,9 +5,9 @@
 本项目聚焦验证四个具体工程问题：
 
 1. **异构节点统一接入（`agent/`）**：通过轻量 `hetero-node-agent` 统一采集 MetaX `mx-smi` 与 NVIDIA `pynvml` 指标，反向代理 `vLLM` OpenAI SSE 接口（支持无卡 `mock` 联调）。
-2. **智能路由与 Token 级防超卖计量（`gateway/`）**：基于 Go + Redis Lua + PostgreSQL 验证硬件规格/量化亲和过滤、多因子打分路由、并发配额原子预扣与 SSE 断连按实发 Token 结算。
-3. **单卡双槽位混部与 K8s 弹性抢占（`controller/` + `deploy/`）**：在 Kubernetes 上结合 `Kueue + KEDA + Slot-Bridge Controller` 编排离线批处理作业与在线槽位扩缩抢占。
-4. **单卡真机基准与故障观测（`benchmark/`）**：在 MoArk C500（64GB）与 Colab A100（40GB）上完成单卡对照压测、Prefix Cache 收益测量与进程强杀观测。
+2. **智能路由与 Token 级并发配额控制（`gateway/`）**：基于 Go + Redis Lua + PostgreSQL 验证硬件规格/量化亲和过滤、多因子打分路由、并发配额原子预扣与 SSE 断连按实发 Token 结算。
+3. **单卡在离线混部与 K8s 弹性抢占（`controller/` + `deploy/`）**：在 Kubernetes 上结合 `Kueue + KEDA + Slot-Bridge Controller` 编排离线批处理作业与在线弹性推理实例的抢占切换。
+4. **真机基准与跨厂商联合观测（`benchmark/`）**：在 MoArk C500（64GB）与 Colab A100（40GB）上完成单卡对照压测、Prefix Cache 收益测量、Spot 故障转移观测、双真机联合验证与 Grafana 端到端监控。
 
 ---
 
@@ -17,7 +17,7 @@
 
 - **控制面（Kubernetes `v1.30+`）**：Go `1.23+`、Python `3.10+`、`uv`、`kubectl`、`helm`、Redis `7.4`、PostgreSQL `16`、Kueue `v0.10.4`、KEDA `v2.16.1`、Prometheus / Grafana（`kube-prometheus-stack`）。
 - **推理节点**：
-  - 沐曦曦云 C500 64GB（`mx-smi` + `vLLM-MACA`，支持单卡划分逻辑双槽位）。
+  - 沐曦曦云 C500 64GB（`mx-smi` + `vLLM-MACA`，支持单卡按显存配额划分常驻与弹性两套应用层逻辑容量槽位 `Slot-0` / `Slot-1`，不涉及 MIG/vGPU 硬件切分）。
   - NVIDIA A100 40GB（`nvidia-smi` / `pynvml` + `vLLM`）。
   - 无 GPU 本地开发：可直接使用 `hetero-node-agent` 的 `mock` 模式跑通控制面全链路。
 
@@ -47,12 +47,15 @@ kubectl apply -f deploy/keda/01-scaledobject.yaml
 kubectl create -f deploy/kueue/02-offline-batch-job.yaml
 ```
 
-### 3. 本地单元测试与绘图
+### 3. 测试与集群验证
 
 ```bash
-cd gateway && go test -v ./...
-cd controller && go test -v ./...
-uv run --with matplotlib python benchmark/plot_charts.py
+make lint         # Go vet + Python 语法检查
+make test-unit    # agent pytest + gateway/controller 单元测试
+make test-race    # Go -race 竞态检测（GitHub Actions CI 自动执行）
+make verify-mock  # K8s 集群端到端 Mock 校验（需集群）
+make test-chaos   # 慢节点防误熔断 + 切槽窗口竞态探针（需集群）
+make bench-plot   # 重新生成 benchmark 图表
 ```
 
 ---
@@ -62,11 +65,14 @@ uv run --with matplotlib python benchmark/plot_charts.py
 ```text
 kube-hetero-ai/
 ├── agent/                  # Python: hetero-node-agent（Mock / NVIDIA / MetaX 指标归一化与 vLLM 代理）
-├── gateway/                # Go: OpenAI 兼容网关、多因子路由、Redis Lua 防超卖、SSE 计量
-├── controller/             # Go: Slot-Bridge Controller（衔接 KEDA ScaledObject / Kueue Job 与 Slot-1）
-├── deploy/                 # K8s 运行时、Kueue、KEDA、Grafana 看板与自动化部署脚本
+├── gateway/                # Go: OpenAI 兼容网关、多因子路由、Redis Lua 原子配额、SSE 计费
+├── controller/             # Go: Slot-Bridge Controller（External Resource Reconciler，衔接 KEDA / Kueue，通过 Surge Job 占位任务协调弹性槽位 Slot-1 与离线批处理的抢占切换）
+├── deploy/                 # K8s 运行时、Kueue、KEDA、Grafana 看板与部署/校验脚本
 ├── benchmark/              # E2E 验证、真机压测脚本与原始 JSON 结果（benchmark/results/）
 ├── docs/charts/            # 实验可视化对比图
+├── docs/grafana/           # 真机全链路 Grafana 实测截图
+├── .github/workflows/      # GitHub Actions CI（lint + test-unit + test-race）
+├── Makefile                # 统一测试、集群校验与图表/打包入口
 └── config.env.example      # 统一环境变量配置模板
 ```
 
@@ -96,19 +102,31 @@ kube-hetero-ai/
   - **C500-64GB（[real_c500_prefill_prefix.json](benchmark/results/real_c500_prefill_prefix.json)）**：`p=256` `45.67 -> 44.38 ms`（`-2.81%`）；`p=2048` `161.74 -> 47.35 ms`（`-70.73%`）；`p=4096` `294.35 -> 60.13 ms`（`-79.57%`）；`p=6144` `403.52 -> 78.72 ms`（**`-80.49%`**）。
 - **Gateway E2E 策略校验**（[test_gateway_e2e.py](benchmark/test_gateway_e2e.py)）：在 Mock 双节点上验证了 KV 高水位溢出路由（`0.92` 触发切流）与 27B 模型显存/量化亲和过滤。
 - **3 节点 C500 真机异构集群联调（1×64GB + 2×32GB）**（[real_3c500_cluster.json](benchmark/results/real_3c500_cluster.json)）：
-  - **HA 双副本无感切流**：`2×C500-32GB` 同跑 `Qwen3.5-9B`，中途强杀 `moark-c500-32g-2` 后，`18/18` 请求 **100% 成功**，故障后 `13` 笔请求全部秒级无缝切流至 `moark-c500-32g-1`。
+  - **HA 双副本无感切流**：`2×C500-32GB` 同跑 `Qwen3.5-9B`，中途模拟 `moark-c500-32g-2` 节点故障下线后，`18/18` 请求 **100% 成功**，故障后 `13` 笔请求全部秒级无缝切流至 `moark-c500-32g-1`。
   - **64G vs 32G 显存分级亲和**：混合并发发送 `Qwen3.5-9B`（10 笔）与 `Qwen3.8-27B-W8A8`（6 笔），Gateway 依据 `31.25 GiB` vs `64 GiB` 实时上报显存将 `27B-W8A8` 100% 路由至 `moark-c500-64g`，`9B` 路由至 `32G` 节点，零 OOM。
 
 ![Exp 2 Prefix Cache](docs/charts/exp2_prefill_prefix_cache.png)
 
-### 实验 3：单卡双槽位混部隔离与弹性让渡（C500 64GB）
+### 实验 3：单卡在离线混部隔离与弹性抢占切换（C500 64GB）
 
 - **对比实验**（[real_c500_exp3_baseline.json](benchmark/results/real_c500_exp3_baseline.json)、[real_c500_exp3_colocation.json](benchmark/results/real_c500_exp3_colocation.json)）：
-  - 单槽混跑无隔离：在线 TTFT P99 **`965.59 ms`**（GPU 利用率 `68%`，功耗 `193 W`）。
-  - 双槽显存隔离（`Slot-0` 在线 + `Slot-1` 离线）：在线 TTFT P99 降至 **`225.23 ms`**（**降幅 `76.67%`**），总吞吐 `247.6 tok/s`，GPU 利用率提升至 **`87%`**（`54.1/64 GiB`，`211 W`）。
-  - 模拟潮汐高峰回收 `Slot-1`：切换耗时 **`1.52 s`**，在线吞吐提升至 `229.65 tok/s`。
+  - 单实例混跑无隔离：在线 TTFT P99 **`965.59 ms`**（GPU 利用率 `68%`，功耗 `193 W`）。
+  - 显存配额隔离（常驻在线实例 `Slot-0` + 离线实例 `Slot-1`）：在线 TTFT P99 降至 **`225.23 ms`**（**降幅 `76.67%`**），总吞吐 `247.6 tok/s`，GPU 利用率提升至 **`87%`**（`54.1/64 GiB`，`211 W`）。
+  - 模拟流量高峰抢占回收弹性槽位（`Slot-1`）：切换耗时 **`1.52 s`**，在线吞吐提升至 `229.65 tok/s`。
 
-### 实验 4：Token 防超卖、流式断连计量与进程强杀观测
+![Exp 3 Colocation Isolation](docs/charts/exp3_colocation_isolation.png)
 
-- **防超卖与断连结算**（[real_c500_exp4_finops.json](benchmark/results/real_c500_exp4_finops.json)）：50 并发紧配额压测下 `19` 成功 / `31` 拦截（`429`），**余额超卖误差 `0`**；10 路真实 `vLLM` SSE 流 30% 中途断连均按实发 Token（`[4, 4, 4]`）精准结算。
-- **Spot 强杀容灾观测**（[real_a100_spot_failover.json](benchmark/results/real_a100_spot_failover.json)）：对 A100 上解码中的 `vLLM` 发送 `SIGKILL` 后，主动 `/v1/models` 探测在 **`161.52 ms`** 内检出 `ConnectError`，4 路在途 SSE 在收到 `21` 个 chunk 后于 `475.56–483.92 ms` 内干净收敛，显存 `33506 -> 6 MiB` 秒级释放。
+### 实验 4：并发配额防透支、流式断连计费与 Spot 故障转移
+
+- **配额预扣与断连结算**（[real_c500_exp4_finops.json](benchmark/results/real_c500_exp4_finops.json)）：50 并发紧配额压测下 `19` 成功 / `31` 拦截（`429`），**配额透支误差 `0`**；10 路真实 `vLLM` SSE 流 30% 中途断连均按实发 Token（`[4, 4, 4]`）精准结算。
+- **Spot 抢占与节点故障转移**（[real_a100_spot_failover.json](benchmark/results/real_a100_spot_failover.json)）：对 A100 上解码中的 `vLLM` 发送 `SIGKILL` 后，主动 `/v1/models` 探测在 **`161.52 ms`** 内检出 `ConnectError`，4 路在途 SSE 在收到 `21` 个 chunk 后于 `475.56–483.92 ms` 内干净收敛，显存 `33506 -> 6 MiB` 秒级释放。
+
+![Exp 4 Quota and Spot Failover](docs/charts/exp4_quota_and_failover.png)
+
+### 实验 5：K8s 集群故障注入与跨厂商双真机联合验证
+
+- **K8s 集群 E2E 与故障注入验证**（`make verify-mock` + `make test-chaos`）：100 并发零透支（`balance=512, used=1488, frozen=0`）、Spot `<3s` 故障摘除全通过；慢节点 3 次客户端超时断连均记为 `499 + disconnected=t`（`slow-node` 保持健康、`0 failures`）；`probe_switchover_race.sh` 3 轮抢占切换均正常收敛至 `Online`（`reproduced: false`）。
+- **C500 单卡真机全链路验证（`c500-real-0`）**：`vllm-metax 0.26.0`（`Qwen3.5-9B`）经 K8s Gateway 完成 96 次流式并发 + 2 次 SSE 断连（`TTFT P50=164.8 ms`、`P99=412.4 ms`），PG `usage_records` 精确落库 `109` 条正常（`26269` tokens）+ `2` 条断连（`1207` tokens），Grafana 全 6 项核心指标正常出图。
+- **MetaX C500 + NVIDIA A100 跨厂商双真机联合验证（`c500-real-0` + `a100-real-0`）**：双真机同时在线分流推理，随后将 `c500-real-0` 置为 `offline`，后续 `6/6` 请求 **100% 自动切流至 `a100-real-0`**（`TTFT 455.9–866.8 ms`），PG 分卡分状态精确记录双厂商账本（`a100-real-0` `24` 条、`c500-real-0` `12` 条），Grafana 看板完整留存双卡监控曲线。
+
+![Grafana C500+A100 Dual Real GPU](docs/grafana/c500-a100-dual-real-2026-12-02.png)

@@ -30,7 +30,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r agent/requirements.txt pytest
 
-      - name: Run L1 lint checks
+      - name: Run lint checks
         run: make lint
 
       - name: Run Go race detector tests

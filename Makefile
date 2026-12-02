@@ -5,10 +5,10 @@ PYTEST ?= pytest
 .PHONY: help lint test-unit test-race verify-mock test-chaos bench-plot kb-pack
 
 help:
-	@echo "KubeHetero-AI 4-Level Verification & KB Pipeline"
-	@echo "  make lint         - Go vet + Python syntax/compile checks (L1)"
-	@echo "  make test-unit    - Agent pytest + Gateway/Controller unit tests (L1)"
-	@echo "  make test-race    - Gateway & Controller go test -race -count=1 -v ./... (L1/L2)"
+	@echo "KubeHetero-AI Test, Cluster E2E & Docs Pipeline"
+	@echo "  make lint         - Go vet + Python syntax/compile checks"
+	@echo "  make test-unit    - Agent pytest + Gateway/Controller unit tests"
+	@echo "  make test-race    - Gateway & Controller go test -race -count=1 -v ./..."
 	@echo "  make verify-mock  - End-to-end mock verification (REQUIRES_CLUSTER)"
 	@echo "  make test-chaos   - Circuit-breaker & switchover race probes (REQUIRES_CLUSTER)"
 	@echo "  make bench-plot   - Regenerate benchmark charts from benchmark/results/"

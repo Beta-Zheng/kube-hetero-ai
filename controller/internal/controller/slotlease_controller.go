@@ -1,5 +1,11 @@
-// Package controller contains the SlotLease reconciler that translates Kueue's
-// scheduling decisions (offline Job suspension) into remote slot transitions.
+// Package controller implements the Slot-Bridge External Resource Reconciler for SlotLease CRDs,
+// translating Kueue scheduling decisions (offline Job suspension) into remote slot transitions.
+//
+// Project-specific terminology mapping:
+//   - Slot-0 / Slot-1: application-layer logical capacity slots (no MIG/vGPU hardware partitioning).
+//   - Slot-Bridge (SlotLease): External Resource Reconciler syncing K8s scheduling with remote node state.
+//   - Surge Job: high-priority Preemption Placeholder Job triggering Kueue preemption.
+//   - Surging phase: PendingAdmission stage waiting for Kueue admission and offline Pod termination.
 package controller
 
 import (
