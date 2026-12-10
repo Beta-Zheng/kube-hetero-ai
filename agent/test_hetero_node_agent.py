@@ -86,3 +86,55 @@ def test_health_exposes_identity_the_gateway_routes_on():
     assert body["node_id"] == "moark-c500-slot1"
     assert body["gpu_model"] == "MetaX-C500-64G" and body["vendor"] == "metax"
     assert isinstance(body["served_models"], list) and body["served_models"]
+
+
+def test_invalid_default_slot_mode_fails_fast():
+    import pytest
+
+    with pytest.raises(ValueError, match="DEFAULT_SLOT_MODE"):
+        _load_agent(DEFAULT_SLOT_MODE="broken")
+    # Restore valid env so subsequent tests or imports stay clean.
+    os.environ["DEFAULT_SLOT_MODE"] = "online"
+
+
+def test_proxy_stream_preserves_upstream_error_status_and_handles_timeouts():
+    import httpx
+
+    mod = _load_agent(UPSTREAM_VLLM_URL="http://upstream.invalid")
+
+    def _mock_transport(handler):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    with _client(mod) as c:
+        # MockTransport returning 429 on streaming request should propagate 429, not 200.
+        mod.upstream_client = _mock_transport(
+            lambda req: httpx.Response(429, json={"error": "rate limited"})
+        )
+        r = c.post(
+            "/v1/chat/completions",
+            json={"model": "qwen", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        assert r.status_code == 429
+        assert r.json()["error"] == "rate limited"
+
+        # TimeoutException should map to 504 Gateway Timeout.
+        def _timeout_handler(req):
+            raise httpx.ReadTimeout("timed out", request=req)
+
+        mod.upstream_client = _mock_transport(_timeout_handler)
+        r_timeout = c.post(
+            "/v1/chat/completions",
+            json={"model": "qwen", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+        )
+        assert r_timeout.status_code == 504
+
+        # ConnectError / RequestError should map to 502 Bad Gateway.
+        def _conn_err_handler(req):
+            raise httpx.ConnectError("refused", request=req)
+
+        mod.upstream_client = _mock_transport(_conn_err_handler)
+        r_err = c.post(
+            "/v1/chat/completions",
+            json={"model": "qwen", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        assert r_err.status_code == 502

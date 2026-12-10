@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import subprocess
@@ -37,6 +38,10 @@ from pydantic import BaseModel, Field
 
 # 1 GiB 对应的字节数，用于把“GB / MiB”等显存单位统一换算为字节。
 GIB = 1024 * 1024 * 1024
+MIB = 1024 * 1024
+VALID_SLOT_MODES = ("online", "offline", "sleeping")
+
+logger = logging.getLogger("hetero_node_agent")
 
 
 @dataclass
@@ -88,7 +93,19 @@ class AgentConfig:
     # Mode the slot boots in. An always-on slot boots "online"; an elastic slot that Kueue lends to
     # offline workloads must boot "offline" (fail closed), because slot_mode lives in memory and a
     # restarted agent would otherwise re-advertise a slot that may currently belong to someone else.
-    default_slot_mode: str = os.getenv("DEFAULT_SLOT_MODE", "online").strip().lower()  # type: ignore[assignment]
+    default_slot_mode: Literal["online", "offline", "sleeping"] = os.getenv(
+        "DEFAULT_SLOT_MODE", "online"
+    ).strip().lower()  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.default_slot_mode not in VALID_SLOT_MODES:
+            raise ValueError(
+                f"invalid DEFAULT_SLOT_MODE={self.default_slot_mode!r}, expected one of {VALID_SLOT_MODES}"
+            )
+        if self.vram_total_gb <= 0:
+            raise ValueError(f"VRAM_TOTAL_GB must be > 0, got {self.vram_total_gb}")
+        if self.slot_count < 1:
+            raise ValueError(f"SLOT_COUNT must be >= 1, got {self.slot_count}")
 
 
 @dataclass
@@ -101,8 +118,9 @@ class SlotRuntimeState:
 
     字段含义：
 
-    * ``slot_mode``：节点槽位状态。``offline`` 时健康检查返回 503 且遥测
-      归零；``sleeping`` 时保留少量基础占用；``online`` 时正常服务。
+    * ``slot_mode``：节点槽位状态。``offline`` 时 ``/health`` 仍返回 200（``ready=False``），
+      ``/ready`` 与推理接口返回 503 且模拟遥测归零；``sleeping`` 时保留少量基础占用；
+      ``online`` 时正常服务。
     * ``active_requests``：当前进行中的模拟请求数。
     * ``injected_waiting``：由外部注入的“排队中请求数”，用于模拟拥塞。
     * ``injected_kv_cache_ratio``：外部注入的 KV 缓存占用比例；``None`` 表示
@@ -212,7 +230,8 @@ class NvidiaCollector(BaseHardwareCollector):
 
             pynvml.nvmlInit()
             self._nvml = pynvml
-        except Exception:
+        except Exception as exc:
+            logger.debug("pynvml unavailable, falling back to nvidia-smi: %s", exc)
             self._nvml = None
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
@@ -225,9 +244,9 @@ class NvidiaCollector(BaseHardwareCollector):
                 mem = self._nvml.nvmlDeviceGetMemoryInfo(handle)
                 power = self._nvml.nvmlDeviceGetPowerUsage(handle) / 1000.0
                 return HardwareSample(util, float(mem.used), float(mem.total), power)
-            except Exception:
-                # NVML 调用偶尔会因驱动状态失败，吞掉异常并走 CLI 回退。
-                pass
+            except Exception as exc:
+                # NVML 调用偶尔会因驱动状态失败，记录日志并走 CLI 回退。
+                logger.warning("pynvml collect failed, falling back to nvidia-smi: %s", exc)
 
         try:
             # nvidia-smi 以 MiB 为单位输出显存，需乘以 1024*1024 转为字节；
@@ -244,13 +263,19 @@ class NvidiaCollector(BaseHardwareCollector):
             line = out.splitlines()[0].split(",")
             return HardwareSample(
                 util_ratio=float(line[0].strip()) / 100.0,
-                mem_used_bytes=float(line[1].strip()) * 1024 * 1024,
-                mem_total_bytes=float(line[2].strip()) * 1024 * 1024,
+                mem_used_bytes=float(line[1].strip()) * MIB,
+                mem_total_bytes=float(line[2].strip()) * MIB,
                 power_watts=float(line[3].strip()),
             )
-        except Exception:
+        except Exception as exc:
             # 连 CLI 也不可用时（如无 GPU 的开发机），返回合成数据兜底。
+            logger.warning("nvidia-smi collect failed, falling back to MockCollector: %s", exc)
             return MockCollector().collect(cfg, state)
+
+
+def _unit_scale(unit: str) -> int:
+    """将显存单位字符串换算为字节乘数（GiB/GB vs MiB/MB）。"""
+    return GIB if "g" in unit.lower() else MIB
 
 
 class MetaxCollector(BaseHardwareCollector):
@@ -274,8 +299,7 @@ class MetaxCollector(BaseHardwareCollector):
             # 功耗字段是可选的，缺失时用配置中的功耗基线。
             pwr_m = re.search(r"(\d+(?:\.\d+)?)\s*W\b", out, re.I)
             if sgpu_m:
-                # 单位含 "g"（GiB/GB）按 GiB 换算，否则按 MiB 换算。
-                scale = GIB if "g" in sgpu_m.group(3).lower() else 1024 * 1024
+                scale = _unit_scale(sgpu_m.group(3))
                 return HardwareSample(
                     util_ratio=float(sgpu_m.group(4)) / 100.0,
                     mem_used_bytes=float(sgpu_m.group(1)) * scale,
@@ -299,16 +323,15 @@ class MetaxCollector(BaseHardwareCollector):
                 used_unit = (mem_m.group(2) or tot_unit).lower()
                 used_val = float(mem_m.group(1))
                 tot_val = float(mem_m.group(3))
-                scale = lambda u: GIB if "g" in u else 1024 * 1024
                 return HardwareSample(
                     util_ratio=float(util_m.group(1)) / 100.0,
-                    mem_used_bytes=used_val * scale(used_unit),
-                    mem_total_bytes=tot_val * scale(tot_unit),
+                    mem_used_bytes=used_val * _unit_scale(used_unit),
+                    mem_total_bytes=tot_val * _unit_scale(tot_unit),
                     power_watts=float(pwr_m.group(1)) if pwr_m else cfg.base_power_watts,
                 )
-        except Exception:
-            # mx-smi 缺失或输出格式变化时不让指标接口报错，统一降级。
-            pass
+        except Exception as exc:
+            # mx-smi 缺失或输出格式变化时不让指标接口报错，记录日志并降级。
+            logger.warning("mx-smi collect failed, falling back to MockCollector: %s", exc)
         return MockCollector().collect(cfg, state)
 
 
@@ -372,15 +395,8 @@ state = SlotRuntimeState(
 collector = build_collector(cfg.mode)
 
 
-def refresh_metrics() -> HardwareSample:
-    """把当前硬件与槽位状态同步到所有 Prometheus 仪表。
-
-    每次指标拉取或健康检查都会调用它，因此采集动作本身应当是幂等的；
-    函数返回本次采样结果，便于调用方（如 ``/health``）复用显存总量。
-
-    :return: 本次采集到的硬件快照。
-    """
-    sample = collector.collect(cfg, state)
+def _apply_sample_to_metrics(sample: HardwareSample) -> HardwareSample:
+    """将采样快照与当前运行时状态写入 Prometheus 全局仪表。"""
     n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
     HETERO_GPU_UTIL.labels(*n_labels).set(sample.util_ratio)
     HETERO_MEM_USED.labels(*n_labels).set(sample.mem_used_bytes)
@@ -404,6 +420,21 @@ def refresh_metrics() -> HardwareSample:
         VLLM_WAITING.labels(*m_labels).set(state.injected_waiting)
         VLLM_KV_USAGE.labels(*m_labels).set(kv_ratio)
     return sample
+
+
+def refresh_metrics() -> HardwareSample:
+    """同步刷新所有 Prometheus 仪表（用于启动期初始化或同步调用方）。"""
+    return _apply_sample_to_metrics(collector.collect(cfg, state))
+
+
+async def refresh_metrics_async() -> HardwareSample:
+    """异步刷新所有 Prometheus 仪表。
+
+    把可能触发阻塞子进程（``nvidia-smi`` / ``mx-smi``）的 ``collector.collect``
+    放入线程池执行，避免阻塞 FastAPI 主事件循环。
+    """
+    sample = await asyncio.to_thread(collector.collect, cfg, state)
+    return _apply_sample_to_metrics(sample)
 
 
 upstream_client: Optional[httpx.AsyncClient] = None
@@ -477,8 +508,9 @@ async def _refresh_upstream_state() -> bool:
         if met_resp.status_code == 200:
             _sync_upstream_vllm_metrics(met_resp.text)
         return True
-    except Exception:
-        # 网络抖动等异常一律视为上游不可用。
+    except Exception as exc:
+        # 网络抖动等异常一律视为上游不可用，并记录告警便于排查。
+        logger.warning("upstream vLLM health/metrics probe failed: %s", exc)
         return False
 
 
@@ -603,7 +635,7 @@ async def health() -> JSONResponse:
     防止 offline 槽位被 kubelet 误重启后回落默认在线状态。
     """
     ready, reason = await _serving_status()
-    sample = refresh_metrics()
+    sample = await refresh_metrics_async()
     body = {
         "status": "ok",
         "node_id": cfg.node_id,
@@ -641,7 +673,7 @@ async def metrics() -> Response:
     ``generate_latest`` 序列化 prometheus_client 注册表中的所有指标；
     ``CONTENT_TYPE_LATEST`` 保证返回正确的文本格式 Content-Type。
     """
-    refresh_metrics()
+    await refresh_metrics_async()
     if cfg.upstream_vllm_url:
         await _refresh_upstream_state()
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
@@ -660,9 +692,9 @@ async def list_models() -> Dict[str, Any]:
             r = await upstream_client.get(f"{cfg.upstream_vllm_url}/v1/models", timeout=5.0)
             if r.status_code == 200:
                 return r.json()
-        except Exception:
+        except Exception as exc:
             # 上游短暂不可用时回退到本地列表，不影响调用方枚举模型。
-            pass
+            logger.warning("upstream /v1/models failed, falling back to local list: %s", exc)
     now = int(time.time())
     return {
         "object": "list",
@@ -686,7 +718,7 @@ async def get_slot_state() -> Dict[str, Any]:
     这里会顺带触发一次 ``refresh_metrics``，使返回中的 ``gpu_util_ratio``
     与 Prometheus 指标保持同一时刻的快照。
     """
-    sample = refresh_metrics()
+    sample = await refresh_metrics_async()
     return {
         "node_id": cfg.node_id,
         "gpu_model": cfg.gpu_model,
@@ -742,36 +774,62 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
     target_url = f"{cfg.upstream_vllm_url}/v1/chat/completions"
 
     if not is_stream:
-        # 非流式：一次性转发并透传状态码与 Content-Type。
-        r = await upstream_client.post(
-            target_url,
-            content=raw_body,
-            headers={"Content-Type": "application/json"},
-        )
+        # 非流式：一次性转发并透传状态码与 Content-Type，超时/网络错误转为 504/502。
+        try:
+            r = await upstream_client.post(
+                target_url,
+                content=raw_body,
+                headers={"Content-Type": "application/json"},
+            )
+        except httpx.TimeoutException as exc:
+            logger.warning("upstream non-stream request timed out: %s", exc)
+            raise HTTPException(status_code=504, detail=f"upstream timeout: {exc}") from exc
+        except httpx.RequestError as exc:
+            logger.warning("upstream non-stream request failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"upstream error: {exc}") from exc
         return Response(
             content=r.content,
             status_code=r.status_code,
             media_type=r.headers.get("content-type", "application/json"),
         )
 
+    req = upstream_client.build_request(
+        "POST",
+        target_url,
+        content=raw_body,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        resp = await upstream_client.send(req, stream=True)
+    except httpx.TimeoutException as exc:
+        logger.warning("upstream stream request timed out: %s", exc)
+        raise HTTPException(status_code=504, detail=f"upstream timeout: {exc}") from exc
+    except httpx.RequestError as exc:
+        logger.warning("upstream stream request failed: %s", exc)
+        raise HTTPException(status_code=502, detail=f"upstream error: {exc}") from exc
+
+    if resp.status_code != 200:
+        # 先读取并透传真实 HTTP 状态码与错误体，避免被 StreamingResponse 默认包成 200。
+        try:
+            err = await resp.aread()
+        finally:
+            await resp.aclose()
+        return Response(
+            content=err,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type", "application/json"),
+        )
+
     async def upstream_sse() -> AsyncGenerator[bytes, None]:
-        async with upstream_client.stream(
-            "POST",
-            target_url,
-            content=raw_body,
-            headers={"Content-Type": "application/json"},
-        ) as resp:
-            if resp.status_code != 200:
-                # 上游错误体原样回传，让调用方看到真实错误原因。
-                err = await resp.aread()
-                yield err
-                return
+        try:
             async for chunk in resp.aiter_bytes():
                 # 客户端已断开则立即停止，避免继续拉取上游数据。
                 if await raw_request.is_disconnected():
                     break
                 if chunk:
                     yield chunk
+        finally:
+            await resp.aclose()
 
     return StreamingResponse(upstream_sse(), media_type="text/event-stream")
 
@@ -811,7 +869,7 @@ async def chat_completions(raw_request: Request) -> Any:
     async with state._lock:
         state.active_requests += 1
         state.model_running[req.model] = state.model_running.get(req.model, 0) + 1
-    refresh_metrics()
+    await refresh_metrics_async()
 
     # 首 token 延迟 = 网络 RTT + prefill（按提示词长度线性增长但封顶 1.5s）
     # + 并发排队惩罚，用来模拟真实引擎在负载升高时首包变慢的现象。
@@ -829,7 +887,7 @@ async def chat_completions(raw_request: Request) -> Any:
         async with state._lock:
             state.active_requests = max(0, state.active_requests - 1)
             state.model_running[req.model] = max(0, state.model_running.get(req.model, 1) - 1)
-        refresh_metrics()
+        await refresh_metrics_async()
 
     if not req.stream:
         try:
@@ -873,9 +931,9 @@ async def chat_completions(raw_request: Request) -> Any:
             VLLM_TTFT.labels(*m_labels).observe(time.perf_counter() - t0)
             created = int(time.time())
             for idx, tok in enumerate(tokens):
-                # 客户端断开后立即停止生成，节省 CPU 与槽位时间。
+                # 客户端断开后直接结束流（finally 仍会释放槽位），不再输出收尾数据块。
                 if await raw_request.is_disconnected():
-                    break
+                    return
                 # 首个 token 在 prefill 后立即发出，后续 token 之间才等待 TPOT。
                 if idx > 0:
                     await asyncio.sleep(tpot_s)
