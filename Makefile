@@ -18,8 +18,7 @@ lint:
 	cd gateway && $(GO) vet ./...
 	cd controller && $(GO) vet ./...
 	$(PYTHON) -m py_compile agent/hetero_node_agent.py agent/test_hetero_node_agent.py \
-		benchmark/test_gateway_e2e.py benchmark/plot_charts.py \
-		deploy/scripts/pack_notebook_kb.py
+		benchmark/test_gateway_e2e.py benchmark/plot_charts.py
 
 test-unit:
 	$(PYTEST) -v agent/test_hetero_node_agent.py
