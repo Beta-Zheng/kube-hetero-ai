@@ -14,6 +14,10 @@ docs/sim_presentation.html
 experiment_results_summary.md
 deploy/scripts/grab_a100_80g.ps1
 deploy/scripts/grab_a100_40g.ps1
+deploy/scripts/sync_obsidian_kb.py
+deploy/scripts/pack_notebook_kb.py
+.qoder/
+docs/archive/
 
 
 
