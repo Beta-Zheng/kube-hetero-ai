@@ -40,6 +40,9 @@ from pydantic import BaseModel, Field
 GIB = 1024 * 1024 * 1024
 MIB = 1024 * 1024
 VALID_SLOT_MODES = ("online", "offline", "sleeping")
+# 真实硬件采集节流 TTL 与后台采样间隔（秒），防止高频轮询放大 nvidia-smi/mx-smi 子进程调用。
+HARDWARE_SAMPLE_TTL_S = float(os.getenv("HARDWARE_SAMPLE_TTL_S", "1.0"))
+HARDWARE_POLL_INTERVAL_S = float(os.getenv("HARDWARE_POLL_INTERVAL_S", "1.5"))
 
 logger = logging.getLogger("hetero_node_agent")
 
@@ -393,18 +396,27 @@ state = SlotRuntimeState(
     model_running={m: 0 for m in cfg.served_models},
 )
 collector = build_collector(cfg.mode)
+_last_sample: Optional[HardwareSample] = None
+_last_sample_ts: float = 0.0
+_sample_lock: Optional[asyncio.Lock] = None
 
 
-def _apply_sample_to_metrics(sample: HardwareSample) -> HardwareSample:
-    """将采样快照与当前运行时状态写入 Prometheus 全局仪表。"""
+def _apply_hardware_sample(sample: HardwareSample) -> HardwareSample:
+    """将硬件采样快照写入节点级 Prometheus 仪表。"""
     n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
     HETERO_GPU_UTIL.labels(*n_labels).set(sample.util_ratio)
     HETERO_MEM_USED.labels(*n_labels).set(sample.mem_used_bytes)
     HETERO_MEM_TOTAL.labels(*n_labels).set(sample.mem_total_bytes)
     HETERO_POWER_WATTS.labels(*n_labels).set(sample.power_watts)
-    HETERO_NODE_RTT_MS.labels(*n_labels).set(state.sim_rtt_ms)
     STAGE_DOWNLOAD_SECONDS.labels(*n_labels).set(cfg.stage_download_seconds)
     ENGINE_LOAD_SECONDS.labels(*n_labels).set(cfg.engine_load_seconds)
+    return sample
+
+
+def _apply_state_metrics() -> None:
+    """将内存态的 RTT 与排队/KV 指标同步到 Prometheus 仪表（不触发硬件子进程）。"""
+    n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
+    HETERO_NODE_RTT_MS.labels(*n_labels).set(state.sim_rtt_ms)
 
     # KV 比例与 MockCollector 使用同一套估算规则，确保指标之间自洽。
     kv_ratio = (
@@ -419,22 +431,58 @@ def _apply_sample_to_metrics(sample: HardwareSample) -> HardwareSample:
         VLLM_RUNNING.labels(*m_labels).set(state.model_running.get(model, 0))
         VLLM_WAITING.labels(*m_labels).set(state.injected_waiting)
         VLLM_KV_USAGE.labels(*m_labels).set(kv_ratio)
-    return sample
+
+
+def _current_sample() -> HardwareSample:
+    """纯读当前硬件快照（无副作用，不触发外部采集子进程，不改写全局 Gauge）。"""
+    if isinstance(collector, MockCollector):
+        return collector.collect(cfg, state)
+    if _last_sample is not None:
+        return _last_sample
+    return HardwareSample(0.0, 0.0, cfg.vram_total_gb * GIB, cfg.base_power_watts)
 
 
 def refresh_metrics() -> HardwareSample:
-    """同步刷新所有 Prometheus 仪表（用于启动期初始化或同步调用方）。"""
-    return _apply_sample_to_metrics(collector.collect(cfg, state))
+    """同步刷新硬件快照与所有 Prometheus 仪表（用于启动期初始化）。"""
+    global _last_sample, _last_sample_ts
+    sample = collector.collect(cfg, state)
+    _last_sample = sample
+    _last_sample_ts = time.monotonic()
+    _apply_hardware_sample(sample)
+    _apply_state_metrics()
+    return sample
 
 
-async def refresh_metrics_async() -> HardwareSample:
-    """异步刷新所有 Prometheus 仪表。
+async def refresh_metrics_async(force: bool = False) -> HardwareSample:
+    """异步刷新 Prometheus 仪表，并对真实硬件采集执行 TTL 节流。
 
     把可能触发阻塞子进程（``nvidia-smi`` / ``mx-smi``）的 ``collector.collect``
-    放入线程池执行，避免阻塞 FastAPI 主事件循环。
+    放入线程池执行，并在 ``HARDWARE_SAMPLE_TTL_S`` 窗口内复用快照，防止多路
+    ``/metrics`` 并发抓取把采集放大成 N 倍。
     """
-    sample = await asyncio.to_thread(collector.collect, cfg, state)
-    return _apply_sample_to_metrics(sample)
+    global _last_sample, _last_sample_ts, _sample_lock
+    if isinstance(collector, MockCollector):
+        sample = collector.collect(cfg, state)
+        _last_sample = sample
+        _last_sample_ts = time.monotonic()
+        _apply_hardware_sample(sample)
+        _apply_state_metrics()
+        return sample
+
+    if _sample_lock is None:
+        _sample_lock = asyncio.Lock()
+
+    async with _sample_lock:
+        now = time.monotonic()
+        if force or _last_sample is None or (now - _last_sample_ts) >= HARDWARE_SAMPLE_TTL_S:
+            sample = await asyncio.to_thread(collector.collect, cfg, state)
+            _last_sample = sample
+            _last_sample_ts = time.monotonic()
+            _apply_hardware_sample(sample)
+        else:
+            sample = _last_sample
+    _apply_state_metrics()
+    return sample
 
 
 upstream_client: Optional[httpx.AsyncClient] = None
@@ -514,21 +562,38 @@ async def _refresh_upstream_state() -> bool:
         return False
 
 
+async def _hardware_poll_loop() -> None:
+    """后台定时刷新真实硬件采样快照，让 GET 路由纯读缓存且不放大子进程调用。"""
+    while True:
+        await asyncio.sleep(HARDWARE_POLL_INTERVAL_S)
+        try:
+            await refresh_metrics_async()
+        except Exception as exc:
+            logger.warning("background hardware poll failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """FastAPI 生命周期钩子：启动时准备代理客户端并初始化指标，关闭时释放资源。
-
-    仅在配置了上游地址时才创建长连接的 ``AsyncClient``（请求超时 180s、
-    连接超时 5s），并在应用关闭时显式 ``aclose`` 以免连接泄漏。
-    """
+    """FastAPI 生命周期钩子：启动时准备代理客户端、初始化指标并启动后台采样，关闭时释放资源。"""
     global upstream_client
     if cfg.upstream_vllm_url:
         upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0))
     refresh_metrics()
-    yield
-    if upstream_client is not None:
-        await upstream_client.aclose()
-        upstream_client = None
+    poll_task: Optional[asyncio.Task[None]] = None
+    if not isinstance(collector, MockCollector):
+        poll_task = asyncio.create_task(_hardware_poll_loop())
+    try:
+        yield
+    finally:
+        if poll_task is not None:
+            poll_task.cancel()
+            try:
+                await poll_task
+            except asyncio.CancelledError:
+                pass
+        if upstream_client is not None:
+            await upstream_client.aclose()
+            upstream_client = None
 
 
 # 全局 FastAPI 应用：所有路由通过装饰器注册到该实例，由 uvicorn 加载。
@@ -635,7 +700,7 @@ async def health() -> JSONResponse:
     防止 offline 槽位被 kubelet 误重启后回落默认在线状态。
     """
     ready, reason = await _serving_status()
-    sample = await refresh_metrics_async()
+    sample = _current_sample()
     body = {
         "status": "ok",
         "node_id": cfg.node_id,
@@ -713,12 +778,8 @@ async def list_models() -> Dict[str, Any]:
 
 @app.get("/admin/slot_state")
 async def get_slot_state() -> Dict[str, Any]:
-    """读取当前槽位状态与即时硬件读数，供 Controller / KEDA 观测。
-
-    这里会顺带触发一次 ``refresh_metrics``，使返回中的 ``gpu_util_ratio``
-    与 Prometheus 指标保持同一时刻的快照。
-    """
-    sample = await refresh_metrics_async()
+    """纯读当前槽位状态与最近一次硬件快照（不触发硬件子进程，不改写全局 Gauge）。"""
+    sample = _current_sample()
     return {
         "node_id": cfg.node_id,
         "gpu_model": cfg.gpu_model,
@@ -750,6 +811,9 @@ async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
             state.sim_rtt_ms = patch.sim_rtt_ms
         if patch.slot_count is not None:
             state.slot_count = patch.slot_count
+    _apply_state_metrics()
+    if isinstance(collector, MockCollector):
+        _apply_hardware_sample(collector.collect(cfg, state))
     return await get_slot_state()
 
 
@@ -869,7 +933,7 @@ async def chat_completions(raw_request: Request) -> Any:
     async with state._lock:
         state.active_requests += 1
         state.model_running[req.model] = state.model_running.get(req.model, 0) + 1
-    await refresh_metrics_async()
+    _apply_state_metrics()
 
     # 首 token 延迟 = 网络 RTT + prefill（按提示词长度线性增长但封顶 1.5s）
     # + 并发排队惩罚，用来模拟真实引擎在负载升高时首包变慢的现象。
@@ -883,11 +947,11 @@ async def chat_completions(raw_request: Request) -> Any:
     m_labels = (cfg.node_id, cfg.gpu_model, req.model)
 
     async def release_slot() -> None:
-        """归还本次请求占用的并发额度并刷新指标（max(0, ...) 防重复扣减）。"""
+        """归还本次请求占用的并发额度并刷新状态指标（max(0, ...) 防重复扣减）。"""
         async with state._lock:
             state.active_requests = max(0, state.active_requests - 1)
             state.model_running[req.model] = max(0, state.model_running.get(req.model, 1) - 1)
-        await refresh_metrics_async()
+        _apply_state_metrics()
 
     if not req.stream:
         try:

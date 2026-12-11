@@ -138,3 +138,34 @@ def test_proxy_stream_preserves_upstream_error_status_and_handles_timeouts():
             json={"model": "qwen", "messages": [{"role": "user", "content": "hi"}], "stream": True},
         )
         assert r_err.status_code == 502
+
+
+def test_pure_get_routes_do_not_amplify_hardware_collection():
+    mod = _load_agent(DEFAULT_SLOT_MODE="online", UPSTREAM_VLLM_URL="")
+    calls = 0
+
+    class CountingCollector(mod.BaseHardwareCollector):
+        def collect(self, cfg, state):
+            nonlocal calls
+            calls += 1
+            return mod.HardwareSample(0.42, 16 * mod.GIB, 64 * mod.GIB, 180.0)
+
+    mod.collector = CountingCollector()
+    mod._last_sample = None
+    mod._last_sample_ts = 0.0
+
+    with _client(mod) as c:
+        # lifespan startup runs refresh_metrics() exactly once.
+        assert calls == 1
+        # Pure-read GET /health and GET /admin/slot_state must NOT trigger extra collect() calls.
+        for _ in range(5):
+            assert c.get("/health").status_code == 200
+            st = c.get("/admin/slot_state")
+            assert st.status_code == 200
+            assert st.json()["gpu_util_ratio"] == 0.42
+        assert calls == 1
+
+        # Rapid /metrics scrapes within HARDWARE_SAMPLE_TTL_S reuse the cached snapshot.
+        for _ in range(4):
+            assert c.get("/metrics").status_code == 200
+        assert calls == 1
