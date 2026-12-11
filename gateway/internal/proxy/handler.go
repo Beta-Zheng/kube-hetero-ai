@@ -535,7 +535,7 @@ func (h *Handler) handleStream(
 }
 
 // settleAndLog 统一收尾：调用 Redis 结算预扣、更新 Prometheus 指标、入队异步账单。
-// 结算使用独立 context，保证即使客户端请求 ctx 已取消也能完成扣费闭环。
+// 结算使用独立 context，保证即使客户端请求 ctx 已取消也能完成扣费与差额退还。
 func (h *Handler) settleAndLog(
 	tenantID, reqID, model, nodeID, gpuModel string,
 	promptTok, compTok int,
