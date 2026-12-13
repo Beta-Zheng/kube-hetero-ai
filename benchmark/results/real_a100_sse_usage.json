@@ -1,0 +1,726 @@
+{
+  "commit": "e289fa3",
+  "date": "2026-12-13",
+  "gpu": "NVIDIA A100-SXM4-80GB, 81920 MiB, 580.82.07",
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "engine": "Version: 0.35.0",
+  "engine_options": "--max-model-len 2048 --gpu-memory-utilization 0.25 --enforce-eager",
+  "postgres": "16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)",
+  "redis": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=9d5b9ad0902a17d6",
+  "migration": {
+    "type_conflict_exit": 3,
+    "columns_after_rollback": [
+      "usage_source"
+    ],
+    "columns_after_retry": [
+      "charged_tokens",
+      "settlement_state",
+      "upstream_completion_tokens",
+      "upstream_prompt_tokens",
+      "usage_source"
+    ]
+  },
+  "continuous": {
+    "requests": [
+      {
+        "id": "req-7f92c614-9310-4362-bb2b-ed2c77595b0b",
+        "cut": 0,
+        "received": 31,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 82,
+          "completion_tokens": 32
+        },
+        "status": 200,
+        "disconnected": false,
+        "prompt": 50,
+        "completion": 32,
+        "charged": 82,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-e2a4b4fc-024d-4a79-af50-c171b20f3d67",
+        "cut": 1,
+        "received": 1,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 51,
+          "completion_tokens": 1,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 1,
+        "charged": 51,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-4bc64950-92e9-4cdb-973d-9102da417fc7",
+        "cut": 8,
+        "received": 8,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 58,
+          "completion_tokens": 8,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 8,
+        "charged": 58,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-8af14d8c-a2ef-4e61-9980-fec0c1ff9bab",
+        "cut": 24,
+        "received": 24,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 74,
+          "completion_tokens": 24,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 24,
+        "charged": 74,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-4084caf2-0cb8-4f8e-afaa-a13bc76ec15a",
+        "cut": 0,
+        "received": 95,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 146,
+          "completion_tokens": 96
+        },
+        "status": 200,
+        "disconnected": false,
+        "prompt": 50,
+        "completion": 96,
+        "charged": 146,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-95a4f410-165e-4015-86ea-df11874761ca",
+        "cut": 1,
+        "received": 1,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 51,
+          "completion_tokens": 1,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 1,
+        "charged": 51,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-b4a0deb5-b5c1-455e-949b-1fedaf8db3cb",
+        "cut": 8,
+        "received": 8,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 58,
+          "completion_tokens": 8,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 8,
+        "charged": 58,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-843b3098-88ee-4403-9510-3472627c85f7",
+        "cut": 24,
+        "received": 24,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 74,
+          "completion_tokens": 24,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 24,
+        "charged": 74,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-f4bdc681-6a2a-40db-aff0-9dfd25d59e5f",
+        "cut": 0,
+        "received": 31,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 82,
+          "completion_tokens": 32
+        },
+        "status": 200,
+        "disconnected": false,
+        "prompt": 50,
+        "completion": 32,
+        "charged": 82,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-da968e3a-c213-4678-a7d7-82a49adb080f",
+        "cut": 1,
+        "received": 1,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 51,
+          "completion_tokens": 1,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 50,
+        "completion": 1,
+        "charged": 51,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-027720c3-c4bf-4494-9a9b-3291612a98de",
+        "cut": 8,
+        "received": 8,
+        "client_usage": {
+          "prompt_tokens": 51,
+          "total_tokens": 59,
+          "completion_tokens": 8,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 51,
+        "completion": 8,
+        "charged": 59,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-a50a9c10-e4fd-48cc-af9b-8cdf3f09d079",
+        "cut": 24,
+        "received": 24,
+        "client_usage": {
+          "prompt_tokens": 51,
+          "total_tokens": 75,
+          "completion_tokens": 24,
+          "completion_tokens_details": null
+        },
+        "status": 499,
+        "disconnected": true,
+        "prompt": 51,
+        "completion": 24,
+        "charged": 75,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      }
+    ],
+    "account": {
+      "balance": "49999139",
+      "frozen": "0",
+      "used": "861",
+      "rpm_limit": "1200",
+      "tpm_limit": "500000"
+    },
+    "rows": 12,
+    "charged": 861,
+    "pending": 0,
+    "stream": 0
+  },
+  "fallback": {
+    "requests": [
+      {
+        "id": "req-83069e6c-f70c-4bb4-ae09-7ccd694ab557",
+        "cut": 0,
+        "received": 31,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 82,
+          "completion_tokens": 32
+        },
+        "status": 200,
+        "disconnected": false,
+        "prompt": 50,
+        "completion": 32,
+        "charged": 82,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-2fc612aa-7392-4934-8ebd-ef759849d097",
+        "cut": 1,
+        "received": 1,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 1,
+        "charged": 48,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-66751fa1-c1c7-4144-857c-17e0fb3b2a6d",
+        "cut": 8,
+        "received": 8,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 8,
+        "charged": 55,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-0ca3c3a9-9624-46df-8e85-b8a7508d0f45",
+        "cut": 24,
+        "received": 24,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 24,
+        "charged": 71,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-54e7cd55-a983-4a2c-a749-8fab007f4fe2",
+        "cut": 0,
+        "received": 95,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 146,
+          "completion_tokens": 96
+        },
+        "status": 200,
+        "disconnected": false,
+        "prompt": 50,
+        "completion": 96,
+        "charged": 146,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-03395230-7e33-4c96-b1d3-e3f1334609fa",
+        "cut": 1,
+        "received": 1,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 1,
+        "charged": 48,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-33b7a08c-8406-408d-acbe-8e25d80f5a85",
+        "cut": 8,
+        "received": 8,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 8,
+        "charged": 55,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-253e1545-3a9f-494c-a24e-a10cfe0cb194",
+        "cut": 24,
+        "received": 24,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 24,
+        "charged": 71,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-92ec45c0-2915-4e19-b238-8b3730847687",
+        "cut": 0,
+        "received": 31,
+        "client_usage": {
+          "prompt_tokens": 50,
+          "total_tokens": 82,
+          "completion_tokens": 32
+        },
+        "status": 200,
+        "disconnected": false,
+        "prompt": 50,
+        "completion": 32,
+        "charged": 82,
+        "source": "upstream_reported",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-e5991fa6-0218-448d-a010-fb6e2b03e735",
+        "cut": 1,
+        "received": 1,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 47,
+        "completion": 1,
+        "charged": 48,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-ecd87fa0-cea5-49e9-8c26-4b7b9cc54ce7",
+        "cut": 8,
+        "received": 8,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 48,
+        "completion": 8,
+        "charged": 56,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      },
+      {
+        "id": "req-e80389fd-27bb-4e65-85b3-73f20e48be73",
+        "cut": 24,
+        "received": 24,
+        "client_usage": null,
+        "status": 499,
+        "disconnected": true,
+        "prompt": 48,
+        "completion": 24,
+        "charged": 72,
+        "source": "estimated_stream",
+        "state": "SETTLED"
+      }
+    ],
+    "account": {
+      "balance": "49998305",
+      "frozen": "0",
+      "used": "1695",
+      "rpm_limit": "1200",
+      "tpm_limit": "500000"
+    },
+    "rows": 24,
+    "charged": 1695,
+    "pending": 0,
+    "stream": 0
+  },
+  "ledger": {
+    "req-7f92c614-9310-4362-bb2b-ed2c77595b0b": {
+      "status_code": 200,
+      "disconnected": false,
+      "prompt_tokens": 50,
+      "completion_tokens": 32,
+      "charged_tokens": 82,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 32
+    },
+    "req-e2a4b4fc-024d-4a79-af50-c171b20f3d67": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 1,
+      "charged_tokens": 51,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 1
+    },
+    "req-4bc64950-92e9-4cdb-973d-9102da417fc7": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 8,
+      "charged_tokens": 58,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 8
+    },
+    "req-8af14d8c-a2ef-4e61-9980-fec0c1ff9bab": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 24,
+      "charged_tokens": 74,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 24
+    },
+    "req-4084caf2-0cb8-4f8e-afaa-a13bc76ec15a": {
+      "status_code": 200,
+      "disconnected": false,
+      "prompt_tokens": 50,
+      "completion_tokens": 96,
+      "charged_tokens": 146,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 96
+    },
+    "req-95a4f410-165e-4015-86ea-df11874761ca": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 1,
+      "charged_tokens": 51,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 1
+    },
+    "req-b4a0deb5-b5c1-455e-949b-1fedaf8db3cb": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 8,
+      "charged_tokens": 58,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 8
+    },
+    "req-843b3098-88ee-4403-9510-3472627c85f7": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 24,
+      "charged_tokens": 74,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 24
+    },
+    "req-f4bdc681-6a2a-40db-aff0-9dfd25d59e5f": {
+      "status_code": 200,
+      "disconnected": false,
+      "prompt_tokens": 50,
+      "completion_tokens": 32,
+      "charged_tokens": 82,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 32
+    },
+    "req-da968e3a-c213-4678-a7d7-82a49adb080f": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 50,
+      "completion_tokens": 1,
+      "charged_tokens": 51,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 1
+    },
+    "req-027720c3-c4bf-4494-9a9b-3291612a98de": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 51,
+      "completion_tokens": 8,
+      "charged_tokens": 59,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 51,
+      "upstream_completion_tokens": 8
+    },
+    "req-a50a9c10-e4fd-48cc-af9b-8cdf3f09d079": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 51,
+      "completion_tokens": 24,
+      "charged_tokens": 75,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 51,
+      "upstream_completion_tokens": 24
+    },
+    "req-83069e6c-f70c-4bb4-ae09-7ccd694ab557": {
+      "status_code": 200,
+      "disconnected": false,
+      "prompt_tokens": 50,
+      "completion_tokens": 32,
+      "charged_tokens": 82,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 32
+    },
+    "req-2fc612aa-7392-4934-8ebd-ef759849d097": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 1,
+      "charged_tokens": 48,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-66751fa1-c1c7-4144-857c-17e0fb3b2a6d": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 8,
+      "charged_tokens": 55,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-0ca3c3a9-9624-46df-8e85-b8a7508d0f45": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 24,
+      "charged_tokens": 71,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-54e7cd55-a983-4a2c-a749-8fab007f4fe2": {
+      "status_code": 200,
+      "disconnected": false,
+      "prompt_tokens": 50,
+      "completion_tokens": 96,
+      "charged_tokens": 146,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 96
+    },
+    "req-03395230-7e33-4c96-b1d3-e3f1334609fa": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 1,
+      "charged_tokens": 48,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-33b7a08c-8406-408d-acbe-8e25d80f5a85": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 8,
+      "charged_tokens": 55,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-253e1545-3a9f-494c-a24e-a10cfe0cb194": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 24,
+      "charged_tokens": 71,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-92ec45c0-2915-4e19-b238-8b3730847687": {
+      "status_code": 200,
+      "disconnected": false,
+      "prompt_tokens": 50,
+      "completion_tokens": 32,
+      "charged_tokens": 82,
+      "usage_source": "upstream_reported",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": 50,
+      "upstream_completion_tokens": 32
+    },
+    "req-e5991fa6-0218-448d-a010-fb6e2b03e735": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 47,
+      "completion_tokens": 1,
+      "charged_tokens": 48,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-ecd87fa0-cea5-49e9-8c26-4b7b9cc54ce7": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 48,
+      "completion_tokens": 8,
+      "charged_tokens": 56,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    },
+    "req-e80389fd-27bb-4e65-85b3-73f20e48be73": {
+      "status_code": 499,
+      "disconnected": true,
+      "prompt_tokens": 48,
+      "completion_tokens": 24,
+      "charged_tokens": 72,
+      "usage_source": "estimated_stream",
+      "settlement_state": "SETTLED",
+      "upstream_prompt_tokens": null,
+      "upstream_completion_tokens": null
+    }
+  },
+  "backend": {
+    "endpoint": {
+      "node_id": "a100",
+      "url": "http://127.0.0.1:18002",
+      "vendor": "nvidia",
+      "gpu_model": "NVIDIA-A100-80G",
+      "region": "",
+      "continuous_usage": true,
+      "preemptible": false
+    },
+    "healthy": true,
+    "consecutive_failures": 0,
+    "slot_mode": "online",
+    "vram_total_gb": 80,
+    "vram_used_gb": 20.67889404296875,
+    "gpu_util_ratio": 0,
+    "rtt_ms": 30,
+    "running": 0,
+    "waiting": 0,
+    "kv_cache_usage_perc": 0,
+    "ready": true,
+    "served_models": [
+      "qwen"
+    ],
+    "last_updated": "2026-12-13T13:16:52.079647102Z"
+  }
+}
