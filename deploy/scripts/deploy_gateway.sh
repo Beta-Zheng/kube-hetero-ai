@@ -13,6 +13,7 @@ export GOSUMDB="${GOSUMDB:-sum.golang.google.cn}"
 export NO_PROXY="${NO_PROXY:-localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,10.96.0.0/12,.cluster.local}"
 
 HOST_REPO_DIR="${HOST_REPO_DIR:-${BASE_DIR}}"
+bash "$BASE_DIR/deploy/scripts/check_gateway_schema.sh" "$@"
 mkdir -p "${BASE_DIR}/bin"
 
 echo "=== [1/4] Fetching Go modules & running unit tests ==="
