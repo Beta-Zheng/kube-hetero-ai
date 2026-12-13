@@ -14,12 +14,13 @@ import (
 // NodeID 是注册中心中的唯一键；URL 是节点基地址（注册时会自动去除尾部斜杠）。
 // Vendor / GPUModel / Region / Preemptible 为路由评分与硬件亲和过滤提供元数据。
 type BackendEndpoint struct {
-	NodeID      string `json:"node_id"`
-	URL         string `json:"url"`
-	Vendor      string `json:"vendor"`
-	GPUModel    string `json:"gpu_model"`
-	Region      string `json:"region"`
-	Preemptible bool   `json:"preemptible"`
+	NodeID          string `json:"node_id"`
+	URL             string `json:"url"`
+	Vendor          string `json:"vendor"`
+	GPUModel        string `json:"gpu_model"`
+	Region          string `json:"region"`
+	ContinuousUsage bool   `json:"continuous_usage"`
+	Preemptible     bool   `json:"preemptible"`
 }
 
 // Config 持有 AI 网关的运行时配置。
@@ -77,20 +78,22 @@ func parseBackends(raw string) []BackendEndpoint {
 	if raw == "" {
 		return []BackendEndpoint{
 			{
-				NodeID:      "moark-c500-mock",
-				URL:         "http://mock-c500.kube-hetero-ai.svc.cluster.local:8000",
-				Vendor:      "metax",
-				GPUModel:    "MetaX-C500-64G",
-				Region:      "cn-east",
-				Preemptible: false,
+				NodeID:          "moark-c500-mock",
+				URL:             "http://mock-c500.kube-hetero-ai.svc.cluster.local:8000",
+				Vendor:          "metax",
+				GPUModel:        "MetaX-C500-64G",
+				Region:          "cn-east",
+				ContinuousUsage: true,
+				Preemptible:     false,
 			},
 			{
-				NodeID:      "colab-a100-mock",
-				URL:         "http://mock-a100.kube-hetero-ai.svc.cluster.local:8000",
-				Vendor:      "nvidia",
-				GPUModel:    "NVIDIA-A100-80G",
-				Region:      "us-central-spot",
-				Preemptible: true,
+				NodeID:          "colab-a100-mock",
+				URL:             "http://mock-a100.kube-hetero-ai.svc.cluster.local:8000",
+				Vendor:          "nvidia",
+				GPUModel:        "NVIDIA-A100-80G",
+				Region:          "us-central-spot",
+				ContinuousUsage: true,
+				Preemptible:     true,
 			},
 		}
 	}

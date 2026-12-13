@@ -296,10 +296,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	}
 
 	start := time.Now()
-	if parsed.Stream {
-		rawBody = injectStreamIncludeUsage(rawBody)
-	}
-	resp, chosen, status := h.openUpstream(c.Request.Context(), decision.Candidates, rawBody)
+	resp, chosen, status := h.openUpstream(c.Request.Context(), decision.Candidates, rawBody, parsed.Stream)
 	ep := chosen.Endpoint
 	result := upstreamResult{status: status, disconnected: status == statusClientClosedRequest}
 	if resp != nil {
@@ -317,7 +314,6 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 				result.status = h.upstreamFailure(c.Request.Context(), ep.NodeID, err)
 			}
 			result.disconnected = result.status == statusClientClosedRequest
-			result.applyReportedUsage()
 		}
 	}
 	if result.status == http.StatusOK {
@@ -418,7 +414,7 @@ func setRoutingHeaders(c *gin.Context, chosen router.BackendState, dec router.Ro
 // injectStreamIncludeUsage 在流式请求中设置 stream_options.include_usage=true，
 // 上游支持该选项时，最后一个事件会包含用量统计。
 // 无法修改请求体时仍转发原始请求。
-func injectStreamIncludeUsage(rawBody []byte) []byte {
+func injectStreamIncludeUsage(rawBody []byte, continuous bool) []byte {
 	var m map[string]any
 	if err := json.Unmarshal(rawBody, &m); err != nil {
 		return rawBody
@@ -428,6 +424,9 @@ func injectStreamIncludeUsage(rawBody []byte) []byte {
 		opts = make(map[string]any)
 	}
 	opts["include_usage"] = true
+	if continuous {
+		opts["continuous_usage_stats"] = true
+	}
 	m["stream_options"] = opts
 	out, err := json.Marshal(m)
 	if err != nil {

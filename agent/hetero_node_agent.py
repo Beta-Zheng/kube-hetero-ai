@@ -611,13 +611,14 @@ class StreamOptions(BaseModel):
     """流式响应选项：``include_usage`` 为 True 时在末尾附带 usage 数据块。"""
 
     include_usage: bool = False
+    continuous_usage_stats: bool = False
 
 
 class ChatCompletionRequest(BaseModel):
     """聊天补全请求体（OpenAI 兼容子集）。
 
     ``max_tokens`` 限制在 1..8192；``stream`` 决定返回普通 JSON 还是 SSE
-    流；``stream_options`` 仅在流式时用于决定是否输出 usage 块。
+    流；``stream_options`` 控制是否逐块或在结束时报告用量。
     """
 
     model: str
@@ -1015,6 +1016,12 @@ async def chat_completions(raw_request: Request) -> Any:
                         }
                     ],
                 }
+                if include_usage and req.stream_options.continuous_usage_stats:
+                    chunk["usage"] = {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": idx + 1,
+                        "total_tokens": prompt_tokens + idx + 1,
+                    }
                 # ensure_ascii=False 保留中文，符合 OpenAI 流式 JSON 格式。
                 yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 

@@ -66,7 +66,7 @@ func TestInvalidEndpointFallback(t *testing.T) {
 	good := reg.Snapshot()[0]
 	bad := good
 	bad.Endpoint.URL = "http://[invalid"
-	resp, chosen, status := h.openUpstream(context.Background(), []router.BackendState{bad, good}, []byte(chatBody))
+	resp, chosen, status := h.openUpstream(context.Background(), []router.BackendState{bad, good}, []byte(chatBody), true)
 	if resp == nil {
 		t.Fatalf("fallback failed: %d", status)
 	}
@@ -202,5 +202,27 @@ func TestStreamStopsAtDone(t *testing.T) {
 	got, err := forwardStream(c, body, "n", testModel, 16, time.Now())
 	if err != nil || got.status != 200 || got.prompt != 9 || got.completion != 4 {
 		t.Fatalf("result=%+v err=%v", got, err)
+	}
+}
+
+func TestDisconnectUsesFlushedUsage(t *testing.T) {
+	first := `data: {"choices":[{"delta":{"content":"several tokens"}}],"usage":{"prompt_tokens":20,"completion_tokens":7}}` + "\n\n"
+	c, _ := gin.CreateTestContext(failingWriter{httptest.NewRecorder()})
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	got, err := forwardStream(c, strings.NewReader(first+sseUsage(20, 12)), "n", testModel, 16, time.Now())
+	if err != nil || got.status != 499 || got.prompt != 20 || got.completion != 7 || got.source != "upstream_reported" || *got.reported.Completion != 7 {
+		t.Fatal(got, err)
+	}
+}
+func TestContinuousUsageAndFallback(t *testing.T) {
+	if !strings.Contains(string(injectStreamIncludeUsage([]byte(chatBody), true)), "continuous_usage_stats") {
+		t.Fatal("missing usage option")
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	body := sseContent("first") + sseUsage(20, 7) + `data: {"choices":[{"delta":{"content":"a"}},{"delta":{"reasoning":"b"}}]}` + "\n\ndata: [DONE]\n\n"
+	got, err := forwardStream(c, strings.NewReader(body), "n", testModel, 16, time.Now())
+	if err != nil || got.source != "mixed_stream" || got.completion != 9 || got.prompt != 20 {
+		t.Fatal(got, err)
 	}
 }

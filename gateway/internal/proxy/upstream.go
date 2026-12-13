@@ -36,7 +36,7 @@ type upstreamResult struct {
 	source             string
 }
 
-// 客户端断开时保留已写出并刷新成功的增量估算。上游中断仍可使用完整用量。
+// 仅应用成功写出且完成刷新的用量，避免计入断连时写失败的事件。
 func (r *upstreamResult) applyReportedUsage() {
 	if r.reported != nil && !r.disconnected {
 		r.prompt, r.completion = *r.reported.Prompt, *r.reported.Completion
@@ -65,7 +65,7 @@ func (u *tokenUsage) valid() bool {
 }
 
 // 仅在尚未读取推理结果时切换节点，最多尝试两个候选。
-func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendState, body []byte) (*http.Response, router.BackendState, int) {
+func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendState, body []byte, stream bool) (*http.Response, router.BackendState, int) {
 	var chosen router.BackendState
 	status := http.StatusBadGateway
 	for _, candidate := range candidates[:min(2, len(candidates))] {
@@ -74,7 +74,11 @@ func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendS
 			return nil, chosen, statusClientClosedRequest
 		}
 		ep := chosen.Endpoint
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.URL+"/v1/chat/completions", bytes.NewReader(body))
+		payload := body
+		if stream {
+			payload = injectStreamIncludeUsage(body, ep.ContinuousUsage)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep.URL+"/v1/chat/completions", bytes.NewReader(payload))
 		if err != nil {
 			log.Printf("build chat request node=%q: %v", ep.NodeID, err)
 			status = http.StatusBadGateway
@@ -178,12 +182,15 @@ type streamChunk struct {
 	Error json.RawMessage `json:"error"`
 }
 
-func (chunk streamChunk) hasDelta() bool {
-	if len(chunk.Choices) == 0 {
-		return false
+func (chunk streamChunk) deltaCount() int {
+	n := 0
+	for _, choice := range chunk.Choices {
+		d := choice.Delta
+		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
+			n++
+		}
 	}
-	d := chunk.Choices[0].Delta
-	return d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0
+	return n
 }
 
 // 只转发以空行结束的完整事件。首个事件写出后，HTTP 状态码无法再修改。
@@ -191,6 +198,7 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 	result := upstreamResult{status: http.StatusOK}
 
 	var event, payload strings.Builder
+	var deltas int
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventBytes+1)
 	for scanner.Scan() {
@@ -221,13 +229,6 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 				return result, errors.New("upstream SSE error")
 			}
 		}
-		// 后续增量说明早先的统计只覆盖了部分输出。
-		if chunk.hasDelta() {
-			result.reported = nil
-		}
-		if chunk.Usage.valid() {
-			result.reported = chunk.Usage
-		}
 		if !c.Writer.Written() {
 			c.Header("Content-Type", "text/event-stream")
 			c.Header("Cache-Control", "no-cache")
@@ -241,21 +242,30 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 		event.Reset()
 		payload.Reset()
 		if done {
-			result.prompt = estimate
-			result.source = "estimated_stream"
-			result.applyReportedUsage()
+			if result.source == "" {
+				result.prompt = estimate
+				result.source = "estimated_stream"
+			}
 			return result, nil
 		}
-
-		// 断连时按已写出的非空增量估算，一个增量可能包含多个 Token。
-		if chunk.hasDelta() {
-			if result.completion == 0 {
+		// 统计值只覆盖已刷新成功的事件。后续增量缺少累计值时，仅估算新增部分。
+		n := chunk.deltaCount()
+		if n > 0 {
+			if deltas == 0 {
 				result.ttft = elapsedMs(start)
 				ttftHist.WithLabelValues(model, node).Observe(result.ttft / 1000)
+				result.prompt = estimate
+				result.completion = 0
+				result.source = "estimated_stream"
+			} else if result.source == "upstream_reported" {
+				result.source = "mixed_stream"
 			}
-			result.prompt = estimate
-			result.completion++
-			result.source = "estimated_stream"
+			deltas += n
+			result.completion += n
+		}
+		if chunk.Usage.valid() {
+			result.reported = chunk.Usage
+			result.applyReportedUsage()
 		}
 	}
 	if err := scanner.Err(); err != nil {

@@ -169,3 +169,21 @@ def test_pure_get_routes_do_not_amplify_hardware_collection():
         for _ in range(4):
             assert c.get("/metrics").status_code == 200
         assert calls == 1
+
+
+def test_mock_reports_cumulative_usage():
+    import json
+
+    mod = _load_agent()
+    with _client(mod) as client:
+        response = client.post("/v1/chat/completions", json={
+            "model": mod.cfg.served_models[0],
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 3, "stream": True,
+            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+        })
+    assert response.status_code == 200
+    chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    counts = [chunk["usage"]["completion_tokens"] for chunk in chunks if chunk.get("usage")]
+    assert len(counts) > 1
+    assert counts[:-1] == list(range(1, counts[-1] + 1))

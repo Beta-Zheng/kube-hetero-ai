@@ -438,11 +438,11 @@ func TestEstimatePromptAndPrefixClampsToFloor(t *testing.T) {
 }
 
 func TestInjectStreamIncludeUsagePreservesBody(t *testing.T) {
-	out := injectStreamIncludeUsage([]byte(chatBody))
+	out := injectStreamIncludeUsage([]byte(chatBody), false)
 	if !bytes.Contains(out, []byte(`"include_usage":true`)) || !bytes.Contains(out, []byte(`"stream":true`)) {
 		t.Fatalf("injected body = %s", out)
 	}
-	if got := injectStreamIncludeUsage([]byte("not json")); string(got) != "not json" {
+	if got := injectStreamIncludeUsage([]byte("not json"), false); string(got) != "not json" {
 		t.Fatalf("invalid JSON must pass through unchanged, got %q", got)
 	}
 }
