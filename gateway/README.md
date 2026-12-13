@@ -95,3 +95,7 @@ bash deploy/scripts/verify_gateway.sh
 `hetero_gateway_ttft_seconds` 从开始转发计时，到首个正文、推理或工具调用增量刷新成功为止。工具调用只有名称或非空参数才算有效增量。一个候选回复在同一事件中包含多个字段时只估算一次。
 
 `hetero_gateway_first_delta_seconds` 用 `kind="reasoning"` 和 `kind="content"` 分别记录首次推理内容和首次正文的延迟，起点与 TTFT 相同。同一请求每类最多记录一次。推理阶段断连且未写出正文时，没有正文样本。
+
+## 多模态预扣
+
+`IMAGE_TOKENS_PER_MODEL` 接受模型名到单张图片预扣量的 JSON 映射，例如 `{"vision":512}`。示例数值仅用于说明配置格式。未匹配模型、非正数或配置解析失败时沿用每张 1024 Token。多图逐张累加。网关不下载图片，不按 Base64 长度计费。未知内容块没有单独的 Token 估算。图片或未知内容块会禁用该请求的文本前缀亲和。总预扣超出账单整数范围时，在预扣前返回 400。

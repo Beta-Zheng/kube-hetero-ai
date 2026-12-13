@@ -428,7 +428,7 @@ func TestEstimatePromptAndPrefixClampsToFloor(t *testing.T) {
 	if err := json.Unmarshal([]byte(chatBody), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	est, prefix := estimatePromptAndPrefix(parsed)
+	est, prefix := estimatePromptAndPrefix(parsed, 0)
 	if est != testEstPrompt {
 		t.Fatalf("estimate = %d, want %d", est, testEstPrompt)
 	}
@@ -519,13 +519,13 @@ func TestEstimatePromptAndPrefixCapsMultimodalBase64Image(t *testing.T) {
 	if err := json.Unmarshal([]byte(mmBody), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	est, prefix := estimatePromptAndPrefix(parsed)
+	est, prefix := estimatePromptAndPrefix(parsed, 0)
 	// 1024 image budget + ~5 text tokens + 12 padding, instead of 100,000+ Base64 chars/2.
 	if est < 1024 || est > 1100 {
 		t.Fatalf("multimodal estimate = %d, want within [1024, 1100]", est)
 	}
-	if !strings.Contains(prefix, "Read chart") {
-		t.Fatalf("prefix = %q, want text prompt rather than Base64 blob", prefix)
+	if prefix != "" {
+		t.Fatal("image request enabled text prefix affinity")
 	}
 }
 
@@ -648,5 +648,26 @@ func TestStreamTermination(t *testing.T) {
 				t.Fatal("forwarded incomplete terminator")
 			}
 		})
+	}
+}
+
+func TestImageEstimateAndAffinity(t *testing.T) {
+	t.Setenv("IMAGE_TOKENS_PER_MODEL", `{"vision":512}`)
+	cfg := config.Load()
+	for _, tc := range []struct {
+		kind string
+		want int
+	}{
+		{"image_url", 1039}, {"unknown", 16},
+	} {
+		var req parsedChatRequest
+		raw := fmt.Sprintf(`{"model":"vision","messages":[{"role":"system","content":"hello"},{"role":"user","content":[{"type":%q,"image_url":{"url":"https://example.org/a"}},{"type":%q,"image_url":{"url":"data:image/png;base64,AA=="}}]}]}`, tc.kind, tc.kind)
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			t.Fatal(err)
+		}
+		est, prefix := estimatePromptAndPrefix(req, cfg.ImageTokens[req.Model])
+		if est != tc.want || prefix != "" {
+			t.Fatal(tc.kind, est, prefix)
+		}
 	}
 }
