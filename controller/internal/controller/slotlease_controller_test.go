@@ -1005,7 +1005,8 @@ func TestReconcileSteadyOfflineRemovesLeftoverSurgeObjects(t *testing.T) {
 		DeletionTimestamp: &metav1.Time{Time: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)},
 		Finalizers:        []string{"kubernetes.io/podDeletion"}, // what keeps a terminating pod visible
 	}}
-	for _, o := range []client.Object{orphanWL, offlineWL, orphanPod, terminatingPod} {
+	otherPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "other-surge-abcde", Namespace: testNamespace, Labels: map[string]string{surgeJobLabel: surgeJobValue}}}
+	for _, o := range []client.Object{orphanWL, offlineWL, orphanPod, terminatingPod, otherPod} {
 		if err := h.kclient.Create(ctx, o); err != nil {
 			t.Fatalf("create %T: %v", o, err)
 		}
@@ -1020,6 +1021,9 @@ func TestReconcileSteadyOfflineRemovesLeftoverSurgeObjects(t *testing.T) {
 	}
 	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(orphanPod), orphanPod); !apierrors.IsNotFound(err) {
 		t.Fatalf("leftover surge pod must be removed, err=%v", err)
+	}
+	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(otherPod), otherPod); err != nil {
+		t.Fatal(err)
 	}
 	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(offlineWL), offlineWL); err != nil {
 		t.Fatalf("the offline Workload must survive, err=%v", err)
@@ -1172,5 +1176,107 @@ func TestReconcileScaleDownAgentFailureKeepsPhaseOnline(t *testing.T) {
 	h.reconcile()
 	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOffline {
 		t.Fatalf("phase after recovery = %s, want Offline", got)
+	}
+}
+
+func TestRestartAfterRemoteSwitchAndStatusConflict(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", false))
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	h.kueuePreemptsOffline("offline-1")
+	// 旧版本可能只写入阶段，没有保存扩容开始时间。
+	lease := h.lease()
+	lease.Status.SurgeRequestedAt = nil
+	lease.Status.LastSwitchoverMs = 123
+	lease.Status.LastReadyMs = 321
+	if err := h.kclient.Status().Update(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	r := h.reconciler()
+	r.Client = interceptor.NewClient(h.kclient.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+			if sub != "status" || obj.(*heterov1.SlotLease).Status.Phase != heterov1.SlotPhaseOnline {
+				t.Fatal(sub, obj)
+			}
+			return apierrors.NewConflict(heterov1.GroupVersion.WithResource("slotleases").GroupResource(), obj.GetName(), errors.New("status changed"))
+		},
+	})
+	if _, err := r.Reconcile(ctx, h.req); !apierrors.IsConflict(err) {
+		t.Fatalf("expected conflict, got %v", err)
+	}
+	h.assertPhase(heterov1.SlotPhaseSurging)
+	if modes, regs := h.remote.calls(); len(modes) != 1 || regs != 1 {
+		t.Fatal(modes, regs)
+	}
+	if n := testutil.ToFloat64(onlineSlotsGauge.WithLabelValues(testSlotLease)); n != 1 {
+		t.Fatal(n)
+	}
+	// 每次重新构造控制器，仅保留 API 对象和远端状态。
+	h.remote.agentReady = true
+	for i := 0; i < 3; i++ {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.assertPhase(heterov1.SlotPhaseOnline)
+	status := h.lease().Status
+	if status.Preemptions != 1 || status.LastSwitchoverMs != 0 || status.LastReadyMs != 0 || status.ReadyObservedAt == nil {
+		t.Fatal(status)
+	}
+	var jobs batchv1.JobList
+	if err := h.kclient.List(ctx, &jobs, client.MatchingLabels{surgeJobLabel: surgeJobValue}); err != nil || len(jobs.Items) != 1 {
+		t.Fatal(err, len(jobs.Items))
+	}
+}
+
+func TestCancelAfterRestartPreservesReplacementJob(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", false))
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	job, err := h.surgeJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.UID = "first"
+	if err := h.kclient.Update(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if h.lease().Status.SurgeJobUID != "first" {
+		t.Fatal(h.lease().Status)
+	}
+	h.setReplicas(1)
+	if err := h.kclient.Delete(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	replacement := h.reconciler().surgeJob(h.lease())
+	replacement.UID = "second"
+	old := newWorkload("job-"+testSurgeJobName+"-first", map[string]string{kueueJobUIDLabel: "first"})
+	current := newWorkload("job-"+testSurgeJobName+"-second", map[string]string{kueueJobUIDLabel: "second"})
+	for _, obj := range []client.Object{replacement, old, current} {
+		if err := h.kclient.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.assertPhase(heterov1.SlotPhaseOffline)
+	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(old), old); !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(current), current); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.surgeJob(); err != nil || got.UID != "second" {
+		t.Fatal(got, err)
 	}
 }

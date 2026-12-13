@@ -190,12 +190,6 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		res, cond, err = r.reconcileSteady(ctx, &lease, remotenode.ModeOffline, interval)
 	}
 
-	if lease.Status.Phase == heterov1.SlotPhaseOnline {
-		onlineSlotsGauge.WithLabelValues(lease.Name).Set(2)
-	} else {
-		onlineSlotsGauge.WithLabelValues(lease.Name).Set(1)
-	}
-
 	lease.Status.ObservedGeneration = lease.Generation
 	meta.SetStatusCondition(&lease.Status.Conditions, cond)
 	if statusErr := r.Status().Patch(ctx, &lease, client.MergeFrom(orig)); statusErr != nil {
@@ -205,6 +199,12 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	} else {
 		// Export only what has been persisted, so metrics can never run ahead of status.
+		if lease.Status.Phase == heterov1.SlotPhaseOnline {
+			onlineSlotsGauge.WithLabelValues(lease.Name).Set(2)
+		} else {
+			onlineSlotsGauge.WithLabelValues(lease.Name).Set(1)
+		}
+
 		preemptionsGauge.WithLabelValues(lease.Name).Set(float64(lease.Status.Preemptions))
 		driftCorrectionsGauge.WithLabelValues(lease.Name).Set(float64(lease.Status.DriftCorrections))
 		switchoverGauge.WithLabelValues(lease.Name).Set(float64(lease.Status.LastSwitchoverMs))
@@ -288,7 +288,11 @@ func (r *SlotLeaseReconciler) completeSurge(ctx context.Context, lease *heterov1
 	}
 
 	lease.Status.Preemptions++
-	lease.Status.LastSwitchoverMs = r.now().Sub(lease.Status.SurgeRequestedAt.Time).Milliseconds()
+	// 旧状态可能缺少开始时间，不能沿用上一次扩容的耗时。
+	lease.Status.LastSwitchoverMs = 0
+	if start := lease.Status.SurgeRequestedAt; start != nil {
+		lease.Status.LastSwitchoverMs = r.now().Sub(start.Time).Milliseconds()
+	}
 	lease.Status.Phase = heterov1.SlotPhaseOnline
 	// Nothing in the cluster changes when the engine finishes loading, so the first read-back
 	// that records lastReadyMs has to be scheduled by us.
@@ -304,13 +308,21 @@ func (r *SlotLeaseReconciler) completeSurge(ctx context.Context, lease *heterov1
 // The Workload is matched by Kueue's naming scheme (job-<jobname>-<hash>): the Job is gone, so
 // there is no UID to match on.
 func (r *SlotLeaseReconciler) enforceOfflineInvariants(ctx context.Context, lease *heterov1.SlotLease) (int, error) {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{surgeJobLabel: surgeJobValue}); err != nil {
+		return 0, fmt.Errorf("list surge pods: %w", err)
+	}
+	// 先列出对象，再检查 Job 是否重建。删除时携带 UID，防止误删名称复用的对象。
 	n, err := r.listAndDeleteSurgeWorkloads(ctx, lease, "")
 	if err != nil {
 		return 0, err
 	}
-	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{surgeJobLabel: surgeJobValue}); err != nil {
-		return 0, fmt.Errorf("list surge pods: %w", err)
+	if len(pods.Items) == 0 {
+		return n, nil
+	}
+	exists, err := r.surgeJobExists(ctx, lease)
+	if err != nil || exists {
+		return n, err
 	}
 	for i := range pods.Items {
 		// Already being deleted: the kubelet is still stopping it. It is on the way out, so it is
@@ -318,12 +330,32 @@ func (r *SlotLeaseReconciler) enforceOfflineInvariants(ctx context.Context, leas
 		if pods.Items[i].DeletionTimestamp != nil {
 			continue
 		}
-		if err := r.Delete(ctx, &pods.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+		pod := &pods.Items[i]
+		if owner := metav1.GetControllerOf(pod); owner != nil {
+			if owner.Kind != "Job" || owner.Name != surgeJobName(lease) {
+				continue
+			}
+		} else if !strings.HasPrefix(pod.Name, surgeJobName(lease)+"-") {
+			continue
+		}
+		if err := r.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) {
 			return 0, fmt.Errorf("delete surge pod %s: %w", pods.Items[i].Name, err)
 		}
 		n++
 	}
 	return n, nil
+}
+
+func (r *SlotLeaseReconciler) surgeJobExists(ctx context.Context, lease *heterov1.SlotLease) (bool, error) {
+	var job batchv1.Job
+	err := r.Get(ctx, client.ObjectKey{Namespace: lease.Namespace, Name: surgeJobName(lease)}, &job)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check surge job before cleanup: %w", err)
+	}
+	return true, nil
 }
 
 // probingReadiness reports whether the lease should be read back at the short interval: right
@@ -400,7 +432,10 @@ func (r *SlotLeaseReconciler) reconcileSteady(ctx context.Context, lease *hetero
 		if observed.Ready && lease.Status.ReadyObservedAt == nil {
 			now := metav1.NewTime(r.now())
 			lease.Status.ReadyObservedAt = &now
-			lease.Status.LastReadyMs = now.Sub(lease.Status.SurgeRequestedAt.Time).Milliseconds()
+			lease.Status.LastReadyMs = 0
+			if start := lease.Status.SurgeRequestedAt; start != nil {
+				lease.Status.LastReadyMs = now.Sub(start.Time).Milliseconds()
+			}
 		}
 	}
 
@@ -439,6 +474,7 @@ func (r *SlotLeaseReconciler) endSurge(ctx context.Context, lease *heterov1.Slot
 		return err
 	}
 	lease.Status.SurgeJobName = ""
+	lease.Status.SurgeJobUID = ""
 	lease.Status.OfflineJobsSuspended = nil
 	lease.Status.OfflinePodsActive = 0
 	lease.Status.Phase = heterov1.SlotPhaseOffline
@@ -459,19 +495,23 @@ func (r *SlotLeaseReconciler) endSurge(ctx context.Context, lease *heterov1.Slot
 func (r *SlotLeaseReconciler) deleteSurge(ctx context.Context, lease *heterov1.SlotLease) error {
 	name := surgeJobName(lease)
 	var job batchv1.Job
-	jobUID := ""
+	jobUID := lease.Status.SurgeJobUID
 	err := r.Get(ctx, types.NamespacedName{Namespace: lease.Namespace, Name: name}, &job)
 	switch {
 	case err == nil:
+		// 上次删除后状态写回可能失败。重试只能清理旧 UID 对应的 Workload。
+		if jobUID != "" && jobUID != string(job.UID) {
+			break
+		}
+		if !metav1.IsControlledBy(&job, lease) {
+			return fmt.Errorf("refusing to delete Job %s owned by another controller", job.Name)
+		}
 		jobUID = string(job.UID)
-		if err := r.Delete(ctx,
-			&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: lease.Namespace, Name: name}},
-			client.PropagationPolicy(metav1.DeletePropagationBackground),
-		); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground), client.Preconditions{UID: &job.UID}); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete surge job: %w", err)
 		}
 	case apierrors.IsNotFound(err):
-		// Job already gone: fall back to name-prefix matching of its Workload below.
+		// 旧版状态没有 Job UID，只有在同名 Job 不存在时才按名称清理。
 	default:
 		return fmt.Errorf("get surge job: %w", err)
 	}
@@ -500,6 +540,12 @@ func (r *SlotLeaseReconciler) listAndDeleteSurgeWorkloads(ctx context.Context, l
 	if err := r.List(ctx, list, opts...); err != nil {
 		return 0, fmt.Errorf("list surge workloads: %w", err)
 	}
+	if jobUID == "" && len(list.Items) > 0 {
+		exists, err := r.surgeJobExists(ctx, lease)
+		if err != nil || exists {
+			return 0, err
+		}
+	}
 	prefix := "job-" + surgeJobName(lease) + "-"
 	removed := 0
 	for i := range list.Items {
@@ -512,7 +558,8 @@ func (r *SlotLeaseReconciler) listAndDeleteSurgeWorkloads(ctx context.Context, l
 			continue
 		}
 		wl.SetGroupVersionKind(kueueWorkloadGVK)
-		if err := r.Delete(ctx, wl); err != nil && !apierrors.IsNotFound(err) {
+		uid := wl.GetUID()
+		if err := r.Delete(ctx, wl, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 			return removed, fmt.Errorf("delete surge workload %s: %w", wl.GetName(), err)
 		}
 		removed++
@@ -525,7 +572,11 @@ func (r *SlotLeaseReconciler) ensureSurgeJob(ctx context.Context, lease *heterov
 	var existing batchv1.Job
 	err := r.Get(ctx, types.NamespacedName{Namespace: lease.Namespace, Name: surgeJobName(lease)}, &existing)
 	if err == nil {
+		if !metav1.IsControlledBy(&existing, lease) {
+			return fmt.Errorf("Job %s is not owned by SlotLease %s", existing.Name, lease.Name)
+		}
 		lease.Status.SurgeJobName = existing.Name
+		lease.Status.SurgeJobUID = string(existing.UID)
 		return nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -535,10 +586,11 @@ func (r *SlotLeaseReconciler) ensureSurgeJob(ctx context.Context, lease *heterov
 	if err := controllerutil.SetControllerReference(lease, job, r.Scheme); err != nil {
 		return err
 	}
-	if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
+	if err := r.Create(ctx, job); err != nil {
 		return fmt.Errorf("create surge job: %w", err)
 	}
 	lease.Status.SurgeJobName = job.Name
+	lease.Status.SurgeJobUID = string(job.UID)
 	return nil
 }
 

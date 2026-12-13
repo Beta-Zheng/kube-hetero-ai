@@ -271,6 +271,9 @@ spec:
                   loaded) for the latest surge; unset until then.
                 format: date-time
                 type: string
+              surgeJobUID:
+                description: surgeJobUID distinguishes the recorded Job from a later Job with the same name.
+                type: string
               surgeJobName:
                 description: surgeJobName is the name of the surge Job when one exists.
                 type: string

@@ -96,6 +96,10 @@ type SlotLeaseStatus struct {
 	// +optional
 	SurgeJobName string `json:"surgeJobName,omitempty"`
 
+	// surgeJobUID distinguishes the recorded Job from a later Job with the same name.
+	// +optional
+	SurgeJobUID string `json:"surgeJobUID,omitempty"`
+
 	// offlineJobsSuspended lists the offline Jobs Kueue has currently suspended.
 	// +optional
 	OfflineJobsSuspended []string `json:"offlineJobsSuspended,omitempty"`
