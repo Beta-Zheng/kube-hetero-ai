@@ -132,3 +132,41 @@ func TestScorerLongContextAndPrefixAffinity(t *testing.T) {
 		t.Fatalf("expected prefix hit on colab-a100-mock, got hit=%v node=%s", decHit.PrefixHit, decHit.Selected.Endpoint.NodeID)
 	}
 }
+
+// TestPredicate35BNotHijackedBy3BAndFilters32GNodes 验证 Qwen4-35B-A3B 不会被 "-a3b" 中的 "3b" 误判为 9GB 模型：
+// 32GB 节点必须被拦截，而 40GB A100（运行 AWQ 或 BF16 CPU-MoE 混卸）必须正常放行；全显存半精度后缀则要求 >=80GB。
+func TestPredicate35BNotHijackedBy3BAndFilters32GNodes(t *testing.T) {
+	s := NewScorer()
+	backends := []BackendState{
+		{
+			Endpoint:     config.BackendEndpoint{NodeID: "c500-32g", Vendor: "metax", GPUModel: "MetaX-C500-32G"},
+			Healthy:      true,
+			SlotMode:     "online",
+			VRAMTotalGB:  32,
+			RTTMs:        15,
+			ServedModels: []string{"Qwen4-35B-A3B", "Qwen3.5-9B"},
+		},
+		{
+			Endpoint:     config.BackendEndpoint{NodeID: "a100-40g", Vendor: "nvidia", GPUModel: "NVIDIA-A100-40G"},
+			Healthy:      true,
+			SlotMode:     "online",
+			VRAMTotalGB:  40,
+			RTTMs:        120,
+			ServedModels: []string{"Qwen4-35B-A3B", "Qwen4-35B-A3B-BF16", "Qwen4-35B-A3B-BF16-FULL"},
+		},
+	}
+
+	for _, model := range []string{"Qwen4-35B-A3B", "Qwen4-35B-A3B-BF16"} {
+		dec, err := s.Select(backends, RouteRequest{Model: model, PromptTokens: 512})
+		if err != nil {
+			t.Fatalf("expected 40G A100 to serve %s, got err: %v", model, err)
+		}
+		if dec.Selected.Endpoint.NodeID != "a100-40g" {
+			t.Fatalf("expected 32G node to be filtered out for %s, got %s", model, dec.Selected.Endpoint.NodeID)
+		}
+	}
+
+	if _, err := s.Select(backends, RouteRequest{Model: "Qwen4-35B-A3B-BF16-FULL", PromptTokens: 512}); err == nil {
+		t.Fatalf("expected 40G A100 to be filtered out for Qwen4-35B-A3B-BF16-FULL (requires >=80GB)")
+	}
+}
