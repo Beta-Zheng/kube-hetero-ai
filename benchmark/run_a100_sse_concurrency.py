@@ -17,9 +17,11 @@ TASK = "What is 12 + 13? Then list the integers from 1 to 80 in order. Do not ex
 
 def chat(index, mode, long_input, phase, barrier):
     prompt = (FILL * 320 if long_input else "") + f"Trial {index}. " + TASK
+    # 推理可能占满输出上限。正文断连组禁用推理，确保能收到正文。
+    thinking = phase != "content"
     body = dict(model="qwen", messages=[dict(role="user", content=prompt)],
                 max_tokens=768, temperature=0, stream=True,
-                chat_template_kwargs={"enable_thinking": True})
+                chat_template_kwargs={"enable_thinking": thinking})
     counts = {"reasoning": 0, "content": 0}
     last = None
     done = False
@@ -51,7 +53,7 @@ def chat(index, mode, long_input, phase, barrier):
             if phase != "complete" and counts[phase] >= 8:
                 break
     return dict(id=rid, index=index, continuous=mode, long_input=long_input,
-                phase=phase, done=done, counts=counts, last=last, first_delta_ms=first,
+                phase=phase, thinking=thinking, done=done, counts=counts, last=last, first_delta_ms=first,
                 elapsed_ms=round(1000 * (time.monotonic() - start), 2))
 
 def verify(report):
@@ -76,6 +78,8 @@ def verify(report):
         raise ValueError("Redis and PostgreSQL account mismatch")
     if int(after["frozen"]) or report["pending"] or report["backlog"]:
         raise ValueError("outstanding reservations or usage events")
+    if not report["backend"]["healthy"] or not report["backend"]["ready"]:
+        raise ValueError("backend unhealthy or not ready after disconnects")
     print("Verified", len(rows), "requests and", total, "charged tokens")
 
 
