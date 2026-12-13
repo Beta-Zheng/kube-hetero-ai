@@ -55,6 +55,8 @@ data:
         prompt_tokens INT NOT NULL,
         completion_tokens INT NOT NULL,
         total_tokens INT NOT NULL,
+        charged_tokens BIGINT,
+        settlement_state TEXT,
         cost_usd NUMERIC(12,6) NOT NULL,
         ttft_ms DOUBLE PRECISION,
         total_latency_ms DOUBLE PRECISION,

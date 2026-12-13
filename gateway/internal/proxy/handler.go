@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,6 +27,10 @@ import (
 )
 
 var (
+	settlementCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "hetero_gateway_settlement_attempts_total",
+		Help: "Redis settlement attempts by result, including reservation recovery.",
+	}, []string{"result"})
 	// reqCounter 按模型、节点、GPU、状态码、是否断连统计推理请求量，
 	// 用于观察各后端流量分布与失败/断连比例。
 	reqCounter = prometheus.NewCounterVec(
@@ -56,11 +63,17 @@ var (
 
 // init 把网关自定义指标注册到默认 Prometheus registry，供 /metrics 端点抓取。
 func init() {
-	prometheus.MustRegister(reqCounter, ttftHist, tokensCounter)
+	prometheus.MustRegister(settlementCounter, reqCounter, ttftHist, tokensCounter)
 }
 
 // statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。
 const statusClientClosedRequest = 499
+
+// maxChatPayloadBytes 放宽至 32MiB，容纳长上下文提示词与多模态高分辨率 Base64 图像负载。
+const maxChatPayloadBytes = 32 << 20
+
+// upstreamHTTPTimeout 覆盖包含长思考链或冷启动长上下文 Prefill 在内的流式读取总时长（秒）。
+const upstreamHTTPTimeout = 300 * time.Second
 
 // QuotaMeter 是 proxy 依赖的 meter.RedisMeter 配额接口子集。
 type QuotaMeter interface {
@@ -94,7 +107,7 @@ func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Sco
 		scorer:   sc,
 		meter:    rm,
 		ledger:   ld,
-		client:   &http.Client{Timeout: 120 * time.Second},
+		client:   &http.Client{Timeout: upstreamHTTPTimeout},
 	}
 }
 
@@ -203,8 +216,8 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 限制请求体为 10MB，防止超大 payload 耗尽网关内存。
-	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, 10<<20))
+	// 限制请求体为 maxChatPayloadBytes，防止异常超大 payload 耗尽网关内存。
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxChatPayloadBytes))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
 		return
@@ -230,10 +243,22 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	// 原子预扣：限流不通过或余额不足时直接 429，不会转发给上游。
 	resv, err := h.meter.Reserve(c.Request.Context(), tenant.TenantID, reqID, reserveTokens)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "quota reservation error: " + err.Error()})
+		// 请求 ID 由本次调用生成，尚未转发。响应丢失时只释放同一 ID 已存在的预扣。
+		log.Printf("quota reserve tenant=%q request=%q reserved=%d error=%v", tenant.TenantID, reqID, reserveTokens, err)
+		h.settleQuota(tenant.TenantID, reqID, 0)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "quota reservation unavailable"})
 		return
 	}
 	if !resv.Allowed {
+		switch resv.Reason {
+		case "RESERVATION_CONFLICT", "ALREADY_SETTLED", "TENANT_NOT_INITIALIZED":
+			log.Printf("quota reserve tenant=%q request=%q reason=%s", tenant.TenantID, reqID, resv.Reason)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "quota reservation unavailable"})
+			return
+		case "INVALID_RESERVATION":
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid reservation size"})
+			return
+		}
 		c.JSON(http.StatusTooManyRequests, gin.H{
 			"error": gin.H{
 				"code":    resv.Reason,
@@ -333,8 +358,8 @@ func (h *Handler) handleUnary(
 	}
 	defer resp.Body.Close()
 
-	// 同样限制 10MB，避免异常上游返回超大响应打爆网关。
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	// 同样限制为 maxChatPayloadBytes，避免异常上游返回超大响应打爆网关。
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChatPayloadBytes))
 	if err != nil {
 		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, http.StatusBadGateway)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed reading upstream response"})
@@ -489,7 +514,10 @@ func (h *Handler) handleStream(
 				var chunk struct {
 					Choices []struct {
 						Delta struct {
-							Content string `json:"content"`
+							Content          string            `json:"content"`
+							Reasoning        string            `json:"reasoning"`
+							ReasoningContent string            `json:"reasoning_content"`
+							ToolCalls        []json.RawMessage `json:"tool_calls"`
 						} `json:"delta"`
 					} `json:"choices"`
 					Usage *struct {
@@ -498,13 +526,17 @@ func (h *Handler) handleStream(
 					} `json:"usage"`
 				}
 				if json.Unmarshal([]byte(payload), &chunk) == nil {
-					if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-						// 首个非空内容 chunk 才算首 token，记录端到端 TTFT。
-						if ttftMs == 0 {
-							ttftMs = elapsedMs(tStart)
-							ttftHist.WithLabelValues(model, chosen.Endpoint.NodeID).Observe(ttftMs / 1000.0)
+					// vLLM (--reasoning-parser) 输出 delta.reasoning，llama-server 输出 delta.reasoning_content；
+					// 同时纳入 tool_calls 增量，避免客户端在思考或工具参数生成阶段断连时漏计 token 与 TTFT。
+					if len(chunk.Choices) > 0 {
+						d := chunk.Choices[0].Delta
+						if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
+							if ttftMs == 0 {
+								ttftMs = elapsedMs(tStart)
+								ttftHist.WithLabelValues(model, chosen.Endpoint.NodeID).Observe(ttftMs / 1000.0)
+							}
+							streamedChunks++
 						}
-						streamedChunks++
 					}
 					// 上游在流末回报的 usage 优先于本地估算。
 					if chunk.Usage != nil {
@@ -534,6 +566,36 @@ func (h *Handler) handleStream(
 	}
 }
 
+// 只重试传输故障。两次尝试共用独立的总预算，不能继承已取消的 HTTP 请求。
+func (h *Handler) settleQuota(tenantID, reqID string, actual int64) (*int64, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for attempt := 1; attempt <= 2; attempt++ {
+		result, err := h.meter.Settle(ctx, tenantID, reqID, actual)
+		if err == nil {
+			if result.Settled {
+				settlementCounter.WithLabelValues("SETTLED").Inc()
+				return &result.Charged, "SETTLED"
+			}
+			settlementCounter.WithLabelValues(result.Reason).Inc()
+			if result.Reason == "ALREADY_SETTLED" {
+				return &result.Charged, "SETTLED"
+			}
+
+			log.Printf("quota reconciliation required tenant=%q request=%q actual=%d reason=%s", tenantID, reqID, actual, result.Reason)
+			return nil, result.Reason
+		}
+		settlementCounter.WithLabelValues("ERROR").Inc()
+		var transport net.Error
+		retry := attempt == 1 && ctx.Err() == nil && (errors.As(err, &transport) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+		log.Printf("quota settle tenant=%q request=%q actual=%d attempt=%d retry=%t error=%v", tenantID, reqID, actual, attempt, retry, err)
+		if !retry {
+			break
+		}
+	}
+	return nil, "UNKNOWN"
+}
+
 // settleAndLog 统一收尾：调用 Redis 结算预扣、更新 Prometheus 指标、入队异步账单。
 // 结算使用独立 context，保证即使客户端请求 ctx 已取消也能完成扣费与差额退还。
 func (h *Handler) settleAndLog(
@@ -544,9 +606,7 @@ func (h *Handler) settleAndLog(
 	statusCode int,
 ) {
 	totalTok := promptTok + compTok
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_, _ = h.meter.Settle(ctx, tenantID, reqID, int64(totalTok))
+	charged, state := h.settleQuota(tenantID, reqID, int64(totalTok))
 
 	reqCounter.WithLabelValues(model, nodeID, gpuModel, strconv.Itoa(statusCode), strconv.FormatBool(disconnected)).Inc()
 	if promptTok > 0 {
@@ -564,10 +624,11 @@ func (h *Handler) settleAndLog(
 		PromptTokens:     promptTok,
 		CompletionTokens: compTok,
 		TotalTokens:      totalTok,
-		TTFTMs:           ttftMs,
-		TotalLatencyMs:   totalLatMs,
-		Disconnected:     disconnected,
-		StatusCode:       statusCode,
+		ChargedTokens:    charged, SettlementState: state,
+		TTFTMs:         ttftMs,
+		TotalLatencyMs: totalLatMs,
+		Disconnected:   disconnected,
+		StatusCode:     statusCode,
 	})
 }
 
@@ -602,13 +663,35 @@ func injectStreamIncludeUsage(rawBody []byte) []byte {
 
 // estimatePromptAndPrefix 用字符数近似估算提示 token（约每 2 个 rune 算 1 token），
 // 并提取第一条或 system 消息作为前缀亲和键。
-// 估算用于预扣，精确用量稍后由上游 usage 覆盖。
+// 多模态 content 数组中若含 Base64 data:image，按每图固定 1024 tokens 估算，避免将数 MB 图像编码误算为数十万文本 token 触发 429 误拒。
 func estimatePromptAndPrefix(parsed parsedChatRequest) (int, string) {
 	var totalText strings.Builder
 	var prefixSrc string
+	imageTokens := 0
 	for i, msg := range parsed.Messages {
-		s, ok := msg.Content.(string)
-		if !ok {
+		var s string
+		switch v := msg.Content.(type) {
+		case string:
+			s = v
+		case []any:
+			var parts strings.Builder
+			for _, item := range v {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				switch m["type"] {
+				case "text":
+					if t, ok := m["text"].(string); ok {
+						parts.WriteString(t)
+						parts.WriteByte(' ')
+					}
+				case "image_url":
+					imageTokens += 1024
+				}
+			}
+			s = parts.String()
+		default:
 			b, _ := json.Marshal(msg.Content)
 			s = string(b)
 		}
@@ -620,7 +703,7 @@ func estimatePromptAndPrefix(parsed parsedChatRequest) (int, string) {
 		totalText.WriteString(s)
 		totalText.WriteByte(' ')
 	}
-	est := utf8.RuneCountInString(totalText.String())/2 + 12
+	est := utf8.RuneCountInString(totalText.String())/2 + imageTokens + 12
 	if est < 16 {
 		est = 16
 	}

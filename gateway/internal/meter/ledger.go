@@ -48,6 +48,8 @@ type UsageRecord struct {
 	PromptTokens     int
 	CompletionTokens int
 	TotalTokens      int
+	ChargedTokens    *int64 // nil 表示扣款未确认，不能写成零。
+	SettlementState  string
 	TTFTMs           float64
 	TotalLatencyMs   float64
 	Disconnected     bool
@@ -72,7 +74,8 @@ func NewLedger(ctx context.Context, dsn string, redisMeter *RedisMeter) (*Ledger
 	if err != nil {
 		return nil, err
 	}
-	if err := pool.Ping(ctx); err != nil {
+	// 旧实例须先执行 deploy/migrations/001_usage_settlement.sql，避免上线后整批写入失败。
+	if _, err := pool.Exec(ctx, "SELECT charged_tokens, settlement_state FROM usage_records LIMIT 0"); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -282,12 +285,12 @@ func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
 			INSERT INTO usage_records (
 				request_id, tenant_id, model, target_slot, gpu_model,
 				prompt_tokens, completion_tokens, total_tokens, cost_usd,
-				ttft_ms, total_latency_ms, disconnected, status_code
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+				ttft_ms, total_latency_ms, disconnected, status_code, charged_tokens, settlement_state
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 			ON CONFLICT (request_id) DO NOTHING
 		`, r.RequestID, r.TenantID, r.Model, r.TargetSlot, r.GPUModel,
 			r.PromptTokens, r.CompletionTokens, r.TotalTokens, cost,
-			r.TTFTMs, r.TotalLatencyMs, r.Disconnected, r.StatusCode)
+			r.TTFTMs, r.TotalLatencyMs, r.Disconnected, r.StatusCode, r.ChargedTokens, r.SettlementState)
 	}
 
 	// 同一批内按租户去重，每个租户只同步一次余额。

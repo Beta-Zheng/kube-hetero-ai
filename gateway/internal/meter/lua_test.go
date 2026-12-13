@@ -310,3 +310,67 @@ func TestConcurrentSettleSameRequestIsIdempotent(t *testing.T) {
 	}
 	assertBalance(t, m, "t-idem", QuotaBalance{Balance: 425, Frozen: 0, Used: 75})
 }
+
+func TestReservationReplayAndPendingLifetime(t *testing.T) {
+	m, db, mr := newTestMeter(t)
+	ctx := context.Background()
+	mustEnsureTenant(t, m, "t", 2, 100, 100)
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := m.Reserve(ctx, "t", "same", 40)
+			if err != nil || !r.Allowed {
+				t.Errorf("reserve replay: %+v %v", r, err)
+			}
+		}()
+	}
+	wg.Wait()
+	assertBalance(t, m, "t", QuotaBalance{Balance: 60, Frozen: 40})
+	if r := mustReserve(t, m, "t", "same", 41); r.Allowed || r.Reason != "RESERVATION_CONFLICT" {
+		t.Fatal(r)
+	}
+	if !mustReserve(t, m, "t", "second", 60).Allowed {
+		t.Fatal("replay consumed rate limit")
+	}
+	mustSettle(t, m, "t", "second", 0)
+	mr.FastForward(2 * time.Hour)
+	if n, err := db.ZCard(ctx, "quota:t:pending").Result(); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if r := mustSettle(t, m, "t", "same", 105); !r.Settled || r.Charged != 100 {
+		t.Fatal(r)
+	}
+	if r := mustSettle(t, m, "t", "same", 105); r.Reason != "ALREADY_SETTLED" || r.Charged != 100 {
+		t.Fatal(r)
+	}
+	if r := mustSettle(t, m, "t", "same", 100); r.Reason != "SETTLEMENT_CONFLICT" {
+		t.Fatal(r)
+	}
+	if r := mustReserve(t, m, "t", "same", 40); r.Allowed || r.Reason != "ALREADY_SETTLED" {
+		t.Fatal(r)
+	}
+	assertBalance(t, m, "t", QuotaBalance{Used: 100})
+	if mr.Exists("quota:t:pending") {
+		t.Fatal("pending entry survived settlement")
+	}
+	mr.FastForward(2 * time.Hour)
+	if r := mustSettle(t, m, "t", "same", 105); r.Reason != "RESERVATION_MISSING" {
+		t.Fatal(r)
+	}
+}
+
+func TestResetFencesOldReservations(t *testing.T) {
+	m, _, _ := newTestMeter(t)
+	mustEnsureTenant(t, m, "t", 0, 0, 100)
+	mustReserve(t, m, "t", "old", 30)
+	if err := m.ResetTenant(context.Background(), "t", 0, 0, 100); err != nil {
+		t.Fatal(err)
+	}
+	mustReserve(t, m, "t", "new", 50)
+	if r := mustSettle(t, m, "t", "old", 10); r.Reason != "ACCOUNT_CHANGED" {
+		t.Fatal(r)
+	}
+	assertBalance(t, m, "t", QuotaBalance{Balance: 50, Frozen: 50})
+}

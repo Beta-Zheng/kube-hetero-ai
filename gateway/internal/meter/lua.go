@@ -18,9 +18,9 @@ import (
 //
 // RPM/TPM 采用"上一分钟按剩余秒数加权 + 当前分钟"的滑动窗口近似，
 // 用 prevWeight 平滑整分钟切换时的流量突刺；限流桶 120 秒后自动过期。
-// 请求状态键保留 1 小时，保证后续结算能找到预扣记录并做到幂等。
+// 待结算记录不自动过期，结算成功后保留 1 小时供重放。
 const reserveLuaScript = `
--- KEYS: 1=账户hash, 2/3=当前/上一分钟RPM桶, 4/5=当前/上一分钟TPM桶, 6=请求状态hash
+-- KEYS: 1=账户hash, 2/3=当前/上一分钟RPM桶, 4/5=当前/上一分钟TPM桶, 6=请求状态hash, 7=按预扣时间排序的待结算请求
 local acctKey = KEYS[1]
 local rpmCur  = KEYS[2]
 local rpmPrev = KEYS[3]
@@ -28,7 +28,7 @@ local tpmCur  = KEYS[4]
 local tpmPrev = KEYS[5]
 local reqKey  = KEYS[6]
 
--- ARGV: 1=本次预扣的token数, 2=当前分钟已过去的秒数
+-- ARGV: 1=本次预扣的token数, 2=当前分钟已过去的秒数, 3=Unix 毫秒, 4=请求 ID
 local reserveTokens = tonumber(ARGV[1])
 local secInMin      = tonumber(ARGV[2])
 
@@ -38,6 +38,24 @@ if not balance then
     return {0, "TENANT_NOT_INITIALIZED", 0, 0}
 end
 local frozen   = tonumber(redis.call("HGET", acctKey, "frozen") or "0")
+local epoch = redis.call("HGET", acctKey, "epoch") or "0"
+if reserveTokens <= 0 then
+    return {0, "INVALID_RESERVATION", balance, frozen}
+end
+if redis.call("EXISTS", reqKey) == 1 then
+    local state = redis.call("HGET", reqKey, "state")
+    if state == "settled" then
+        return {0, "ALREADY_SETTLED", balance, frozen}
+    end
+    if state ~= "reserved" or (redis.call("HGET", reqKey, "epoch") or "0") ~= epoch
+        or tonumber(redis.call("HGET", reqKey, "reserved")) ~= reserveTokens then
+        return {0, "RESERVATION_CONFLICT", balance, frozen}
+    end
+    return {1, "ALREADY_RESERVED", balance, frozen}
+end
+if redis.call("ZSCORE", KEYS[7], ARGV[4]) then
+    return {0, "RESERVATION_CONFLICT", balance, frozen}
+end
 local rpmLimit = tonumber(redis.call("HGET", acctKey, "rpm_limit") or "0")
 local tpmLimit = tonumber(redis.call("HGET", acctKey, "tpm_limit") or "0")
 
@@ -73,8 +91,8 @@ redis.call("INCRBY", tpmCur, reserveTokens)
 redis.call("EXPIRE", tpmCur, 120)
 
 -- 记录预扣量、状态与所用 TPM 桶，结算脚本据此做幂等与多退少补
-redis.call("HSET", reqKey, "reserved", reserveTokens, "state", "reserved", "tpm_key", tpmCur)
-redis.call("EXPIRE", reqKey, 3600)
+redis.call("HSET", reqKey, "reserved", reserveTokens, "state", "reserved", "tpm_key", tpmCur, "epoch", epoch)
+redis.call("ZADD", KEYS[7], ARGV[3], ARGV[4])
 
 return {1, "OK", newBalance, newFrozen}
 `
@@ -86,24 +104,53 @@ return {1, "OK", newBalance, newFrozen}
 // 避免断连回调与正常返回路径同时结算造成双重扣费。
 // 退还时会同步回退预扣阶段累加的 TPM 计数，使限流统计贴合真实消耗。
 const settleLuaScript = `
--- KEYS: 1=账户hash, 2=请求状态hash; ARGV: 1=实际消耗token数
+-- KEYS: 1=账户hash, 2=请求状态hash, 3=待结算索引; ARGV: 1=实际消耗token数, 2=请求 ID
 local acctKey = KEYS[1]
 local reqKey  = KEYS[2]
 local actual  = tonumber(ARGV[1])
 
--- 非 reserved 状态说明已结算过，直接返回当前余额，保证幂等
+-- 旧记录没有 reported 字段，只保留了实际扣款。
 local state = redis.call("HGET", reqKey, "state")
 if state ~= "reserved" then
     local b = tonumber(redis.call("HGET", acctKey, "balance") or "0")
     local f = tonumber(redis.call("HGET", acctKey, "frozen") or "0")
     local u = tonumber(redis.call("HGET", acctKey, "used") or "0")
-    return {0, "ALREADY_SETTLED", b, f, u}
+    local reason = "INVALID_STATE"
+    if not state and redis.call("EXISTS", reqKey) == 0 then
+        reason = "RESERVATION_MISSING"
+    elseif state == "settled" then
+        local reported = tonumber(redis.call("HGET", reqKey, "reported") or redis.call("HGET", reqKey, "actual"))
+        local charged = tonumber(redis.call("HGET", reqKey, "actual"))
+        if reported and charged then
+            if reported == actual then return {0, "ALREADY_SETTLED", b, f, u, charged} end
+            reason = "SETTLEMENT_CONFLICT"
+        end
+    end
+    return {0, reason, b, f, u}
 end
 
 local reserved = tonumber(redis.call("HGET", reqKey, "reserved") or "0")
 local tpmKey   = redis.call("HGET", reqKey, "tpm_key")
 local balance  = tonumber(redis.call("HGET", acctKey, "balance") or "0")
 
+local frozen = tonumber(redis.call("HGET", acctKey, "frozen") or "0")
+local used = tonumber(redis.call("HGET", acctKey, "used") or "0")
+if (redis.call("HGET", reqKey, "epoch") or "0") ~= (redis.call("HGET", acctKey, "epoch") or "0") then
+    return {0, "ACCOUNT_CHANGED", balance, frozen, used}
+end
+if not balance or not frozen or not used or used < 0 or used % 1 ~= 0 then
+    return {0, "INVALID_STATE", 0, 0, 0}
+end
+if not reserved or reserved <= 0 or frozen < reserved or not redis.call("HGET", acctKey, "balance") then
+    return {0, "INVALID_STATE", balance, frozen, used}
+end
+-- Lua 运行时错误不会回滚已执行的写入，先读取索引和限流桶。
+redis.call("ZSCORE", KEYS[3], ARGV[2])
+local curTPM = 0
+if tpmKey and tpmKey ~= "" then
+    curTPM = tonumber(redis.call("GET", tpmKey) or "0")
+    if not curTPM then return {0, "INVALID_STATE", balance, frozen, used} end
+end
 local usedDelta = 0
 local refund    = 0
 local newBalance = balance
@@ -128,7 +175,6 @@ local newUsed   = redis.call("HINCRBY", acctKey, "used", usedDelta)
 
 -- 退还的额度不应继续占用 TPM 限流窗口，按实际退还量回退计数
 if refund > 0 and tpmKey and tpmKey ~= "" then
-    local curTPM = tonumber(redis.call("GET", tpmKey) or "0")
     local dec = math.min(curTPM, refund)
     if dec > 0 then
         redis.call("DECRBY", tpmKey, dec)
@@ -136,8 +182,10 @@ if refund > 0 and tpmKey and tpmKey ~= "" then
 end
 
 -- 标记已结算，并保存本次实际计费 token 数
-redis.call("HSET", reqKey, "state", "settled", "actual", usedDelta)
-return {1, "SETTLED", newBalance, newFrozen, newUsed}
+redis.call("HSET", reqKey, "state", "settled", "actual", usedDelta, "reported", actual)
+redis.call("EXPIRE", reqKey, 3600)
+redis.call("ZREM", KEYS[3], ARGV[2])
+return {1, "SETTLED", newBalance, newFrozen, newUsed, usedDelta}
 `
 
 // QuotaBalance 表示租户在 Redis 中的实时 token 计数。
@@ -159,6 +207,7 @@ type ReserveResult struct {
 // SettleResult 承载幂等结算的结果。
 // Settled 为 false 且 Reason 为 ALREADY_SETTLED 表示本次是重复结算。
 type SettleResult struct {
+	Charged int64 // 仅 SETTLED 或 ALREADY_SETTLED 时有效，可能小于申报量。
 	Settled bool
 	Reason  string
 	Balance int64
@@ -202,6 +251,10 @@ func reqKey(tenantID, requestID string) string {
 	return "quota:" + tenantID + ":req:" + requestID
 }
 
+func pendingKey(tenantID string) string {
+	return "quota:" + tenantID + ":pending"
+}
+
 // EnsureTenant 在租户 Redis hash 不存在时初始化各字段。
 // 使用 HSETNX 而非 HSET，确保重新加载元数据时不会覆盖运行中的实时余额。
 func (m *RedisMeter) EnsureTenant(ctx context.Context, tenantID string, rpmLimit, tpmLimit int, balance int64) error {
@@ -221,6 +274,8 @@ func (m *RedisMeter) EnsureTenant(ctx context.Context, tenantID string, rpmLimit
 func (m *RedisMeter) ResetTenant(ctx context.Context, tenantID string, rpmLimit, tpmLimit int, balance int64) error {
 	key := acctKey(tenantID)
 	pipe := m.rdb.TxPipeline()
+	// 旧请求仍留在待核对索引，不能动用重置后的冻结额度。
+	pipe.HIncrBy(ctx, key, "epoch", 1)
 	pipe.HSet(ctx, key, map[string]any{
 		"balance":   balance,
 		"frozen":    0,
@@ -256,9 +311,9 @@ func (m *RedisMeter) Reserve(ctx context.Context, tenantID, requestID string, re
 		fmt.Sprintf("quota:%s:rpm:%d", tenantID, prevMin),
 		fmt.Sprintf("quota:%s:tpm:%d", tenantID, curMin),
 		fmt.Sprintf("quota:%s:tpm:%d", tenantID, prevMin),
-		reqKey(tenantID, requestID),
+		reqKey(tenantID, requestID), pendingKey(tenantID),
 	}
-	res, err := m.reserveSha.Run(ctx, m.rdb, keys, reserveTokens, secInMin).Slice()
+	res, err := m.reserveSha.Run(ctx, m.rdb, keys, reserveTokens, secInMin, now.UnixMilli(), requestID).Slice()
 	if err != nil {
 		return ReserveResult{}, err
 	}
@@ -276,12 +331,17 @@ func (m *RedisMeter) Settle(ctx context.Context, tenantID, requestID string, act
 	if actualTokens < 0 {
 		actualTokens = 0
 	}
-	keys := []string{acctKey(tenantID), reqKey(tenantID, requestID)}
-	res, err := m.settleSha.Run(ctx, m.rdb, keys, actualTokens).Slice()
+	keys := []string{acctKey(tenantID), reqKey(tenantID, requestID), pendingKey(tenantID)}
+	res, err := m.settleSha.Run(ctx, m.rdb, keys, actualTokens, requestID).Slice()
 	if err != nil {
 		return SettleResult{}, err
 	}
+	var charged int64
+	if len(res) == 6 {
+		charged = toInt64(res[5])
+	}
 	return SettleResult{
+		Charged: charged,
 		Settled: toInt64(res[0]) == 1,
 		Reason:  fmt.Sprint(res[1]),
 		Balance: toInt64(res[2]),
