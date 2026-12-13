@@ -55,7 +55,7 @@ func (f *fakeMeter) Reserve(_ context.Context, _, _ string, tokens int64) (meter
 	return meter.ReserveResult{Allowed: true}, nil
 }
 
-func (f *fakeMeter) Settle(_ context.Context, tenant, req string, actual int64) (meter.SettleResult, error) {
+func (f *fakeMeter) SettleWithUsage(_ context.Context, tenant, req string, actual int64, _ *meter.UsageRecord) (meter.SettleResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settles = append(f.settles, settleCall{tenant: tenant, req: req, actual: actual})
@@ -86,20 +86,22 @@ type fakeLedger struct {
 	recs []meter.UsageRecord
 }
 
-func (f *fakeLedger) LookupTenant(_ context.Context, apiKey string) (meter.TenantQuota, bool) {
+func (f *fakeLedger) LookupTenant(_ context.Context, apiKey string) (meter.TenantQuota, bool, error) {
 	if apiKey != testAPIKey {
-		return meter.TenantQuota{}, false
+		return meter.TenantQuota{}, false, nil
 	}
-	return meter.TenantQuota{TenantID: testTenant, APIKey: apiKey}, true
+	return meter.TenantQuota{TenantID: testTenant, APIKey: apiKey}, true, nil
 }
 
 func (f *fakeLedger) UpsertTenantQuota(_ context.Context, _ meter.TenantQuota) error { return nil }
 
-func (f *fakeLedger) Enqueue(rec meter.UsageRecord) {
+func (f *fakeLedger) Enqueue(rec meter.UsageRecord) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recs = append(f.recs, rec)
+	return nil
 }
+func (f *fakeLedger) ComputeCostUSD(string, int, int) float64 { return 0 }
 
 func (f *fakeLedger) waitRecords(t *testing.T, n int) []meter.UsageRecord {
 	t.Helper()
@@ -530,7 +532,7 @@ func (m *unreliableMeter) Reserve(_ context.Context, _, id string, _ int64) (met
 	m.requestID = id
 	return meter.ReserveResult{Allowed: m.reserveErr == nil}, m.reserveErr
 }
-func (m *unreliableMeter) Settle(ctx context.Context, tenant, id string, actual int64) (meter.SettleResult, error) {
+func (m *unreliableMeter) SettleWithUsage(ctx context.Context, tenant, id string, actual int64, _ *meter.UsageRecord) (meter.SettleResult, error) {
 	if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
 		panic("settlement needs a live, bounded context")
 	}

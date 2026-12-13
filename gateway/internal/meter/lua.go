@@ -2,6 +2,7 @@ package meter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -20,7 +21,7 @@ import (
 // 用 prevWeight 平滑整分钟切换时的流量突刺；限流桶 120 秒后自动过期。
 // 待结算记录不自动过期，结算成功后保留 1 小时供重放。
 const reserveLuaScript = `
--- KEYS: 1=账户hash, 2/3=当前/上一分钟RPM桶, 4/5=当前/上一分钟TPM桶, 6=请求状态hash, 7=按预扣时间排序的待结算请求
+-- KEYS: 1=账户hash, 2/3=当前/上一分钟RPM桶, 4/5=当前/上一分钟TPM桶, 6=请求状态hash, 7=按预扣时间排序的待结算请求, 8=账本流
 local acctKey = KEYS[1]
 local rpmCur  = KEYS[2]
 local rpmPrev = KEYS[3]
@@ -28,7 +29,7 @@ local tpmCur  = KEYS[4]
 local tpmPrev = KEYS[5]
 local reqKey  = KEYS[6]
 
--- ARGV: 1=本次预扣的token数, 2=当前分钟已过去的秒数, 3=Unix 毫秒, 4=请求 ID
+-- ARGV: 1=本次预扣的token数, 2=当前分钟已过去的秒数, 3=Unix 毫秒, 4=请求 ID, 5=积压阈值
 local reserveTokens = tonumber(ARGV[1])
 local secInMin      = tonumber(ARGV[2])
 
@@ -55,6 +56,10 @@ if redis.call("EXISTS", reqKey) == 1 then
 end
 if redis.call("ZSCORE", KEYS[7], ARGV[4]) then
     return {0, "RESERVATION_CONFLICT", balance, frozen}
+end
+-- 积压只限制新请求，已受理请求仍可写入账本。
+if redis.call("XLEN", KEYS[8]) >= tonumber(ARGV[5]) then
+    return {0, "LEDGER_BACKLOG", balance, frozen}
 end
 local rpmLimit = tonumber(redis.call("HGET", acctKey, "rpm_limit") or "0")
 local tpmLimit = tonumber(redis.call("HGET", acctKey, "tpm_limit") or "0")
@@ -104,7 +109,7 @@ return {1, "OK", newBalance, newFrozen}
 // 避免断连回调与正常返回路径同时结算造成双重扣费。
 // 退还时会同步回退预扣阶段累加的 TPM 计数，使限流统计贴合真实消耗。
 const settleLuaScript = `
--- KEYS: 1=账户hash, 2=请求状态hash, 3=待结算索引; ARGV: 1=实际消耗token数, 2=请求 ID
+-- KEYS: 1=账户hash, 2=请求状态hash, 3=待结算索引, 4=账本流; ARGV: 1=实际消耗token数, 2=请求 ID, 3=用量 JSON
 local acctKey = KEYS[1]
 local reqKey  = KEYS[2]
 local actual  = tonumber(ARGV[1])
@@ -122,7 +127,9 @@ if state ~= "reserved" then
         local reported = tonumber(redis.call("HGET", reqKey, "reported") or redis.call("HGET", reqKey, "actual"))
         local charged = tonumber(redis.call("HGET", reqKey, "actual"))
         if reported and charged then
-            if reported == actual then return {0, "ALREADY_SETTLED", b, f, u, charged} end
+            if reported == actual then
+                return {0, "ALREADY_SETTLED", b, f, u, charged, redis.call("HEXISTS", reqKey, "event_id")}
+            end
             reason = "SETTLEMENT_CONFLICT"
         end
     end
@@ -146,6 +153,7 @@ if not reserved or reserved <= 0 or frozen < reserved or not redis.call("HGET", 
 end
 -- Lua 运行时错误不会回滚已执行的写入，先读取索引和限流桶。
 redis.call("ZSCORE", KEYS[3], ARGV[2])
+if ARGV[3] ~= "" then redis.call("XLEN", KEYS[4]) end
 local curTPM = 0
 if tpmKey and tpmKey ~= "" then
     curTPM = tonumber(redis.call("GET", tpmKey) or "0")
@@ -181,6 +189,11 @@ if refund > 0 and tpmKey and tpmKey ~= "" then
     end
 end
 
+-- 事件携带结算时的价格快照，重放不能重新按新价格计费。
+if ARGV[3] ~= "" then
+    local eventID = redis.call("XADD", KEYS[4], "*", "usage", ARGV[3], "charged", usedDelta)
+    redis.call("HSET", reqKey, "event_id", eventID)
+end
 -- 标记已结算，并保存本次实际计费 token 数
 redis.call("HSET", reqKey, "state", "settled", "actual", usedDelta, "reported", actual)
 redis.call("EXPIRE", reqKey, 3600)
@@ -207,12 +220,13 @@ type ReserveResult struct {
 // SettleResult 承载幂等结算的结果。
 // Settled 为 false 且 Reason 为 ALREADY_SETTLED 表示本次是重复结算。
 type SettleResult struct {
-	Charged int64 // 仅 SETTLED 或 ALREADY_SETTLED 时有效，可能小于申报量。
-	Settled bool
-	Reason  string
-	Balance int64
-	Frozen  int64
-	Used    int64
+	Recorded bool  // Lua 已随结算写入事件。
+	Charged  int64 // 仅 SETTLED 或 ALREADY_SETTLED 时有效，可能小于申报量。
+	Settled  bool
+	Reason   string
+	Balance  int64
+	Frozen   int64
+	Used     int64
 }
 
 // RedisMeter 在 Redis 中执行原子预扣与结算脚本。
@@ -311,9 +325,9 @@ func (m *RedisMeter) Reserve(ctx context.Context, tenantID, requestID string, re
 		fmt.Sprintf("quota:%s:rpm:%d", tenantID, prevMin),
 		fmt.Sprintf("quota:%s:tpm:%d", tenantID, curMin),
 		fmt.Sprintf("quota:%s:tpm:%d", tenantID, prevMin),
-		reqKey(tenantID, requestID), pendingKey(tenantID),
+		reqKey(tenantID, requestID), pendingKey(tenantID), usageStream,
 	}
-	res, err := m.reserveSha.Run(ctx, m.rdb, keys, reserveTokens, secInMin, now.UnixMilli(), requestID).Slice()
+	res, err := m.reserveSha.Run(ctx, m.rdb, keys, reserveTokens, secInMin, now.UnixMilli(), requestID, maxBacklog).Slice()
 	if err != nil {
 		return ReserveResult{}, err
 	}
@@ -328,25 +342,42 @@ func (m *RedisMeter) Reserve(ctx context.Context, tenantID, requestID string, re
 // Settle 原子地按 actualTokens 结算预扣额度，多退少补。
 // 负值在入口被夹到 0，防止异常上游计数反向增加租户余额。
 func (m *RedisMeter) Settle(ctx context.Context, tenantID, requestID string, actualTokens int64) (SettleResult, error) {
+	return m.SettleWithUsage(ctx, tenantID, requestID, actualTokens, nil)
+}
+
+// 预扣响应丢失且未转发时，rec 为 nil，仅释放冻结额度。
+func (m *RedisMeter) SettleWithUsage(ctx context.Context, tenantID, requestID string, actualTokens int64, rec *UsageRecord) (SettleResult, error) {
+	var payload string
+	if rec != nil {
+		if rec.TenantID != tenantID || rec.RequestID != requestID || int64(rec.TotalTokens) != actualTokens {
+			return SettleResult{}, fmt.Errorf("usage does not match reservation")
+		}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			return SettleResult{}, err
+		}
+		payload = string(data)
+	}
 	if actualTokens < 0 {
 		actualTokens = 0
 	}
-	keys := []string{acctKey(tenantID), reqKey(tenantID, requestID), pendingKey(tenantID)}
-	res, err := m.settleSha.Run(ctx, m.rdb, keys, actualTokens, requestID).Slice()
+	keys := []string{acctKey(tenantID), reqKey(tenantID, requestID), pendingKey(tenantID), usageStream}
+	res, err := m.settleSha.Run(ctx, m.rdb, keys, actualTokens, requestID, payload).Slice()
 	if err != nil {
 		return SettleResult{}, err
 	}
 	var charged int64
-	if len(res) == 6 {
+	if len(res) >= 6 {
 		charged = toInt64(res[5])
 	}
 	return SettleResult{
-		Charged: charged,
-		Settled: toInt64(res[0]) == 1,
-		Reason:  fmt.Sprint(res[1]),
-		Balance: toInt64(res[2]),
-		Frozen:  toInt64(res[3]),
-		Used:    toInt64(res[4]),
+		Recorded: rec != nil && (toInt64(res[0]) == 1 || (len(res) == 7 && toInt64(res[6]) == 1)),
+		Charged:  charged,
+		Settled:  toInt64(res[0]) == 1,
+		Reason:   fmt.Sprint(res[1]),
+		Balance:  toInt64(res[2]),
+		Frozen:   toInt64(res[3]),
+		Used:     toInt64(res[4]),
 	}, nil
 }
 
@@ -357,11 +388,15 @@ func (m *RedisMeter) GetBalance(ctx context.Context, tenantID string) (QuotaBala
 	if err != nil {
 		return QuotaBalance{}, err
 	}
-	return QuotaBalance{
-		Balance: toInt64(vals[0]),
-		Frozen:  toInt64(vals[1]),
-		Used:    toInt64(vals[2]),
-	}, nil
+	var b QuotaBalance
+	for i, dst := range []*int64{&b.Balance, &b.Frozen, &b.Used} {
+		n, err := strconv.ParseInt(fmt.Sprint(vals[i]), 10, 64)
+		if err != nil || n < 0 {
+			return QuotaBalance{}, fmt.Errorf("invalid account field %d for tenant %q", i, tenantID)
+		}
+		*dst = n
+	}
+	return b, nil
 }
 
 // toInt64 把 Lua 返回的 dynamic 值（数字或字符串）统一转成 int64。

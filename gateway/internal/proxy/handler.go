@@ -78,18 +78,19 @@ const upstreamHTTPTimeout = 300 * time.Second
 // QuotaMeter 是 proxy 依赖的 meter.RedisMeter 配额接口子集。
 type QuotaMeter interface {
 	Reserve(ctx context.Context, tenantID, requestID string, reserveTokens int64) (meter.ReserveResult, error)
-	Settle(ctx context.Context, tenantID, requestID string, actualTokens int64) (meter.SettleResult, error)
+	SettleWithUsage(ctx context.Context, tenantID, requestID string, actualTokens int64, rec *meter.UsageRecord) (meter.SettleResult, error)
 }
 
 // TenantLedger 是 proxy 依赖的 meter.Ledger 账本接口子集。
 type TenantLedger interface {
-	LookupTenant(ctx context.Context, apiKey string) (meter.TenantQuota, bool)
+	LookupTenant(ctx context.Context, apiKey string) (meter.TenantQuota, bool, error)
 	UpsertTenantQuota(ctx context.Context, q meter.TenantQuota) error
-	Enqueue(rec meter.UsageRecord)
+	Enqueue(rec meter.UsageRecord) error
+	ComputeCostUSD(string, int, int) float64
 }
 
 // Handler 把 HTTP 端点与推理代理、FinOps 配额管理、运维管理 API 串联起来。
-// client 的 120s 超时包含流式响应，足以覆盖长文本生成；每请求复用同一个 client 以复用连接池。
+// 上游超时包含整个流式响应，每请求复用同一个 client 以复用连接池。
 type Handler struct {
 	cfg      config.Config
 	registry *router.DiscoveryRegistry
@@ -210,7 +211,12 @@ func (h *Handler) AdminUpsertTenantQuota(c *gin.Context) {
 func (h *Handler) ChatCompletions(c *gin.Context) {
 	// API key 同时兼容标准 "Bearer xxx" 与裸 token 两种写法。
 	apiKey := extractBearer(c.GetHeader("Authorization"))
-	tenant, ok := h.ledger.LookupTenant(c.Request.Context(), apiKey)
+	tenant, ok, err := h.ledger.LookupTenant(c.Request.Context(), apiKey)
+	if err != nil {
+		log.Printf("tenant lookup failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "tenant lookup unavailable"})
+		return
+	}
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or missing API key"})
 		return
@@ -245,13 +251,13 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	if err != nil {
 		// 请求 ID 由本次调用生成，尚未转发。响应丢失时只释放同一 ID 已存在的预扣。
 		log.Printf("quota reserve tenant=%q request=%q reserved=%d error=%v", tenant.TenantID, reqID, reserveTokens, err)
-		h.settleQuota(tenant.TenantID, reqID, 0)
+		h.settleQuota(tenant.TenantID, reqID, 0, nil)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "quota reservation unavailable"})
 		return
 	}
 	if !resv.Allowed {
 		switch resv.Reason {
-		case "RESERVATION_CONFLICT", "ALREADY_SETTLED", "TENANT_NOT_INITIALIZED":
+		case "LEDGER_BACKLOG", "RESERVATION_CONFLICT", "ALREADY_SETTLED", "TENANT_NOT_INITIALIZED":
 			log.Printf("quota reserve tenant=%q request=%q reason=%s", tenant.TenantID, reqID, resv.Reason)
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "quota reservation unavailable"})
 			return
@@ -567,23 +573,23 @@ func (h *Handler) handleStream(
 }
 
 // 只重试传输故障。两次尝试共用独立的总预算，不能继承已取消的 HTTP 请求。
-func (h *Handler) settleQuota(tenantID, reqID string, actual int64) (*int64, string) {
+func (h *Handler) settleQuota(tenantID, reqID string, actual int64, rec *meter.UsageRecord) (*int64, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for attempt := 1; attempt <= 2; attempt++ {
-		result, err := h.meter.Settle(ctx, tenantID, reqID, actual)
+		result, err := h.meter.SettleWithUsage(ctx, tenantID, reqID, actual, rec)
 		if err == nil {
 			if result.Settled {
 				settlementCounter.WithLabelValues("SETTLED").Inc()
-				return &result.Charged, "SETTLED"
+				return &result.Charged, "SETTLED", result.Recorded
 			}
 			settlementCounter.WithLabelValues(result.Reason).Inc()
 			if result.Reason == "ALREADY_SETTLED" {
-				return &result.Charged, "SETTLED"
+				return &result.Charged, "SETTLED", result.Recorded
 			}
 
 			log.Printf("quota reconciliation required tenant=%q request=%q actual=%d reason=%s", tenantID, reqID, actual, result.Reason)
-			return nil, result.Reason
+			return nil, result.Reason, false
 		}
 		settlementCounter.WithLabelValues("ERROR").Inc()
 		var transport net.Error
@@ -593,7 +599,7 @@ func (h *Handler) settleQuota(tenantID, reqID string, actual int64) (*int64, str
 			break
 		}
 	}
-	return nil, "UNKNOWN"
+	return nil, "UNKNOWN", false
 }
 
 // settleAndLog 统一收尾：调用 Redis 结算预扣、更新 Prometheus 指标、入队异步账单。
@@ -606,16 +612,7 @@ func (h *Handler) settleAndLog(
 	statusCode int,
 ) {
 	totalTok := promptTok + compTok
-	charged, state := h.settleQuota(tenantID, reqID, int64(totalTok))
-
-	reqCounter.WithLabelValues(model, nodeID, gpuModel, strconv.Itoa(statusCode), strconv.FormatBool(disconnected)).Inc()
-	if promptTok > 0 {
-		tokensCounter.WithLabelValues(tenantID, nodeID, gpuModel, "prompt").Add(float64(promptTok))
-	}
-	if compTok > 0 {
-		tokensCounter.WithLabelValues(tenantID, nodeID, gpuModel, "completion").Add(float64(compTok))
-	}
-	h.ledger.Enqueue(meter.UsageRecord{
+	rec := meter.UsageRecord{
 		RequestID:        reqID,
 		TenantID:         tenantID,
 		Model:            model,
@@ -624,12 +621,26 @@ func (h *Handler) settleAndLog(
 		PromptTokens:     promptTok,
 		CompletionTokens: compTok,
 		TotalTokens:      totalTok,
-		ChargedTokens:    charged, SettlementState: state,
-		TTFTMs:         ttftMs,
-		TotalLatencyMs: totalLatMs,
-		Disconnected:   disconnected,
-		StatusCode:     statusCode,
-	})
+		CostUSD:          h.ledger.ComputeCostUSD(gpuModel, promptTok, compTok),
+		TTFTMs:           ttftMs,
+		TotalLatencyMs:   totalLatMs,
+		Disconnected:     disconnected,
+		StatusCode:       statusCode,
+	}
+	charged, state, recorded := h.settleQuota(tenantID, reqID, int64(totalTok), &rec)
+	if !recorded {
+		rec.ChargedTokens, rec.SettlementState = charged, state
+		if err := h.ledger.Enqueue(rec); err != nil {
+			log.Printf("ledger reconciliation required tenant=%q request=%q actual=%d state=%s error=%v", tenantID, reqID, totalTok, state, err)
+		}
+	}
+	reqCounter.WithLabelValues(model, nodeID, gpuModel, strconv.Itoa(statusCode), strconv.FormatBool(disconnected)).Inc()
+	if promptTok > 0 {
+		tokensCounter.WithLabelValues(tenantID, nodeID, gpuModel, "prompt").Add(float64(promptTok))
+	}
+	if compTok > 0 {
+		tokensCounter.WithLabelValues(tenantID, nodeID, gpuModel, "completion").Add(float64(compTok))
+	}
 }
 
 // setRoutingHeaders 把本次选路的节点、GPU、得分与策略写入响应头，便于客户端观测。

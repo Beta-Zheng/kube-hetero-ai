@@ -55,7 +55,9 @@ func main() {
 	defer ledger.Close()
 
 	// 异步账本写入与探测都是长驻循环，放在协程中以免阻塞 HTTP 服务启动。
-	go ledger.RunFlushLoop(ctx)
+	writerCtx, stopWriter := context.WithCancel(context.Background())
+	writerDone := make(chan struct{})
+	go func() { defer close(writerDone); ledger.RunFlushLoop(writerCtx) }()
 
 	registry := router.NewDiscoveryRegistry(cfg.Backends, cfg.PollInterval)
 	go registry.Start(ctx)
@@ -104,5 +106,17 @@ func main() {
 	// 用独立 context 控制关闭超时，避免无限期等待在途请求。
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("HTTP shutdown: %v", err)
+		if err := srv.Close(); err != nil {
+			log.Printf("close remaining connections: %v", err)
+		}
+	}
+	stopWriter()
+	<-writerDone
+	drainCtx, stopDrain := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopDrain()
+	if err := ledger.Drain(drainCtx); err != nil {
+		log.Printf("ledger drain incomplete, replay on restart: %v", err)
+	}
 }
