@@ -5,7 +5,7 @@
 本项目聚焦验证四个具体工程问题：
 
 1. **异构节点统一接入（`agent/`）**：使用 `hetero-node-agent` 采集 MetaX `mx-smi` 与 NVIDIA `pynvml` 指标，反向代理 `vLLM` OpenAI SSE 接口（支持无卡 `mock` 联调）。
-2. **多因子路由与 Token 级并发配额控制（`gateway/`）**：基于 Go + Redis Lua + PostgreSQL 验证硬件规格/量化亲和过滤、多因子打分路由、并发配额原子预扣与 SSE 断连按实发 Token 结算。
+2. **多因子路由与 Token 级并发配额控制（`gateway/`）**：基于 Go + Redis Lua + PostgreSQL 验证硬件规格/量化亲和过滤、多因子打分路由、并发配额原子预扣与 SSE 断连按有效增量估算输出用量。
 3. **单卡在离线混部与 K8s 弹性抢占（`controller/` + `deploy/`）**：在 Kubernetes 上结合 `Kueue + KEDA + Slot-Bridge Controller` 编排离线批处理作业与在线弹性推理实例的抢占切换。
 4. **真机基准与跨厂商联合观测（`benchmark/`）**：在 MoArk C500（64GB）与 Colab A100（40GB）上完成单卡对照压测、Prefix Cache 收益测量、Spot 故障转移观测、双真机联合验证与 Grafana 端到端监控。
 
@@ -118,7 +118,7 @@ kube-hetero-ai/
 
 ### 实验 4：并发配额防透支、流式断连计费与 Spot 故障转移
 
-- **配额预扣与断连结算**（[real_c500_exp4_finops.json](benchmark/results/real_c500_exp4_finops.json)）：50 并发紧配额压测下 `19` 成功 / `31` 拦截（`429`），**配额透支误差 `0`**；10 路真实 `vLLM` SSE 流 30% 中途断连均按实发 Token（`[4, 4, 4]`）结算。
+- **配额预扣与断连结算**（[real_c500_exp4_finops.json](benchmark/results/real_c500_exp4_finops.json)）：50 并发紧配额压测下 `19` 成功 / `31` 拦截（`429`），**配额透支误差 `0`**；10 路真实 `vLLM` SSE 流 30% 中途断连，记录的输出估算值为 `[4, 4, 4]`。
 - **Spot 抢占与节点故障转移**（[real_a100_spot_failover.json](benchmark/results/real_a100_spot_failover.json)）：对 A100 上解码中的 `vLLM` 发送 `SIGKILL` 后，主动 `/v1/models` 探测在 **`161.52 ms`** 内检出 `ConnectError`，4 路在途 SSE 在收到 `21` 个 chunk 后于 `475.56–483.92 ms` 内报错中止，杀进程后显存快照由 `33506 MiB` 降至 `6 MiB`。
 
 ![Exp 4 Quota and Spot Failover](docs/charts/exp4_quota_and_failover.png)
@@ -134,13 +134,34 @@ kube-hetero-ai/
 ### 实验 6：Qwen4-35B-A3B（AWQ-W4A16 / Q4_K_M / 纯 BF16）A100-40GB 对照与思考流计费验证
 
 - **测试对象与数据**（[real_a100_qwen4_v2_ablation.json](benchmark/results/real_a100_qwen4_v2_ablation.json)、[real_a100_qwen4_v2_ablation.csv](benchmark/results/real_a100_qwen4_v2_ablation.csv)）：在单张 `NVIDIA A100-SXM4-40GB`（`83 GiB` 宿主机内存）上对比 `vLLM AWQ-W4A16`（`35.5 GiB` 显存，Engram CPU 卸载）、`llama.cpp Q4_K_M`（`24.3 GiB` 显存，中间对照）与 `llama.cpp 纯 BF16`（`31.5 GiB` 显存，`--n-cpu-moe 25` 混合卸载）。
-- **配对精度（`seed=42`，`OCRBench / ChartQA / MathVista / GSM8K` 各 `50` 题，共 `200` 题，严格 `FINAL:` 锚点判分）**：
-  - 同用 `llama.cpp` 引擎（`N=100`）：`Q4_K_M`（`90/100`）与 `纯 BF16`（`90/100`）打平（McNemar `p = 1.0000`），4-bit 量化未造成明显掉点；
-  - 跨引擎对比（`N=200`）：`vLLM AWQ-W4A16`（`173/200 = 86.5%`）与 `llama.cpp 纯 BF16`（`169/200 = 84.5%`）无统计显著差异（McNemar `p = 0.3438`）。
-- **稳态压测与长上下文**：
-  - `vLLM AWQ` 稳态扫描（`1024 -> 256`，关 Prefix Cache）：`r=1.0 req/s` 输出 `245.1 tok/s`（`ITL P99 = 22.53 ms`）；拐点 `r=4.0` 输出 `933.2 tok/s`（`TTFT P99 = 1,999.4 ms`）；饱和峰值 `r=8.0` 达 `1,122.3 tok/s`。
-  - 去缓存高熵代码多针（`cache_prompt=false`）：`vLLM AWQ` 在 `7.8K / 30.6K` 冷 Prefill 达 `7,268–7,321 tok/s`（`3/3` 全对，Decode `135.8–136.4 tok/s`）；`llama.cpp 纯 BF16` 在 `4.1K / 15.8K / 29.1K / 44.7K` 冷 Prefill 保持 `65.4 → 74.6 tok/s` 无二次衰减（`44.7K` `2/2` 全对，零 OOM）。
-  - 故障注入 6 步 SRE 排错（`k=5`）：`vLLM AWQ` 与 `llama.cpp BF16` 均为 **`5/5`（`0` 违规）**，平均耗时 `8.83 s` vs `226.59 s`。
-- **网关思考流断连对账与 35B 显存拦截**：GCE 本机压测中 32GB 模拟节点 `0` 误命中（100% 路由至 40GB A100）；10 组 4K 代码前缀热缓存使 TTFT 降 `61.51%`；45 笔思考流请求（含 15 笔仅收到 `delta.reasoning` 即断连）结束后 Redis 与 PG 账本合计 **`14,753` tokens（0 误差）**，`frozen=0`，零误熔断。
+#### 精度与吞吐
+
+同一引擎的配对比较只覆盖 OCRBench 和 GSM8K 各 50 题。llama.cpp Q4_K_M 与 BF16 都答对 90/100，各有一道题仅一方答对（McNemar 双侧精确检验 p = 1.0000）。这组结果不足以证明量化前后等效，ChartQA 与 MathVista 也缺少 Q4_K_M 对照。
+
+跨引擎比较增加 ChartQA 和 MathVista 各 50 题。vLLM AWQ 答对 173/200，llama.cpp BF16 答对 169/200，其中各自独对 7 题和 3 题（p = 0.3438）。推理引擎和卸载方式同时变化，无法单独归因于量化。
+
+vLLM AWQ 输入 1024、输出 256，关闭前缀缓存。表中 TTFT 为首 Token 延迟。
+
+| 发压速率（请求/s） | 分块配置 | 完成数 | 完成速率（请求/s） | 输出（Token/s） | TTFT P99（ms） |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 默认 | 60 | 0.958 | 245.13 | 446.49 |
+| 2 | 默认 | 100 | 1.884 | 482.31 | 512.77 |
+| 4 | 1024 | 160 | 3.171 | 811.71 | 8127.30 |
+| 4 | 默认 | 160 | 3.645 | 933.18 | 1999.39 |
+| 8 | 默认 | 200 | 4.384 | 1122.34 | 16332.74 |
+
+最高输出吞吐对应的完成速率仅为发压速率的约 55%。缺少持续运行时的队列变化和延迟目标，不能据此确定可持续服务容量。
+
+#### 长上下文与故障注入
+
+- vLLM AWQ 的 4K 和 16K 档实测平均输入分别为 7774.7 和 30594.3 Token，各命中 3/3。29.5K 档命中 0/3，输入、耗时和吞吐均记为零。汇总文件没有逐次错误原因，该档无法用于性能比较。
+- llama.cpp BF16 的 4K 档命中 2/3，最长一档平均输入 44668 Token，命中 2/2。最长一档只有两次试验，无法估计长期失败率。
+- 故障注入排错任务中，两种部署各通过 5/5，平均耗时分别为 8.83 s 和 226.59 s，平均生成量分别为 7917.6 和 11015 Token。
+
+#### 网关与计量
+
+32 GB 模拟节点未收到 35B 请求。10 组 4K 前缀的冷、热 TTFT 中位数分别为 690.15 ms 和 259.02 ms。按两项中位数计算降幅约为 62.47%，汇总字段记录 61.51%。缺少逐组样本，待核对聚合方法。
+
+45 笔请求含推理阶段和正文阶段断连各 15 笔。Redis 已用量与 PostgreSQL 用量合计均为 14753 Token，冻结余额为零，A100 最终健康。断连输出按非空增量估算，单个增量可能含多个 Token。两处汇总相同只能证明本次总量一致，无法验证逐笔计量精度或后续版本的故障恢复能力。
 
 ![Qwen4-35B-A3B v2 Ablation on A100-40GB](docs/charts/qwen4_v2_ablation_a100.png)
