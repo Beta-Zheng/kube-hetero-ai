@@ -1,0 +1,736 @@
+{
+  "model": "Qwen/Qwen3-4B",
+  "gpu": "NVIDIA A100-SXM4-40GB, 40960 MiB, 580.82.07",
+  "engine": "Version: 0.35.0",
+  "engine_args": " /tmp/qwen --served-model-name qwen --reasoning-parser qwen3 --host 127.0.0.1 --port 18000 --max-model-len 8192 --gpu-memory-utilization 0.55 --enforce-eager",
+  "postgres": "16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)",
+  "redis": "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=9d5b9ad0902a17d6",
+  "gateway_commit": "569334e",
+  "baseline_commit": "d40b054",
+  "phase_commit": "5342c8b",
+  "sha256": {
+    "/tmp/qwen4-usage.json": "817227acc565a8b5ba6b44c5047a1c0e643e9a5f91c24c3a675b6ee941c3d359",
+    "/tmp/phase.json": "9ae5d2501131d7c19590b2bb68959bf192d7d2eb42c87bc3a430fdc06e125789",
+    "benchmark/run_a100_sse_concurrency.py": "37114c846997c4ce2e025599168ccdffa4725cdbd8d3ef403f4bcd89576f8776",
+    "/tmp/phase_test.py": "2c67e55f3ad725c419fb69705f174194744b390c01271114a9428a5678784fde"
+  },
+  "metrics": [
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"0.02\"} 0",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"0.04\"} 0",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"0.08\"} 0",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"0.16\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"0.32\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"0.64\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"1.28\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"2.56\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"5.12\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"10.24\"} 16",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"20.48\"} 23",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"40.96\"} 28",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"81.92\"} 28",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"content\",model=\"qwen\",node_id=\"a100\",le=\"+Inf\"} 28",
+    "hetero_gateway_first_delta_seconds_sum{kind=\"content\",model=\"qwen\",node_id=\"a100\"} 218.82232599999998",
+    "hetero_gateway_first_delta_seconds_count{kind=\"content\",model=\"qwen\",node_id=\"a100\"} 28",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"0.02\"} 0",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"0.04\"} 0",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"0.08\"} 0",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"0.16\"} 40",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"0.32\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"0.64\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"1.28\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"2.56\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"5.12\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"10.24\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"20.48\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"40.96\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"81.92\"} 80",
+    "hetero_gateway_first_delta_seconds_bucket{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\",le=\"+Inf\"} 80",
+    "hetero_gateway_first_delta_seconds_sum{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\"} 13.084898000000003",
+    "hetero_gateway_first_delta_seconds_count{kind=\"reasoning\",model=\"qwen\",node_id=\"a100\"} 80",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"0.02\"} 0",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"0.05\"} 0",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"0.1\"} 3",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"0.25\"} 92",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"0.5\"} 96",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"1\"} 96",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"2.5\"} 96",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"5\"} 96",
+    "hetero_gateway_ttft_seconds_bucket{model=\"qwen\",node_id=\"a100\",le=\"+Inf\"} 96",
+    "hetero_gateway_ttft_seconds_sum{model=\"qwen\",node_id=\"a100\"} 15.010001999999998",
+    "hetero_gateway_ttft_seconds_count{model=\"qwen\",node_id=\"a100\"} 96"
+  ],
+  "ledger": [
+    {
+      "request_id": "req-1ef6c295-6c95-4006-8101-bdbf4013f977",
+      "charged_tokens": 64,
+      "ttft_ms": 127.646,
+      "total_latency_ms": 390.441,
+      "created_at": "2026-12-13T17:27:28.305441+00:00"
+    },
+    {
+      "request_id": "req-a8514db4-7b1e-41e4-91ef-c0b9304b655d",
+      "charged_tokens": 64,
+      "ttft_ms": 164.581,
+      "total_latency_ms": 427.781,
+      "created_at": "2026-12-13T17:27:28.305441+00:00"
+    },
+    {
+      "request_id": "req-ef85388b-c8d5-4e3b-a034-bcc9640277cd",
+      "charged_tokens": 64,
+      "ttft_ms": 164.628,
+      "total_latency_ms": 428.468,
+      "created_at": "2026-12-13T17:27:28.305441+00:00"
+    },
+    {
+      "request_id": "req-547448cb-df30-4c8a-9168-54587186589e",
+      "charged_tokens": 64,
+      "ttft_ms": 165.052,
+      "total_latency_ms": 429.235,
+      "created_at": "2026-12-13T17:27:28.305441+00:00"
+    },
+    {
+      "request_id": "req-ebf21818-7d27-48e9-a60d-7d566de3aea7",
+      "charged_tokens": 808,
+      "ttft_ms": 121.663,
+      "total_latency_ms": 28206.573,
+      "created_at": "2026-12-13T17:27:56.627533+00:00"
+    },
+    {
+      "request_id": "req-ea05d85e-9429-4f37-8f7e-a5bc59c58e4d",
+      "charged_tokens": 808,
+      "ttft_ms": 157.855,
+      "total_latency_ms": 28207.669,
+      "created_at": "2026-12-13T17:27:56.627533+00:00"
+    },
+    {
+      "request_id": "req-16970a6a-7d63-42bf-a111-b69681ec8417",
+      "charged_tokens": 808,
+      "ttft_ms": 158.637,
+      "total_latency_ms": 28208.798,
+      "created_at": "2026-12-13T17:27:56.627533+00:00"
+    },
+    {
+      "request_id": "req-99ebb32d-563b-4269-b0d0-f0cce78f8f31",
+      "charged_tokens": 808,
+      "ttft_ms": 158.271,
+      "total_latency_ms": 28208.712,
+      "created_at": "2026-12-13T17:27:56.627533+00:00"
+    },
+    {
+      "request_id": "req-f6caed99-8be1-4405-95a2-ba01abe3b6e5",
+      "charged_tokens": 808,
+      "ttft_ms": 119.751,
+      "total_latency_ms": 28306.496,
+      "created_at": "2026-12-13T17:28:25.139833+00:00"
+    },
+    {
+      "request_id": "req-e9db8f0b-da81-4f9b-a88f-4310c2c033ca",
+      "charged_tokens": 808,
+      "ttft_ms": 156.72,
+      "total_latency_ms": 28307.285,
+      "created_at": "2026-12-13T17:28:25.139833+00:00"
+    },
+    {
+      "request_id": "req-6245b2cc-220d-4bde-948b-dcab474b6ecb",
+      "charged_tokens": 808,
+      "ttft_ms": 156.864,
+      "total_latency_ms": 28308.055,
+      "created_at": "2026-12-13T17:28:25.139833+00:00"
+    },
+    {
+      "request_id": "req-d788c1f4-30f3-4c9a-b180-725b272f6f4f",
+      "charged_tokens": 808,
+      "ttft_ms": 156.967,
+      "total_latency_ms": 28308.474,
+      "created_at": "2026-12-13T17:28:25.139833+00:00"
+    },
+    {
+      "request_id": "req-44a245e8-02c1-4d3c-be2a-742e4d6f3052",
+      "charged_tokens": 11104,
+      "ttft_ms": 316.118,
+      "total_latency_ms": 574.631,
+      "created_at": "2026-12-13T17:28:25.945419+00:00"
+    },
+    {
+      "request_id": "req-feb0eac6-ab85-478b-bf91-f4af3671e1be",
+      "charged_tokens": 11104,
+      "ttft_ms": 316.767,
+      "total_latency_ms": 575.484,
+      "created_at": "2026-12-13T17:28:25.945419+00:00"
+    },
+    {
+      "request_id": "req-4f08f99b-e69b-43d8-9899-de3adca243a0",
+      "charged_tokens": 11104,
+      "ttft_ms": 316.862,
+      "total_latency_ms": 576.485,
+      "created_at": "2026-12-13T17:28:25.945419+00:00"
+    },
+    {
+      "request_id": "req-b11499fc-3678-4c7d-9fb0-b84b443b4c66",
+      "charged_tokens": 11104,
+      "ttft_ms": 316.646,
+      "total_latency_ms": 576.693,
+      "created_at": "2026-12-13T17:28:25.945419+00:00"
+    },
+    {
+      "request_id": "req-88d0cd42-bdce-45dc-be03-4ac8698addbe",
+      "charged_tokens": 11429,
+      "ttft_ms": 141.806,
+      "total_latency_ms": 12399.169,
+      "created_at": "2026-12-13T17:28:38.595742+00:00"
+    },
+    {
+      "request_id": "req-adc6f44b-622c-4629-b8bc-14d51d8e920d",
+      "charged_tokens": 11748,
+      "ttft_ms": 181.357,
+      "total_latency_ms": 23970.516,
+      "created_at": "2026-12-13T17:28:50.0462+00:00"
+    },
+    {
+      "request_id": "req-06281543-f878-4fdb-b74b-29d8d05c2f56",
+      "charged_tokens": 4968,
+      "ttft_ms": 181.23,
+      "total_latency_ms": 28081.31,
+      "created_at": "2026-12-13T17:28:54.266958+00:00"
+    },
+    {
+      "request_id": "req-f430fefd-afb0-40dd-94f1-3c9072a5ab8a",
+      "charged_tokens": 4968,
+      "ttft_ms": 181.4,
+      "total_latency_ms": 28082.353,
+      "created_at": "2026-12-13T17:28:54.266958+00:00"
+    },
+    {
+      "request_id": "req-f6c82f1a-1ea1-432a-a317-84598dd5deee",
+      "charged_tokens": 4799,
+      "ttft_ms": 171.506,
+      "total_latency_ms": 21950.487,
+      "created_at": "2026-12-13T17:29:16.353595+00:00"
+    },
+    {
+      "request_id": "req-5628b5c0-7eb0-4ba5-bac2-0948b9f4cfc4",
+      "charged_tokens": 4968,
+      "ttft_ms": 134.904,
+      "total_latency_ms": 28098.448,
+      "created_at": "2026-12-13T17:29:22.58021+00:00"
+    },
+    {
+      "request_id": "req-87a90001-5dc3-404e-a149-72a70a6da27b",
+      "charged_tokens": 4968,
+      "ttft_ms": 171.84,
+      "total_latency_ms": 28099.627,
+      "created_at": "2026-12-13T17:29:22.58021+00:00"
+    },
+    {
+      "request_id": "req-43a1099a-3cdf-4fee-8cd8-8aa5e43dd3ce",
+      "charged_tokens": 4968,
+      "ttft_ms": 171.94,
+      "total_latency_ms": 28099.846,
+      "created_at": "2026-12-13T17:29:22.58021+00:00"
+    },
+    {
+      "request_id": "req-c95ea550-9c98-4e77-8d28-2ff0bb4ce305",
+      "charged_tokens": 49,
+      "ttft_ms": 120.778,
+      "total_latency_ms": 381.625,
+      "created_at": "2026-12-13T17:29:23.185536+00:00"
+    },
+    {
+      "request_id": "req-f3d04b01-3038-4544-a388-d11e57c9dd8d",
+      "charged_tokens": 49,
+      "ttft_ms": 156.252,
+      "total_latency_ms": 417.617,
+      "created_at": "2026-12-13T17:29:23.185536+00:00"
+    },
+    {
+      "request_id": "req-9f1ee4ef-d730-464d-8d94-a5bd2a52b155",
+      "charged_tokens": 49,
+      "ttft_ms": 156.655,
+      "total_latency_ms": 418.724,
+      "created_at": "2026-12-13T17:29:23.185536+00:00"
+    },
+    {
+      "request_id": "req-1d57fcaf-aba2-4683-9f18-80260a3f8764",
+      "charged_tokens": 49,
+      "ttft_ms": 157.539,
+      "total_latency_ms": 420.703,
+      "created_at": "2026-12-13T17:29:23.185536+00:00"
+    },
+    {
+      "request_id": "req-ae29334f-e942-4da3-bfbd-e1fa4100e02d",
+      "charged_tokens": 808,
+      "ttft_ms": 125.648,
+      "total_latency_ms": 28004.271,
+      "created_at": "2026-12-13T17:29:51.298191+00:00"
+    },
+    {
+      "request_id": "req-4a11144d-ed49-4a14-aeb3-4eddc5a3cc3d",
+      "charged_tokens": 808,
+      "ttft_ms": 161.403,
+      "total_latency_ms": 28004.368,
+      "created_at": "2026-12-13T17:29:51.298191+00:00"
+    },
+    {
+      "request_id": "req-6c66ab5b-38ff-42f6-a674-c6df3fe6acf5",
+      "charged_tokens": 808,
+      "ttft_ms": 161.589,
+      "total_latency_ms": 28005.188,
+      "created_at": "2026-12-13T17:29:51.298191+00:00"
+    },
+    {
+      "request_id": "req-5f474e24-e39e-4bf0-8ad7-1de812e7de39",
+      "charged_tokens": 808,
+      "ttft_ms": 161.63,
+      "total_latency_ms": 28005.559,
+      "created_at": "2026-12-13T17:29:51.298191+00:00"
+    },
+    {
+      "request_id": "req-4d78c707-f76f-470e-9c0c-f7562f376bf2",
+      "charged_tokens": 808,
+      "ttft_ms": 121.568,
+      "total_latency_ms": 27962.72,
+      "created_at": "2026-12-13T17:30:19.407299+00:00"
+    },
+    {
+      "request_id": "req-7d7816a0-b37f-497f-b2cb-6d78e32288f4",
+      "charged_tokens": 808,
+      "ttft_ms": 158.492,
+      "total_latency_ms": 27964.087,
+      "created_at": "2026-12-13T17:30:19.407299+00:00"
+    },
+    {
+      "request_id": "req-aef7de6b-5dbc-4510-9e53-36112bb61a9d",
+      "charged_tokens": 808,
+      "ttft_ms": 158.63,
+      "total_latency_ms": 27965.133,
+      "created_at": "2026-12-13T17:30:19.407299+00:00"
+    },
+    {
+      "request_id": "req-16542979-8762-4f96-8c7b-04fbbf8f2933",
+      "charged_tokens": 808,
+      "ttft_ms": 158.682,
+      "total_latency_ms": 27965.725,
+      "created_at": "2026-12-13T17:30:19.407299+00:00"
+    },
+    {
+      "request_id": "req-74aa2797-3d9c-478f-949b-26edfdc02b0a",
+      "charged_tokens": 4209,
+      "ttft_ms": 140.158,
+      "total_latency_ms": 394.542,
+      "created_at": "2026-12-13T17:30:20.012699+00:00"
+    },
+    {
+      "request_id": "req-c1dd5a8e-6c16-4b3a-bdb3-1dda21812929",
+      "charged_tokens": 4209,
+      "ttft_ms": 177.021,
+      "total_latency_ms": 431.95,
+      "created_at": "2026-12-13T17:30:20.012699+00:00"
+    },
+    {
+      "request_id": "req-f17f0fed-0615-4d18-8716-afee79fa082c",
+      "charged_tokens": 4209,
+      "ttft_ms": 177.082,
+      "total_latency_ms": 432.818,
+      "created_at": "2026-12-13T17:30:20.012699+00:00"
+    },
+    {
+      "request_id": "req-abd59786-02d9-4f03-9330-27688a2a47a9",
+      "charged_tokens": 4209,
+      "ttft_ms": 177.076,
+      "total_latency_ms": 433.677,
+      "created_at": "2026-12-13T17:30:20.012699+00:00"
+    },
+    {
+      "request_id": "req-7f6bf808-fb4d-445e-bf01-693b13f45ea8",
+      "charged_tokens": 4493,
+      "ttft_ms": 169.635,
+      "total_latency_ms": 10792.611,
+      "created_at": "2026-12-13T17:30:30.863567+00:00"
+    },
+    {
+      "request_id": "req-6771b3d0-37bb-44cf-ba7c-600631d7e095",
+      "charged_tokens": 4769,
+      "ttft_ms": 132.433,
+      "total_latency_ms": 20709.496,
+      "created_at": "2026-12-13T17:30:40.90598+00:00"
+    },
+    {
+      "request_id": "req-4ad7b313-5454-4380-b5ab-573b50dbcab6",
+      "charged_tokens": 4847,
+      "ttft_ms": 168.621,
+      "total_latency_ms": 23584.199,
+      "created_at": "2026-12-13T17:30:43.720481+00:00"
+    },
+    {
+      "request_id": "req-78d1d124-039a-4ab9-8784-2a64b2406031",
+      "charged_tokens": 4968,
+      "ttft_ms": 168.924,
+      "total_latency_ms": 27941.463,
+      "created_at": "2026-12-13T17:30:48.140799+00:00"
+    },
+    {
+      "request_id": "req-3c161047-1185-4155-b110-cb0765ad7131",
+      "charged_tokens": 4799,
+      "ttft_ms": 170.632,
+      "total_latency_ms": 22318.514,
+      "created_at": "2026-12-13T17:31:10.634026+00:00"
+    },
+    {
+      "request_id": "req-cb02af18-7f0c-44ec-923f-fecc94c6bc46",
+      "charged_tokens": 4968,
+      "ttft_ms": 133.113,
+      "total_latency_ms": 28393.052,
+      "created_at": "2026-12-13T17:31:16.660819+00:00"
+    },
+    {
+      "request_id": "req-1cd542eb-e40c-4ecd-8388-570fd09801c9",
+      "charged_tokens": 4968,
+      "ttft_ms": 168.629,
+      "total_latency_ms": 28392.66,
+      "created_at": "2026-12-13T17:31:16.660819+00:00"
+    },
+    {
+      "request_id": "req-20163b79-3dc6-4d02-8744-698f455f6fa4",
+      "charged_tokens": 4968,
+      "ttft_ms": 169.146,
+      "total_latency_ms": 28393.38,
+      "created_at": "2026-12-13T17:31:16.660819+00:00"
+    },
+    {
+      "request_id": "req-27a48b14-4148-4e41-912a-fc03e65b4bc9",
+      "charged_tokens": 64,
+      "ttft_ms": 117.444,
+      "total_latency_ms": 394.458,
+      "created_at": "2026-12-13T17:31:21.280047+00:00"
+    },
+    {
+      "request_id": "req-bf4ac0b2-dc2a-4e1d-926f-75822442a002",
+      "charged_tokens": 64,
+      "ttft_ms": 157.555,
+      "total_latency_ms": 432.573,
+      "created_at": "2026-12-13T17:31:21.280047+00:00"
+    },
+    {
+      "request_id": "req-0fb5a1e6-8628-4235-9e20-5e6960a32250",
+      "charged_tokens": 64,
+      "ttft_ms": 157.925,
+      "total_latency_ms": 433.292,
+      "created_at": "2026-12-13T17:31:21.280047+00:00"
+    },
+    {
+      "request_id": "req-0fb2340f-44a5-4336-bd38-341cc4b7e11d",
+      "charged_tokens": 64,
+      "ttft_ms": 157.874,
+      "total_latency_ms": 433.84,
+      "created_at": "2026-12-13T17:31:21.280047+00:00"
+    },
+    {
+      "request_id": "req-1737f821-a74e-467c-9a5a-c76f2e1af6de",
+      "charged_tokens": 64,
+      "ttft_ms": 91.681,
+      "total_latency_ms": 348.061,
+      "created_at": "2026-12-13T17:31:21.885195+00:00"
+    },
+    {
+      "request_id": "req-39a6550c-a0e9-45c7-850d-36640146a242",
+      "charged_tokens": 64,
+      "ttft_ms": 128.185,
+      "total_latency_ms": 384.607,
+      "created_at": "2026-12-13T17:31:21.885195+00:00"
+    },
+    {
+      "request_id": "req-61acb3bc-894b-4c34-8645-11dab2e38a7f",
+      "charged_tokens": 64,
+      "ttft_ms": 128.324,
+      "total_latency_ms": 385.038,
+      "created_at": "2026-12-13T17:31:21.885195+00:00"
+    },
+    {
+      "request_id": "req-f8984ddb-746a-4ddd-bfc6-ee96fc077a2c",
+      "charged_tokens": 64,
+      "ttft_ms": 128.319,
+      "total_latency_ms": 385.777,
+      "created_at": "2026-12-13T17:31:21.885195+00:00"
+    },
+    {
+      "request_id": "req-df178c24-05ad-4d05-bbdb-d0b8f4a4efaa",
+      "charged_tokens": 808,
+      "ttft_ms": 115.968,
+      "total_latency_ms": 28350.395,
+      "created_at": "2026-12-13T17:31:50.39845+00:00"
+    },
+    {
+      "request_id": "req-6c732495-5d11-4d5d-80a5-ff9f4e38f183",
+      "charged_tokens": 808,
+      "ttft_ms": 152.05,
+      "total_latency_ms": 28350.402,
+      "created_at": "2026-12-13T17:31:50.39845+00:00"
+    },
+    {
+      "request_id": "req-8182a0ae-c2a1-46fb-86b0-237339f04c05",
+      "charged_tokens": 808,
+      "ttft_ms": 151.349,
+      "total_latency_ms": 28349.747,
+      "created_at": "2026-12-13T17:31:50.39845+00:00"
+    },
+    {
+      "request_id": "req-8b28c7b2-532f-42a1-a198-3682b4d31c50",
+      "charged_tokens": 808,
+      "ttft_ms": 151.303,
+      "total_latency_ms": 28350.505,
+      "created_at": "2026-12-13T17:31:50.39845+00:00"
+    },
+    {
+      "request_id": "req-9373fed3-7566-4121-8ef6-3365001bc2c8",
+      "charged_tokens": 11104,
+      "ttft_ms": 134.459,
+      "total_latency_ms": 393.378,
+      "created_at": "2026-12-13T17:31:51.004966+00:00"
+    },
+    {
+      "request_id": "req-3136d01d-3d1f-4903-85e8-853fce789e26",
+      "charged_tokens": 11104,
+      "ttft_ms": 171.564,
+      "total_latency_ms": 430.263,
+      "created_at": "2026-12-13T17:31:51.004966+00:00"
+    },
+    {
+      "request_id": "req-41f3b113-f409-473c-bb15-1cc5cc59c1d6",
+      "charged_tokens": 11104,
+      "ttft_ms": 171.751,
+      "total_latency_ms": 430.938,
+      "created_at": "2026-12-13T17:31:51.004966+00:00"
+    },
+    {
+      "request_id": "req-596c6939-83f5-44a8-a872-022aa49cf02c",
+      "charged_tokens": 11104,
+      "ttft_ms": 171.48,
+      "total_latency_ms": 431.373,
+      "created_at": "2026-12-13T17:31:51.004966+00:00"
+    },
+    {
+      "request_id": "req-e96012ef-6748-45cd-a9e8-1a69dc0864bf",
+      "charged_tokens": 11104,
+      "ttft_ms": 100.743,
+      "total_latency_ms": 353.711,
+      "created_at": "2026-12-13T17:31:51.611047+00:00"
+    },
+    {
+      "request_id": "req-f3ef9cfe-f8a0-4c1f-88c3-607eae6bf9bc",
+      "charged_tokens": 11104,
+      "ttft_ms": 136.292,
+      "total_latency_ms": 388.337,
+      "created_at": "2026-12-13T17:31:51.611047+00:00"
+    },
+    {
+      "request_id": "req-e1b8e46d-b939-4812-826b-eff32d073be2",
+      "charged_tokens": 11104,
+      "ttft_ms": 136.164,
+      "total_latency_ms": 388.683,
+      "created_at": "2026-12-13T17:31:51.611047+00:00"
+    },
+    {
+      "request_id": "req-2460dbdc-75a8-4508-b7bb-fe253501f31c",
+      "charged_tokens": 11104,
+      "ttft_ms": 136.249,
+      "total_latency_ms": 389.301,
+      "created_at": "2026-12-13T17:31:51.611047+00:00"
+    },
+    {
+      "request_id": "req-564db46a-96c4-4e0b-869b-0af6a58a9652",
+      "charged_tokens": 4799,
+      "ttft_ms": 169.429,
+      "total_latency_ms": 22016.242,
+      "created_at": "2026-12-13T17:32:13.701563+00:00"
+    },
+    {
+      "request_id": "req-a36c0cc8-2805-4c7d-8603-58ec551aa281",
+      "charged_tokens": 4968,
+      "ttft_ms": 134.672,
+      "total_latency_ms": 28161.83,
+      "created_at": "2026-12-13T17:32:19.931406+00:00"
+    },
+    {
+      "request_id": "req-be97f0f7-1253-40e2-be7a-2c05aae413ca",
+      "charged_tokens": 4968,
+      "ttft_ms": 169.739,
+      "total_latency_ms": 28162.342,
+      "created_at": "2026-12-13T17:32:19.931406+00:00"
+    },
+    {
+      "request_id": "req-efe0be08-3721-41ff-b666-8ed44655fbe3",
+      "charged_tokens": 4968,
+      "ttft_ms": 169.796,
+      "total_latency_ms": 28162.801,
+      "created_at": "2026-12-13T17:32:19.931406+00:00"
+    },
+    {
+      "request_id": "req-2dd69143-da4b-402f-9e7f-dbade6e7279a",
+      "charged_tokens": 49,
+      "ttft_ms": 117.59,
+      "total_latency_ms": 385.188,
+      "created_at": "2026-12-13T17:32:20.536326+00:00"
+    },
+    {
+      "request_id": "req-0ea274c9-7a8c-4d00-b7f6-560900ecc734",
+      "charged_tokens": 49,
+      "ttft_ms": 154.209,
+      "total_latency_ms": 422.957,
+      "created_at": "2026-12-13T17:32:20.536326+00:00"
+    },
+    {
+      "request_id": "req-c06fd309-cf7d-4df6-a2a6-51e8c60942b8",
+      "charged_tokens": 49,
+      "ttft_ms": 154.31,
+      "total_latency_ms": 423.759,
+      "created_at": "2026-12-13T17:32:20.536326+00:00"
+    },
+    {
+      "request_id": "req-cc113285-76e4-4f56-b554-34c538e2815c",
+      "charged_tokens": 49,
+      "ttft_ms": 154.399,
+      "total_latency_ms": 424.482,
+      "created_at": "2026-12-13T17:32:20.536326+00:00"
+    },
+    {
+      "request_id": "req-68a13ab4-847f-4be4-9be8-c8c76db48a2a",
+      "charged_tokens": 52,
+      "ttft_ms": 82.625,
+      "total_latency_ms": 339.351,
+      "created_at": "2026-12-13T17:32:20.942629+00:00"
+    },
+    {
+      "request_id": "req-2417787a-63e6-42e9-803d-b3237a348555",
+      "charged_tokens": 52,
+      "ttft_ms": 119.477,
+      "total_latency_ms": 377.773,
+      "created_at": "2026-12-13T17:32:21.146595+00:00"
+    },
+    {
+      "request_id": "req-973acf8e-8315-4e85-a9ca-e2eafc66c536",
+      "charged_tokens": 52,
+      "ttft_ms": 120.004,
+      "total_latency_ms": 378.332,
+      "created_at": "2026-12-13T17:32:21.146595+00:00"
+    },
+    {
+      "request_id": "req-1ca98b34-3626-4a8e-9902-4641950d6106",
+      "charged_tokens": 52,
+      "ttft_ms": 120.585,
+      "total_latency_ms": 379.38,
+      "created_at": "2026-12-13T17:32:21.146595+00:00"
+    },
+    {
+      "request_id": "req-dc9a753d-ad3e-4464-afdb-8598d8b22090",
+      "charged_tokens": 808,
+      "ttft_ms": 122.94,
+      "total_latency_ms": 27714.536,
+      "created_at": "2026-12-13T17:32:49.059322+00:00"
+    },
+    {
+      "request_id": "req-a1f84127-ba40-45ef-964b-fe7e090eaa49",
+      "charged_tokens": 808,
+      "ttft_ms": 161.079,
+      "total_latency_ms": 27715.72,
+      "created_at": "2026-12-13T17:32:49.059322+00:00"
+    },
+    {
+      "request_id": "req-29c8a510-67c2-495f-afba-0319a5818bc0",
+      "charged_tokens": 808,
+      "ttft_ms": 161.459,
+      "total_latency_ms": 27716.991,
+      "created_at": "2026-12-13T17:32:49.059322+00:00"
+    },
+    {
+      "request_id": "req-146bb36d-2fc6-46fc-b7a9-73a079842c4e",
+      "charged_tokens": 808,
+      "ttft_ms": 161.387,
+      "total_latency_ms": 27717.215,
+      "created_at": "2026-12-13T17:32:49.059322+00:00"
+    },
+    {
+      "request_id": "req-89edc28a-9231-4aa3-8eb7-dc92c6ee1597",
+      "charged_tokens": 4209,
+      "ttft_ms": 131.736,
+      "total_latency_ms": 386.299,
+      "created_at": "2026-12-13T17:32:49.665522+00:00"
+    },
+    {
+      "request_id": "req-ba3fb3af-e8c0-42e3-b6d4-a21134298d47",
+      "charged_tokens": 4209,
+      "ttft_ms": 168.507,
+      "total_latency_ms": 422.907,
+      "created_at": "2026-12-13T17:32:49.665522+00:00"
+    },
+    {
+      "request_id": "req-f6eacbb5-b968-4618-a834-e3f998ac8167",
+      "charged_tokens": 4209,
+      "ttft_ms": 168.815,
+      "total_latency_ms": 423.718,
+      "created_at": "2026-12-13T17:32:49.665522+00:00"
+    },
+    {
+      "request_id": "req-e20cdbb4-d79b-415d-bd49-d811a0338863",
+      "charged_tokens": 4209,
+      "ttft_ms": 169.065,
+      "total_latency_ms": 424.833,
+      "created_at": "2026-12-13T17:32:49.665522+00:00"
+    },
+    {
+      "request_id": "req-f87d7018-4803-4cb5-b111-71d03b2115c4",
+      "charged_tokens": 4212,
+      "ttft_ms": 96.136,
+      "total_latency_ms": 350.592,
+      "created_at": "2026-12-13T17:32:50.270575+00:00"
+    },
+    {
+      "request_id": "req-33c6e8a6-b3eb-4a4c-afbf-ecb0291df526",
+      "charged_tokens": 4212,
+      "ttft_ms": 133.088,
+      "total_latency_ms": 387.218,
+      "created_at": "2026-12-13T17:32:50.270575+00:00"
+    },
+    {
+      "request_id": "req-cca3e295-e8b6-440f-8b34-b031605220ef",
+      "charged_tokens": 4212,
+      "ttft_ms": 133.336,
+      "total_latency_ms": 387.596,
+      "created_at": "2026-12-13T17:32:50.270575+00:00"
+    },
+    {
+      "request_id": "req-a9678cb7-d287-4869-87e0-430df62bc48e",
+      "charged_tokens": 4212,
+      "ttft_ms": 133.896,
+      "total_latency_ms": 388.542,
+      "created_at": "2026-12-13T17:32:50.270575+00:00"
+    },
+    {
+      "request_id": "req-4bdea3a5-820c-40da-b207-82b46eea379e",
+      "charged_tokens": 4842,
+      "ttft_ms": 132.931,
+      "total_latency_ms": 23558.921,
+      "created_at": "2026-12-13T17:33:13.963999+00:00"
+    },
+    {
+      "request_id": "req-c8fcda0a-ae1b-450d-acb4-d90529232ff0",
+      "charged_tokens": 4968,
+      "ttft_ms": 169.667,
+      "total_latency_ms": 28214.144,
+      "created_at": "2026-12-13T17:33:18.585183+00:00"
+    },
+    {
+      "request_id": "req-8d253e2c-ed18-4a97-8c08-5ed4af934bdd",
+      "charged_tokens": 4968,
+      "ttft_ms": 169.912,
+      "total_latency_ms": 28215.355,
+      "created_at": "2026-12-13T17:33:18.585183+00:00"
+    },
+    {
+      "request_id": "req-78680e34-dbc9-4219-a970-1f830b68212f",
+      "charged_tokens": 4968,
+      "ttft_ms": 170.187,
+      "total_latency_ms": 28216.024,
+      "created_at": "2026-12-13T17:33:18.585183+00:00"
+    }
+  ]
+}
