@@ -3,7 +3,7 @@
 KubeHetero-AI 在 Kubernetes 上把推理请求分配给 MetaX C500 和 NVIDIA A100。项目还验证了同一张 GPU 上的在线推理与离线批处理如何共享显存，以及客户端中途断开时如何结算用量。
 
 - [Agent](agent/) 通过 `mx-smi` 或 `pynvml` 采集设备指标，代理 vLLM 的 OpenAI 兼容接口。无 GPU 时可使用 Mock 模式。
-- [Gateway](gateway/) 根据模型、显存和节点负载选择后端。Redis Lua 脚本负责预扣与结算，网关将用量写入 PostgreSQL。SSE 断连时按非空增量估算输出 Token 数。
+- [Gateway](gateway/) 根据模型、显存和节点负载选择后端。Redis Lua 脚本负责预扣与结算，网关将用量写入 PostgreSQL。SSE 断连时优先采用已成功刷新的累计用量，缺少统计时按非空增量估算。
 - [Controller](controller/) 根据 KEDA 的扩容信号和 Kueue 的调度结果切换 GPU 用途。`Slot-Bridge`（`SlotLease`）是同步 Kubernetes 调度与远端节点状态的 External Resource Reconciler。
 - [Benchmark](benchmark/) 记录单卡吞吐、首 Token 延迟、前缀缓存、故障转移和断连计费的实验结果。
 

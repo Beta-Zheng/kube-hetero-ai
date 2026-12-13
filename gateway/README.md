@@ -4,13 +4,12 @@
 
 ## 结算升级与核对
 
-已有 PostgreSQL 实例须在升级网关前依次执行[扣款迁移](../deploy/migrations/001_usage_settlement.sql)和[用量来源迁移](../deploy/migrations/002_usage_source.sql)。新库使用 [初始化清单](../deploy/k8s/02-postgres.yaml)。只更新 ConfigMap 不会修改已有表。网关启动时检查新列，缺列会退出。
+升级已有 PostgreSQL 实例时，脚本在一个事务中执行[扣款迁移](../deploy/migrations/001_usage_settlement.sql)和[用量来源迁移](../deploy/migrations/002_usage_source.sql)，检查列后提交。任一步失败都会回滚。新库使用 [初始化清单](../deploy/k8s/02-postgres.yaml)。只更新 ConfigMap 不会修改已有表。网关启动时检查新列，缺列会退出。
 
-`REQUIRES_CLUSTER` 在仓库根目录使用目标数据库连接执行以下命令。
+直连已有数据库时，在仓库根目录设置 `DATABASE_URL` 后执行一次迁移。不加 `--migrate` 时只检查表结构。
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/001_usage_settlement.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/002_usage_source.sql
+bash deploy/scripts/check_gateway_schema.sh --local --migrate
 ```
 
 仓库内的集群部署脚本默认只读检查列名、类型和可空性。检查失败会在替换二进制文件前退出。`REQUIRES_CLUSTER` 执行 `bash deploy/scripts/check_gateway_schema.sh --migrate` 可单独迁移并检查集群内的 PostgreSQL。`bash deploy/scripts/deploy_gateway.sh --migrate` 会在检查通过后继续部署。
@@ -21,9 +20,18 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/002_usage_source.sq
 - PostgreSQL 的 `total_tokens` 表示申报量，`charged_tokens` 表示确认扣款。余额不足时两者可能不同。`settlement_state = 'SETTLED'` 表示已确认，其他非空状态需要核对。历史行的新列为 NULL。成本仍按申报用量估算。
 - Prometheus 的 `hetero_gateway_settlement_attempts_total` 按结果统计尝试次数，包含重试。日志保留请求 ID、申报量及失败原因。预扣失败且未转发的请求没有推理账单。
 
-重置租户时，网关将当前待结算索引移到 `quota:<tenant>:pending:archive:<重置前的账户版本>`，保留请求详情。归档和隔离记录没有自动清理期限。
+重置租户时，网关将当前待结算索引移到 `quota:<tenant>:pending:archive:<重置前的账户版本>`，保留请求详情。未核对的归档和隔离记录不会自动删除。
 
 在 `gateway/` 下设置指向目标实例的 `REDIS_URL`。`go run ./cmd/reconcile -tenant "$tenant"` 只读列出最早的 50 笔预扣及其时间。仅在核对日志并确认请求未转发后，才可执行 `go run ./cmd/reconcile -tenant "$tenant" -release-unforwarded "$request" -reserved-at-ms "$timestamp"`。此命令按零用量解冻，拒绝时间戳不匹配的预扣，不写推理账单。
+
+核对完毕后，在 `gateway/` 下按记录类型选择一条命令。`retain` 是从核对时起算的保留时长，使用 Go 时长格式，例如 `720h`。保留期由操作人指定，最短一秒。命令不结算、不修改余额。
+
+```bash
+go run ./cmd/reconcile -resolve-dead "$dead_id" -retain "$retain"
+go run ./cmd/reconcile -tenant "$tenant" -resolve-archive "$request" -epoch "$epoch" -retain "$retain"
+```
+
+`dead_id` 取隔离流中的事件 ID，勿使用原流的 `source_id`。核对后，事件移至 `ledger:usage:dead:v1:resolved:<dead_id>`。归档请求从旧索引移除，原请求 hash 标为 `archived`。Redis 在保留期结束后删除相应键。当前账户版本的请求不能按归档处理。
 
 待结算列表包含仍在运行的请求。出现 `ACCOUNT_CHANGED` 时检查租户重置记录，禁止用旧请求扣减新账户。网关不会自动退还无法确认的扣款，需逐笔核对。
 
@@ -45,7 +53,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/002_usage_source.sq
 
 1. [HTTP 处理函数](internal/proxy/handler.go) 校验 API 密钥。[预扣脚本](internal/meter/lua.go) 在一次调用中检查每分钟请求数、Token 数和余额。额度不足返回 429，计量服务不可用返回 503。
 2. [节点探测](internal/router/discovery.go) 定期读取 `/health` 和 `/metrics`。[路由器](internal/router/scorer.go) 先按健康状态、模型和已知显存筛选节点，再执行 `auto`、`round-robin` 或 `least-conn`。显存门槛由模型名估算，不能保证模型一定能加载。
-3. 对 SSE 请求，网关设置 `stream_options.include_usage`。正常结束时优先使用上游的 `usage`。断连时按首个候选回复中包含正文、推理内容或工具调用的增量数估算输出用量。
+3. 对 SSE 请求，网关设置 `stream_options.include_usage`。正常结束时优先使用上游的 `usage`。内置 Mock 节点还会逐事件报告累计用量。支持该选项的外部节点可在 `BACKEND_ENDPOINTS` JSON 或节点注册参数中设置 `"continuous_usage": true`，网关会向该节点发送 `stream_options.continuous_usage_stats=true`。
 4. [账单消费者](internal/meter/outbox.go) 读取 Redis Stream。[PostgreSQL 写入逻辑](internal/meter/ledger.go) 在同一个事务中保存账单和租户余额。
 
 ## 请求限制和流式响应
@@ -63,7 +71,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/002_usage_source.sq
 
 网关以空行识别完整事件。响应头发出后，HTTP 状态码保持 200。流中断时，网关不会补发 `[DONE]` 或在流尾追加 JSON 错误。客户端应检查结束事件，运维人员可按 `X-Request-ID` 查询账本中的 `status_code` 和 `disconnected`。
 
-上游返回完整的 `usage` 且之后没有新内容时，按上游统计结算，`usage_source` 为 `upstream_reported`。缺少 `[DONE]` 仍记为上游异常。客户端断开或缺少有效统计时，按成功写出并刷新的非空增量估算输出量，记为 `estimated_stream`。写入成功不能证明客户端收到全部内容。
+上游返回完整的 `usage` 且之后没有新内容时，按上游统计结算，`usage_source` 为 `upstream_reported`。缺少 `[DONE]` 仍记为上游异常。客户端断开时只统计写入和刷新均成功的事件。已有累计用量但后续增量缺少统计时，只估算新增部分，记为 `mixed_stream`。没有有效统计时记为 `estimated_stream`。估算时每个候选回复的正文、推理内容或工具调用在同一事件内合计一次，单个增量可能含多个 Token。写入成功不能证明客户端收到全部内容。
 
 非流式成功响应缺少统计时只估算输入量，记为 `estimated_prompt`。没有可用统计或估算时记为 `unknown`，按零用量结算。历史记录的来源可为 NULL。`upstream_prompt_tokens` 和 `upstream_completion_tokens` 保存有效的上游统计，便于核对断连时的差额。
 
