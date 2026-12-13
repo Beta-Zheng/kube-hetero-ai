@@ -130,3 +130,17 @@ kube-hetero-ai/
 - **MetaX C500 + NVIDIA A100 跨厂商双真机联合验证（`c500-real-0` + `a100-real-0`）**：双真机同时在线分流推理，随后将 `c500-real-0` 置为 `offline`，后续 `6/6` 请求 **100% 自动切流至 `a100-real-0`**（`TTFT 455.9–866.8 ms`），PG 分卡分状态记录双厂商账本（`a100-real-0` `24` 条、`c500-real-0` `12` 条），Grafana 看板记录双卡监控曲线。
 
 ![Grafana C500+A100 Dual Real GPU](docs/grafana/c500-a100-dual-real-2026-12-02.png)
+
+### 实验 6：Qwen4-35B-A3B（AWQ-W4A16 / Q4_K_M / 纯 BF16）A100-40GB 对照与思考流计费验证
+
+- **测试对象与数据**（[real_a100_qwen4_v2_ablation.json](benchmark/results/real_a100_qwen4_v2_ablation.json)、[real_a100_qwen4_v2_ablation.csv](benchmark/results/real_a100_qwen4_v2_ablation.csv)）：在单张 `NVIDIA A100-SXM4-40GB`（`83 GiB` 宿主机内存）上对比 `vLLM AWQ-W4A16`（`35.5 GiB` 显存，Engram CPU 卸载）、`llama.cpp Q4_K_M`（`24.3 GiB` 显存，中间对照）与 `llama.cpp 纯 BF16`（`31.5 GiB` 显存，`--n-cpu-moe 25` 混合卸载）。
+- **配对精度（`seed=42`，`OCRBench / ChartQA / MathVista / GSM8K` 各 `50` 题，共 `200` 题，严格 `FINAL:` 锚点判分）**：
+  - 同用 `llama.cpp` 引擎（`N=100`）：`Q4_K_M`（`90/100`）与 `纯 BF16`（`90/100`）打平（McNemar `p = 1.0000`），4-bit 量化未造成明显掉点；
+  - 跨引擎对比（`N=200`）：`vLLM AWQ-W4A16`（`173/200 = 86.5%`）与 `llama.cpp 纯 BF16`（`169/200 = 84.5%`）无统计显著差异（McNemar `p = 0.3438`）。
+- **稳态压测与长上下文**：
+  - `vLLM AWQ` 稳态扫描（`1024 -> 256`，关 Prefix Cache）：`r=1.0 req/s` 输出 `245.1 tok/s`（`ITL P99 = 22.53 ms`）；拐点 `r=4.0` 输出 `933.2 tok/s`（`TTFT P99 = 1,999.4 ms`）；饱和峰值 `r=8.0` 达 `1,122.3 tok/s`。
+  - 去缓存高熵代码多针（`cache_prompt=false`）：`vLLM AWQ` 在 `7.8K / 30.6K` 冷 Prefill 达 `7,268–7,321 tok/s`（`3/3` 全对，Decode `135.8–136.4 tok/s`）；`llama.cpp 纯 BF16` 在 `4.1K / 15.8K / 29.1K / 44.7K` 冷 Prefill 保持 `65.4 → 74.6 tok/s` 无二次衰减（`44.7K` `2/2` 全对，零 OOM）。
+  - 故障注入 6 步 SRE 排错（`k=5`）：`vLLM AWQ` 与 `llama.cpp BF16` 均为 **`5/5`（`0` 违规）**，平均耗时 `8.83 s` vs `226.59 s`。
+- **网关思考流断连对账与 35B 显存拦截**：GCE 本机压测中 32GB 模拟节点 `0` 误命中（100% 路由至 40GB A100）；10 组 4K 代码前缀热缓存使 TTFT 降 `61.51%`；45 笔思考流请求（含 15 笔仅收到 `delta.reasoning` 即断连）结束后 Redis 与 PG 账本合计 **`14,753` tokens（0 误差）**，`frozen=0`，零误熔断。
+
+![Qwen4-35B-A3B v2 Ablation on A100-40GB](docs/charts/qwen4_v2_ablation_a100.png)
