@@ -78,6 +78,8 @@ func TestPrimeMetricsMaterializesZeroSeries(t *testing.T) {
 
 func TestPrimeMetricsIsIdempotentAndDoesNotInflateRealTraffic(t *testing.T) {
 	ep := config.BackendEndpoint{NodeID: "prime-idem", GPUModel: "Test-GPU"}
+	// 同一进程可重复运行测试，只清理本用例递增的序列。
+	t.Cleanup(func() { reqCounter.DeleteLabelValues(testModel, ep.NodeID, ep.GPUModel, "200", "false") })
 	PrimeMetrics([]config.BackendEndpoint{ep})
 	PrimeMetrics([]config.BackendEndpoint{ep})
 

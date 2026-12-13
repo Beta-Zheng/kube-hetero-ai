@@ -2,8 +2,6 @@
 package proxy
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,8 +66,7 @@ func init() {
 // statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。
 const statusClientClosedRequest = 499
 
-// 含 Base64 图片的请求和非流式响应共用读取上限。
-const maxChatPayloadBytes = 32 << 20
+const maxRequestBytes = 32 << 20
 
 // 超时从发起请求算起，包含读取整个 SSE 响应的时间。
 const upstreamHTTPTimeout = 300 * time.Second
@@ -205,7 +202,6 @@ func (h *Handler) AdminUpsertTenantQuota(c *gin.Context) {
 }
 
 // 预扣成功后，即使找不到可用节点，也要结算并释放冻结额度。
-// 非流式与流式分别走 handleUnary / handleStream，但共享同一套限流与结算语义。
 func (h *Handler) ChatCompletions(c *gin.Context) {
 	// API key 同时兼容标准 "Bearer xxx" 与裸 token 两种写法。
 	apiKey := extractBearer(c.GetHeader("Authorization"))
@@ -220,9 +216,14 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 只解析读取上限以内的内容。超出部分不会触发单独的 HTTP 413。
-	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxChatPayloadBytes))
+	// 分块请求可能没有 Content-Length，必须在预扣前读到 EOF 或检测到超限。
+	rawBody, err := readChatRequest(c, maxRequestBytes)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "chat request too large"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
 		return
 	}
@@ -294,271 +295,36 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
+	start := time.Now()
 	if parsed.Stream {
-		h.handleStream(c, tenant, reqID, rawBody, parsed.Model, estPrompt, prefixKey, decision)
-		return
+		rawBody = injectStreamIncludeUsage(rawBody)
 	}
-	h.handleUnary(c, tenant, reqID, rawBody, parsed.Model, estPrompt, prefixKey, decision)
-}
-
-// 非流式响应缺少 usage 时使用本地估算值。
-func (h *Handler) handleUnary(
-	c *gin.Context,
-	tenant meter.TenantQuota,
-	reqID string,
-	rawBody []byte,
-	model string,
-	estPrompt int,
-	prefixKey string,
-	decision router.RouteDecision,
-) {
-	tStart := time.Now()
-	// 限制重试次数，避免单个请求同时增加多个节点的负载。
-	maxAttempts := 2
-	if len(decision.Candidates) < maxAttempts {
-		maxAttempts = len(decision.Candidates)
-	}
-
-	var resp *http.Response
-	var chosen router.BackendState
-	var lastErr error
-
-	for i := 0; i < maxAttempts; i++ {
-		cand := decision.Candidates[i]
-		// 继承客户端 context，客户端断连时上游请求也会被取消。
-		upReq, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, cand.Endpoint.URL+"/v1/chat/completions", bytes.NewReader(rawBody))
-		upReq.Header.Set("Content-Type", "application/json")
-		r, err := h.client.Do(upReq)
-		if err != nil {
-			lastErr = err
-			if c.Request.Context().Err() != nil {
-				// 客户端取消请求不计入节点故障。
-				h.settleAndLog(tenant.TenantID, reqID, model, cand.Endpoint.NodeID, cand.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), true, statusClientClosedRequest)
-				return
-			}
-			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, err.Error())
-			continue
-		}
-		// 上游返回 502 及以上状态码时尝试下一个节点。
-		if r.StatusCode >= 502 {
-			r.Body.Close()
-			lastErr = fmt.Errorf("upstream status %d", r.StatusCode)
-			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, lastErr.Error())
-			continue
-		}
-		resp = r
-		chosen = cand
-		break
-	}
-
-	if resp == nil {
-		// 所有候选都失败：按 502 结算（预扣会被退还）并返回上游最后错误。
-		h.settleAndLog(tenant.TenantID, reqID, model, decision.Selected.Endpoint.NodeID, decision.Selected.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, http.StatusBadGateway)
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("all upstream candidates failed: %v", lastErr)})
-		return
-	}
-	defer resp.Body.Close()
-
-	// LimitReader 到达上限就返回 EOF，无法区分完整响应和截断响应。
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChatPayloadBytes))
-	if err != nil {
-		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, http.StatusBadGateway)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed reading upstream response"})
-		return
-	}
-
-	// 成功响应中有 usage 时使用上游统计，否则保留估算值。
-	promptTok, compTok := estPrompt, 0
-	var parsedResp struct {
-		Usage *struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
-	}
-	if resp.StatusCode == http.StatusOK && json.Unmarshal(body, &parsedResp) == nil && parsedResp.Usage != nil {
-		promptTok = parsedResp.Usage.PromptTokens
-		compTok = parsedResp.Usage.CompletionTokens
-	} else if resp.StatusCode >= 400 {
-		promptTok, compTok = 0, 0
-	}
-
-	// 只为成功请求记录前缀与节点的对应关系。
-	if resp.StatusCode == http.StatusOK {
-		h.scorer.RecordPrefixAffinity(prefixKey, chosen.Endpoint.NodeID)
-	}
-	latMs := elapsedMs(tStart)
-	h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, promptTok, compTok, latMs, latMs, false, resp.StatusCode)
-	setRoutingHeaders(c, chosen, decision)
-	c.Data(resp.StatusCode, "application/json", body)
-}
-
-// SSE 一旦开始写入客户端，切换上游会重复输出已发送的内容。
-func (h *Handler) handleStream(
-	c *gin.Context,
-	tenant meter.TenantQuota,
-	reqID string,
-	rawBody []byte,
-	model string,
-	estPrompt int,
-	prefixKey string,
-	decision router.RouteDecision,
-) {
-	tStart := time.Now()
-	// 请求上游在流结束时返回 usage，客户端提前断开时可能收不到该字段。
-	injectedBody := injectStreamIncludeUsage(rawBody)
-
-	var resp *http.Response
-	var chosen router.BackendState
-	var lastErr error
-
-	// 只在开始转发 SSE 前尝试其他节点。
-	maxAttempts := 2
-	if len(decision.Candidates) < maxAttempts {
-		maxAttempts = len(decision.Candidates)
-	}
-	for i := 0; i < maxAttempts; i++ {
-		cand := decision.Candidates[i]
-		upReq, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, cand.Endpoint.URL+"/v1/chat/completions", bytes.NewReader(injectedBody))
-		upReq.Header.Set("Content-Type", "application/json")
-		r, err := h.client.Do(upReq)
-		if err != nil {
-			lastErr = err
-			if c.Request.Context().Err() != nil {
-				// 客户端取消请求不计入节点故障。
-				h.settleAndLog(tenant.TenantID, reqID, model, cand.Endpoint.NodeID, cand.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), true, statusClientClosedRequest)
-				return
-			}
-			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, err.Error())
-			continue
-		}
-		if r.StatusCode >= 502 {
-			r.Body.Close()
-			lastErr = fmt.Errorf("upstream status %d", r.StatusCode)
-			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, lastErr.Error())
-			continue
-		}
-		resp = r
-		chosen = cand
-		break
-	}
-
-	if resp == nil {
-		h.settleAndLog(tenant.TenantID, reqID, model, decision.Selected.Endpoint.NodeID, decision.Selected.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, http.StatusBadGateway)
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("all upstream candidates failed: %v", lastErr)})
-		return
-	}
-	defer resp.Body.Close()
-
-	// 上游返回业务错误时按 JSON 原样转发，不进入 SSE 流处理。
-	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, resp.StatusCode)
+	resp, chosen, status := h.openUpstream(c.Request.Context(), decision.Candidates, rawBody)
+	ep := chosen.Endpoint
+	result := upstreamResult{status: status, disconnected: status == statusClientClosedRequest}
+	if resp != nil {
 		setRoutingHeaders(c, chosen, decision)
-		c.Data(resp.StatusCode, "application/json", errBody)
-		return
-	}
-
-	setRoutingHeaders(c, chosen, decision)
-	// SSE 必需响应头：关闭缓冲以便 token 逐块送达客户端。
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Status(http.StatusOK)
-	c.Writer.Flush()
-
-	// streamedChunks 在写客户端前累加，不能用它判断客户端收到多少 Token。
-	var (
-		ttftMs         float64
-		streamedChunks int
-		usagePrompt    int
-		usageComp      int
-		hasUsage       bool
-		disconnected   bool
-	)
-
-	// 用 defer 集中结算：正常读完、客户端断连、写回失败等所有退出路径都会执行。
-	defer func() {
-		if c.Request.Context().Err() != nil {
-			disconnected = true
-		}
-		finalPrompt, finalComp := estPrompt, streamedChunks
-		// 断连时通常收不到最终 usage chunk，改用预估值与已收到的块数结算。
-		if hasUsage && !disconnected {
-			finalPrompt = usagePrompt
-			finalComp = usageComp
-		}
-		// 客户端断连时不更新前缀与节点的对应关系。
-		if !disconnected {
-			h.scorer.RecordPrefixAffinity(prefixKey, chosen.Endpoint.NodeID)
-		}
-		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, finalPrompt, finalComp, ttftMs, elapsedMs(tStart), disconnected, http.StatusOK)
-	}()
-
-	// 单行 SSE 数据可能超过 Scanner 默认的 64 KiB 缓冲区。
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		select {
-		case <-c.Request.Context().Done():
-			disconnected = true
-			return
-		default:
-		}
-		line := scanner.Text()
-		if strings.HasPrefix(line, "data:") {
-			payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-			if payload != "" && payload != "[DONE]" {
-				var chunk struct {
-					Choices []struct {
-						Delta struct {
-							Content          string            `json:"content"`
-							Reasoning        string            `json:"reasoning"`
-							ReasoningContent string            `json:"reasoning_content"`
-							ToolCalls        []json.RawMessage `json:"tool_calls"`
-						} `json:"delta"`
-					} `json:"choices"`
-					Usage *struct {
-						PromptTokens     int `json:"prompt_tokens"`
-						CompletionTokens int `json:"completion_tokens"`
-					} `json:"usage"`
-				}
-				if json.Unmarshal([]byte(payload), &chunk) == nil {
-					// 不同引擎用 reasoning 或 reasoning_content 返回推理内容。
-					// 同一事件的首个 choice 即使包含多个字段也只计一次。
-					if len(chunk.Choices) > 0 {
-						d := chunk.Choices[0].Delta
-						if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
-							if ttftMs == 0 {
-								ttftMs = elapsedMs(tStart)
-								ttftHist.WithLabelValues(model, chosen.Endpoint.NodeID).Observe(ttftMs / 1000.0)
-							}
-							streamedChunks++
-						}
-					}
-					// 上游在流末回报的 usage 优先于本地估算。
-					if chunk.Usage != nil {
-						usagePrompt = chunk.Usage.PromptTokens
-						usageComp = chunk.Usage.CompletionTokens
-						hasUsage = true
-					}
-				}
+		result, err = forwardResponse(c, resp, ep.NodeID, parsed.Model, estPrompt, parsed.Stream, start)
+		resp.Body.Close()
+		if err != nil {
+			if c.Request.Context().Err() != nil {
+				result.status = statusClientClosedRequest
+			} else if errors.Is(err, errResponseTooLarge) {
+				// 超出本地读取限制不能说明节点不可用。未交付响应时退还预扣并记录核对信息。
+				result.status = http.StatusBadGateway
+				log.Printf("usage reconciliation required tenant=%q request=%q node=%q: %v", tenant.TenantID, reqID, ep.NodeID, err)
+			} else {
+				result.status = h.upstreamFailure(c.Request.Context(), ep.NodeID, err)
 			}
-		}
-
-		// 保留原始 SSE 行，避免重新编码时丢失未知字段。
-		if _, wErr := fmt.Fprintf(c.Writer, "%s\n", line); wErr != nil {
-			disconnected = true
-			return
-		}
-		// SSE 用空行标记事件结束，写完一个事件再刷新缓冲区。
-		if line == "" {
-			c.Writer.Flush()
+			result.disconnected = result.status == statusClientClosedRequest
 		}
 	}
-	c.Writer.Flush()
-	// 客户端可能在最后一次读取期间断开。
-	if c.Request.Context().Err() != nil {
-		disconnected = true
+	if result.status == http.StatusOK {
+		h.scorer.RecordPrefixAffinity(prefixKey, ep.NodeID)
+	}
+	h.settleAndLog(tenant.TenantID, reqID, parsed.Model, ep.NodeID, ep.GPUModel, result.prompt, result.completion, result.ttft, elapsedMs(start), result.disconnected, result.status)
+	if !result.disconnected && !c.Writer.Written() {
+		c.JSON(result.status, gin.H{"error": http.StatusText(result.status)})
 	}
 }
 

@@ -265,7 +265,10 @@ func TestStreamClientDisconnectSettlesByStreamedChunks(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -299,7 +302,7 @@ func TestStreamClientDisconnectSettlesByStreamedChunks(t *testing.T) {
 		t.Fatalf("settle actual = %d, want %d (estimate %d + 2 streamed chunks)", settles[0].actual, testEstPrompt+2, testEstPrompt)
 	}
 	recs := fl.waitRecords(t, 1)
-	if !recs[0].Disconnected || recs[0].CompletionTokens != 2 {
+	if !recs[0].Disconnected || recs[0].StatusCode != statusClientClosedRequest || recs[0].CompletionTokens != 2 {
 		t.Fatalf("usage record = %+v, want disconnected with 2 completion tokens", recs[0])
 	}
 }
@@ -381,7 +384,10 @@ func TestClientHangUpBeforeUpstreamHeadersDoesNotTripBreaker(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 	errCh := make(chan error, 1)
@@ -466,7 +472,10 @@ func TestStreamDisconnectDuringReasoningAndToolCallsSettlesAllDeltas(t *testing.
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -498,7 +507,7 @@ func TestStreamDisconnectDuringReasoningAndToolCallsSettlesAllDeltas(t *testing.
 		t.Fatalf("settle actual = %d, want %d (estimate %d + 3 reasoning/tool deltas)", settles[0].actual, testEstPrompt+3, testEstPrompt)
 	}
 	recs := fl.waitRecords(t, 1)
-	if !recs[0].Disconnected || recs[0].CompletionTokens != 3 || recs[0].TTFTMs <= 0 {
+	if !recs[0].Disconnected || recs[0].StatusCode != statusClientClosedRequest || recs[0].CompletionTokens != 3 || recs[0].TTFTMs <= 0 {
 		t.Fatalf("usage record = %+v, want disconnected with 3 completion tokens and TTFTMs > 0", recs[0])
 	}
 }
@@ -593,5 +602,41 @@ func TestLostReservationResponseReleasesOnlyOwnID(t *testing.T) {
 	h.ChatCompletions(c)
 	if w.Code != 503 || m.requestID == "" || len(m.settles) != 1 || m.settles[0] != (settleCall{testTenant, m.requestID, 0}) {
 		t.Fatalf("status=%d calls=%v", w.Code, m.settles)
+	}
+}
+
+func TestStreamTermination(t *testing.T) {
+	for _, tc := range []struct {
+		name, body                  string
+		wire, accounted, completion int
+	}{
+		{"empty", "", 502, 502, 0},
+		{"invalid data", "data: {\n\n", 502, 502, 0},
+		{"upstream error", sseContent("a") + "data: {\"error\":{}}\n\n", 200, 502, 1},
+		{"missing done", sseContent("a"), 200, 502, 1},
+		{"incomplete event", sseContent("a") + "data: [DONE]\n", 200, 502, 1},
+		{"done", sseContent("a") + "data: [DONE]\n\n", 200, 200, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newFakeUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+				sseHeader(w)
+				if _, err := io.WriteString(w, tc.body); err != nil {
+					t.Errorf("write event: %v", err)
+				}
+			})
+			r, fm, fl, reg := newTestProxy(t, up)
+			w := doChat(t, r, chatBody)
+			records := fl.waitRecords(t, 1)
+			got := records[0]
+			if w.Code != tc.wire || got.StatusCode != tc.accounted || got.Disconnected || got.CompletionTokens != tc.completion || len(records) != 1 || len(fm.waitSettles(t, 1)) != 1 {
+				t.Fatalf("http=%d records=%+v", w.Code, records)
+			}
+			if reg.Snapshot()[0].Healthy != (tc.accounted == 200) {
+				t.Fatal("wrong node health")
+			}
+			if tc.accounted != 200 && strings.Contains(w.Body.String(), "[DONE]") {
+				t.Fatal("forwarded incomplete terminator")
+			}
+		})
 	}
 }

@@ -146,3 +146,26 @@ func TestConcurrentPollSnapshotSelectAndMarkUnhealthy(t *testing.T) {
 		t.Fatalf("expected n1 to recover to healthy after final PollAll, got %+v", snap)
 	}
 }
+
+func TestProbeInvalidEndpointAndMetricsStatus(t *testing.T) {
+	ep := config.BackendEndpoint{NodeID: "test", URL: "http://[invalid"}
+	reg := NewDiscoveryRegistry([]config.BackendEndpoint{ep}, time.Hour)
+	reg.PollAll(context.Background())
+	if b := reg.Snapshot()[0]; b.ConsecutiveFailures != 1 || b.LastError == "" || b.Healthy {
+		t.Fatal(b)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			fmt.Fprint(w, `{"slot_mode":"online","ready":true}`)
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	ep.URL = srv.URL
+	reg.Register(ep)
+	reg.PollAll(context.Background())
+	if b := reg.Snapshot()[0]; b.ConsecutiveFailures != 2 || b.LastError != "metrics status 503" || b.Healthy {
+		t.Fatal(b)
+	}
+}

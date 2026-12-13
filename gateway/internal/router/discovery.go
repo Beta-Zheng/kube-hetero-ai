@@ -1,6 +1,4 @@
-// Package router 实现后端服务发现与智能选路：
-// DiscoveryRegistry 周期性探测节点健康与遥测并维护熔断状态，
-// Scorer 基于谓词过滤与多因子打分选出最优节点及备选集。
+// Package router 探测推理节点并按请求选择可用后端。
 package router
 
 import (
@@ -94,7 +92,7 @@ func NewDiscoveryRegistry(endpoints []config.BackendEndpoint, interval time.Dura
 // 已存在的节点只覆盖 Endpoint，保留健康状态与遥测，避免动态注册时把在线节点误置为初始状态。
 func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) {
 	ep.URL = strings.TrimRight(strings.TrimSpace(ep.URL), "/")
-	// 未指定 NodeID 时用 URL 兜底，保证 map key 非空。
+	// 未指定 NodeID 时使用 URL 作为节点标识。
 	if ep.NodeID == "" {
 		ep.NodeID = ep.URL
 	}
@@ -196,43 +194,49 @@ type healthPayload struct {
 	ServedModels []string `json:"served_models"`
 }
 
-// pollOne 探测单个后端：先取 /health 校验存活与元数据，再取 /metrics 收集遥测。
-// 任一步失败都记入连续失败计数；两步都成功后一次性更新状态并清零失败计数。
-func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
-	// /health 失败直接返回，不浪费一次 /metrics 请求。
-	hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL+"/health", nil)
-	hResp, err := r.client.Do(hReq)
+func (r *DiscoveryRegistry) probe(ctx context.Context, url string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		r.recordFailure(ep.NodeID, err.Error())
+		return nil, fmt.Errorf("build probe: %w", err)
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+// 两次探测都成功后才更新节点状态，避免用不完整的指标参与路由。
+func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
+	hBody, err := r.probe(ctx, ep.URL+"/health", 1<<20)
+	if err != nil {
+		r.recordFailure(ep.NodeID, "health "+err.Error())
 		return
 	}
-	hBody, _ := io.ReadAll(io.LimitReader(hResp.Body, 1<<20))
-	hResp.Body.Close()
-
-	if hResp.StatusCode != http.StatusOK {
-		r.recordFailure(ep.NodeID, fmt.Sprintf("health status %d", hResp.StatusCode))
-		return
-	}
-
 	var hp healthPayload
 	if err := json.Unmarshal(hBody, &hp); err != nil {
 		r.recordFailure(ep.NodeID, "invalid health json: "+err.Error())
 		return
 	}
-
-	// 解析 Prometheus 文本格式的遥测，作为打分器的主要输入。
-	mReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL+"/metrics", nil)
-	mResp, err := r.client.Do(mReq)
+	mBody, err := r.probe(ctx, ep.URL+"/metrics", 2<<20)
 	if err != nil {
-		r.recordFailure(ep.NodeID, err.Error())
+		r.recordFailure(ep.NodeID, "metrics "+err.Error())
 		return
 	}
-	mBody, _ := io.ReadAll(io.LimitReader(mResp.Body, 2<<20))
-	mResp.Body.Close()
-
 	parsed := parsePrometheusMetrics(string(mBody))
 
-	// 整轮探测结果在写锁内一次性落地，保证 Snapshot 看不到中间状态。
+	// 持锁更新两次探测的结果，避免 Snapshot 读到不同轮次的数据。
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.backends[ep.NodeID]
