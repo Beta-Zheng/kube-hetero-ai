@@ -1,6 +1,6 @@
 // Package meter 实现网关的计量与计费（FinOps）能力：
 // RedisMeter 负责租户配额的原子预扣/结算与 RPM/TPM 滑动窗口限流；
-// Ledger 负责 PostgreSQL 侧的成本定价、租户配额缓存与账单流水异步落库。
+// Ledger 负责 缓存单价与租户配额，并将账单批量写入 PostgreSQL。
 package meter
 
 import (
@@ -58,7 +58,7 @@ type UsageRecord struct {
 }
 
 // Ledger 管理 PostgreSQL 元数据缓存与异步 FinOps 账单写入。
-// mu 保护 byKey / pricing 两张只读高命中的内存缓存。
+// 读写 byKey 和 pricing 时必须持有 mu。
 type Ledger struct {
 	pool    *pgxpool.Pool
 	meter   *RedisMeter
@@ -148,8 +148,7 @@ func (l *Ledger) ReloadMetadata(ctx context.Context) error {
 	return nil
 }
 
-// LookupTenant 按 API key 解析租户：先读内存缓存，未命中时回源 PostgreSQL 并回填。
-// 这是典型的 read-through 缓存，热点租户不会每次请求都访问数据库。
+// 租户缓存未命中时查询 PostgreSQL。查询失败与密钥不存在分别返回错误和空结果。
 func (l *Ledger) LookupTenant(ctx context.Context, apiKey string) (TenantQuota, bool, error) {
 	l.mu.RLock()
 	t, ok := l.byKey[apiKey]
@@ -206,7 +205,7 @@ func (l *Ledger) UpsertTenantQuota(ctx context.Context, q TenantQuota) error {
 }
 
 // ComputeCostUSD 按 gpu_pricing 计算单次请求的 FinOps 成本（美元）。
-// 未知 GPU 型号回落到一组保守默认单价，确保账单记录不中断。
+// 未配置单价时，每百万输入和输出 Token 分别按 0.20 和 0.60 美元估算。
 func (l *Ledger) ComputeCostUSD(gpuModel string, promptTokens, completionTokens int) float64 {
 	l.mu.RLock()
 	p, ok := l.pricing[gpuModel]

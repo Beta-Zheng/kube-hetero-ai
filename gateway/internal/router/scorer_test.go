@@ -77,8 +77,7 @@ func TestScorerOverloadedC500OverflowsToA100(t *testing.T) {
 	}
 }
 
-// TestPredicateFilters27BByVRAMAndQuantization 验证 27B 模型按显存与量化后缀过滤：
-// 40G A100 承载不了 BF16 27B，而 W8A8 量化版可以落在 64G C500 上。
+// 27B 模型未标注量化格式时要求 56 GB，W8A8 版本要求 34 GB。
 func TestPredicateFilters27BByVRAMAndQuantization(t *testing.T) {
 	s := NewScorer()
 	backends := sampleBackends()
@@ -133,9 +132,8 @@ func TestScorerLongContextAndPrefixAffinity(t *testing.T) {
 	}
 }
 
-// TestPredicate35BNotHijackedBy3BAndFilters32GNodes 验证 Qwen4-35B-A3B 不会被 "-a3b" 中的 "3b" 误判为 9GB 模型：
-// 32GB 节点必须被拦截，而 40GB A100（运行 AWQ 或 BF16 CPU-MoE 混卸）必须正常放行；全显存半精度后缀则要求 >=80GB。
-func TestPredicate35BNotHijackedBy3BAndFilters32GNodes(t *testing.T) {
+// A3B 指每次推理激活的参数量。路由仍按 35B 模型筛选节点。
+func TestSelectRejects32GBFor35BMoE(t *testing.T) {
 	s := NewScorer()
 	backends := []BackendState{
 		{

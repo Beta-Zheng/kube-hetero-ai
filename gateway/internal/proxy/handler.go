@@ -1,5 +1,4 @@
-// Package proxy 实现网关的 HTTP 处理层：对外暴露 OpenAI 兼容的推理接口与运维管理接口，
-// 对内串联鉴权、原子配额预扣、智能路由、上游转发（含 SSE 流式）、结算与可观测性埋点。
+// Package proxy 处理 OpenAI 兼容请求、上游转发和用量结算。
 package proxy
 
 import (
@@ -69,10 +68,10 @@ func init() {
 // statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。
 const statusClientClosedRequest = 499
 
-// maxChatPayloadBytes 放宽至 32MiB，容纳长上下文提示词与多模态高分辨率 Base64 图像负载。
+// 含 Base64 图片的请求和非流式响应共用读取上限。
 const maxChatPayloadBytes = 32 << 20
 
-// upstreamHTTPTimeout 覆盖包含长思考链或冷启动长上下文 Prefill 在内的流式读取总时长（秒）。
+// 超时从发起请求算起，包含读取整个 SSE 响应的时间。
 const upstreamHTTPTimeout = 300 * time.Second
 
 // QuotaMeter 是 proxy 依赖的 meter.RedisMeter 配额接口子集。
@@ -90,7 +89,7 @@ type TenantLedger interface {
 }
 
 // Handler 把 HTTP 端点与推理代理、FinOps 配额管理、运维管理 API 串联起来。
-// 上游超时包含整个流式响应，每请求复用同一个 client 以复用连接池。
+// 所有请求共用 HTTP 连接池。
 type Handler struct {
 	cfg      config.Config
 	registry *router.DiscoveryRegistry
@@ -112,8 +111,7 @@ func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Sco
 	}
 }
 
-// parsedChatRequest 只抽取路由与预估所需的最小字段集，
-// 其余请求体原样透传给上游，避免 Gateway 与上游模型协议产生耦合。
+// 网关只解析路由和预扣所需的字段，转发时保留未知字段。
 type parsedChatRequest struct {
 	Model     string `json:"model"`
 	Stream    bool   `json:"stream"`
@@ -206,7 +204,7 @@ func (h *Handler) AdminUpsertTenantQuota(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "updated", "tenant": q})
 }
 
-// ChatCompletions 是核心入口：鉴权 → 预扣配额 → 智能选路 → 转发 → 结算。
+// 预扣成功后，即使找不到可用节点，也要结算并释放冻结额度。
 // 非流式与流式分别走 handleUnary / handleStream，但共享同一套限流与结算语义。
 func (h *Handler) ChatCompletions(c *gin.Context) {
 	// API key 同时兼容标准 "Bearer xxx" 与裸 token 两种写法。
@@ -222,7 +220,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 限制请求体为 maxChatPayloadBytes，防止异常超大 payload 耗尽网关内存。
+	// 只解析读取上限以内的内容。超出部分不会触发单独的 HTTP 413。
 	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxChatPayloadBytes))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
@@ -234,8 +232,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 预估提示 token + 最大输出作为预扣量：宁可多扣（后续按实际结算退还），
-	// 也不能少扣导致长回复超额用掉租户余额。
+	// 预扣量由输入估算值和输出上限组成。未指定输出上限时按 256 Token 预扣。
 	estPrompt, prefixSrc := estimatePromptAndPrefix(parsed)
 	maxOut := parsed.MaxTokens
 	if maxOut <= 0 {
@@ -246,7 +243,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	// 把请求 ID 回传给客户端，便于跨日志/账单追踪同一请求。
 	c.Header("X-Request-ID", reqID)
 
-	// 原子预扣：限流不通过或余额不足时直接 429，不会转发给上游。
+	// 配额不足和限流返回 429。账单积压或计量服务不可用时返回 503。
 	resv, err := h.meter.Reserve(c.Request.Context(), tenant.TenantID, reqID, reserveTokens)
 	if err != nil {
 		// 请求 ID 由本次调用生成，尚未转发。响应丢失时只释放同一 ID 已存在的预扣。
@@ -276,12 +273,12 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 请求头可覆盖默认路由策略，便于灰度实验不同策略。
+	// 请求未指定路由策略时使用网关配置。
 	policy := c.GetHeader("X-Routing-Policy")
 	if policy == "" {
 		policy = h.cfg.DefaultRoutingPolicy
 	}
-	// 对系统/首条消息做哈希，作为前缀亲和键提升缓存命中率。
+	// 相同前缀优先发往上次处理该前缀的节点。
 	prefixKey := router.ComputePrefixKey(prefixSrc)
 	decision, err := h.scorer.Select(h.registry.Snapshot(), router.RouteRequest{
 		Model:        parsed.Model,
@@ -304,8 +301,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	h.handleUnary(c, tenant, reqID, rawBody, parsed.Model, estPrompt, prefixKey, decision)
 }
 
-// handleUnary 处理非流式推理请求：按评分顺序最多尝试两个候选节点，
-// 失败即标记不健康（被动熔断）并切换下一个；成功后解析上游 usage 做精确结算。
+// 非流式响应缺少 usage 时使用本地估算值。
 func (h *Handler) handleUnary(
 	c *gin.Context,
 	tenant meter.TenantQuota,
@@ -317,7 +313,7 @@ func (h *Handler) handleUnary(
 	decision router.RouteDecision,
 ) {
 	tStart := time.Now()
-	// 最多尝试两个候选：在故障切换收益与重试放大流量之间取平衡。
+	// 限制重试次数，避免单个请求同时增加多个节点的负载。
 	maxAttempts := 2
 	if len(decision.Candidates) < maxAttempts {
 		maxAttempts = len(decision.Candidates)
@@ -334,17 +330,16 @@ func (h *Handler) handleUnary(
 		upReq.Header.Set("Content-Type", "application/json")
 		r, err := h.client.Do(upReq)
 		if err != nil {
-			// 传输错误说明节点不可达，立即熔断，让后续请求跳过它。
 			lastErr = err
 			if c.Request.Context().Err() != nil {
-				// The client hung up before the upstream answered; that is not a backend fault.
+				// 客户端取消请求不计入节点故障。
 				h.settleAndLog(tenant.TenantID, reqID, model, cand.Endpoint.NodeID, cand.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), true, statusClientClosedRequest)
 				return
 			}
 			h.registry.MarkUnhealthy(cand.Endpoint.NodeID, err.Error())
 			continue
 		}
-		// 5xx（从 502 起）视为上游故障；4xx 是业务错误，原样回传不切换节点。
+		// 上游返回 502 及以上状态码时尝试下一个节点。
 		if r.StatusCode >= 502 {
 			r.Body.Close()
 			lastErr = fmt.Errorf("upstream status %d", r.StatusCode)
@@ -364,7 +359,7 @@ func (h *Handler) handleUnary(
 	}
 	defer resp.Body.Close()
 
-	// 同样限制为 maxChatPayloadBytes，避免异常上游返回超大响应打爆网关。
+	// LimitReader 到达上限就返回 EOF，无法区分完整响应和截断响应。
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChatPayloadBytes))
 	if err != nil {
 		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, http.StatusBadGateway)
@@ -372,7 +367,7 @@ func (h *Handler) handleUnary(
 		return
 	}
 
-	// 默认回退到本地预估值；仅当上游 200 且带合法 usage 时才用精确值覆盖。
+	// 成功响应中有 usage 时使用上游统计，否则保留估算值。
 	promptTok, compTok := estPrompt, 0
 	var parsedResp struct {
 		Usage *struct {
@@ -387,20 +382,17 @@ func (h *Handler) handleUnary(
 		promptTok, compTok = 0, 0
 	}
 
-	// 只有成功请求才固化前缀亲和，避免把流量粘到曾失败过的节点。
+	// 只为成功请求记录前缀与节点的对应关系。
 	if resp.StatusCode == http.StatusOK {
 		h.scorer.RecordPrefixAffinity(prefixKey, chosen.Endpoint.NodeID)
 	}
 	latMs := elapsedMs(tStart)
 	h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, promptTok, compTok, latMs, latMs, false, resp.StatusCode)
-	// 把选路结果暴露给客户端，便于观测与Debug。
 	setRoutingHeaders(c, chosen, decision)
 	c.Data(resp.StatusCode, "application/json", body)
 }
 
-// handleStream 处理 SSE 流式推理请求。
-// 先注入 stream_options.include_usage 以从最后一个 chunk 拿到精确 token 用量；
-// 逐行透传上游数据并测量首 token 延迟；客户端断连时改为按估算用量结算。
+// SSE 一旦开始写入客户端，切换上游会重复输出已发送的内容。
 func (h *Handler) handleStream(
 	c *gin.Context,
 	tenant meter.TenantQuota,
@@ -412,14 +404,14 @@ func (h *Handler) handleStream(
 	decision router.RouteDecision,
 ) {
 	tStart := time.Now()
-	// 强制上游在流末返回 usage，否则断连场景下无法精确计费。
+	// 请求上游在流结束时返回 usage，客户端提前断开时可能收不到该字段。
 	injectedBody := injectStreamIncludeUsage(rawBody)
 
 	var resp *http.Response
 	var chosen router.BackendState
 	var lastErr error
 
-	// 与非流式一致：最多两次尝试，传输错误或 5xx 立即熔断并切换候选。
+	// 只在开始转发 SSE 前尝试其他节点。
 	maxAttempts := 2
 	if len(decision.Candidates) < maxAttempts {
 		maxAttempts = len(decision.Candidates)
@@ -432,7 +424,7 @@ func (h *Handler) handleStream(
 		if err != nil {
 			lastErr = err
 			if c.Request.Context().Err() != nil {
-				// The client hung up before the upstream answered; that is not a backend fault.
+				// 客户端取消请求不计入节点故障。
 				h.settleAndLog(tenant.TenantID, reqID, model, cand.Endpoint.NodeID, cand.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), true, statusClientClosedRequest)
 				return
 			}
@@ -457,7 +449,7 @@ func (h *Handler) handleStream(
 	}
 	defer resp.Body.Close()
 
-	// 上游返回业务错误时按 JSON 原样透传，不进入 SSE 流处理。
+	// 上游返回业务错误时按 JSON 原样转发，不进入 SSE 流处理。
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, resp.StatusCode)
@@ -474,7 +466,7 @@ func (h *Handler) handleStream(
 	c.Status(http.StatusOK)
 	c.Writer.Flush()
 
-	// streamedChunks 按内容块数近似输出 token；usage* 保存上游显式回报的精确值。
+	// streamedChunks 在写客户端前累加，不能用它判断客户端收到多少 Token。
 	var (
 		ttftMs         float64
 		streamedChunks int
@@ -495,18 +487,17 @@ func (h *Handler) handleStream(
 			finalPrompt = usagePrompt
 			finalComp = usageComp
 		}
-		// 断连不固化亲和，避免把后续请求粘到可能被中断的节点。
+		// 客户端断连时不更新前缀与节点的对应关系。
 		if !disconnected {
 			h.scorer.RecordPrefixAffinity(prefixKey, chosen.Endpoint.NodeID)
 		}
 		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, finalPrompt, finalComp, ttftMs, elapsedMs(tStart), disconnected, http.StatusOK)
 	}()
 
-	// 放大 Scanner 上限到 4MB：长文本单条 SSE 数据可能远超默认 64KB。
+	// 单行 SSE 数据可能超过 Scanner 默认的 64 KiB 缓冲区。
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
-		// 每个 chunk 都检查断连，及时停止读取并让 defer 走断连结算分支。
 		select {
 		case <-c.Request.Context().Done():
 			disconnected = true
@@ -532,8 +523,8 @@ func (h *Handler) handleStream(
 					} `json:"usage"`
 				}
 				if json.Unmarshal([]byte(payload), &chunk) == nil {
-					// vLLM (--reasoning-parser) 输出 delta.reasoning，llama-server 输出 delta.reasoning_content；
-					// 同时纳入 tool_calls 增量，避免客户端在思考或工具参数生成阶段断连时漏计 token 与 TTFT。
+					// 不同引擎用 reasoning 或 reasoning_content 返回推理内容。
+					// 同一事件的首个 choice 即使包含多个字段也只计一次。
 					if len(chunk.Choices) > 0 {
 						d := chunk.Choices[0].Delta
 						if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
@@ -554,25 +545,24 @@ func (h *Handler) handleStream(
 			}
 		}
 
-		// 原样透传上游行，不重组 JSON，保持 SSE 协议兼容性。
+		// 保留原始 SSE 行，避免重新编码时丢失未知字段。
 		if _, wErr := fmt.Fprintf(c.Writer, "%s\n", line); wErr != nil {
-			// 写回失败说明客户端已断开，停止从上游拉取。
 			disconnected = true
 			return
 		}
-		// SSE 以空行分隔事件，遇到空行立即 flush 保证实时性。
+		// SSE 用空行标记事件结束，写完一个事件再刷新缓冲区。
 		if line == "" {
 			c.Writer.Flush()
 		}
 	}
 	c.Writer.Flush()
-	// 流自然结束也可能恰好发生断连，最后再校验一次 context。
+	// 客户端可能在最后一次读取期间断开。
 	if c.Request.Context().Err() != nil {
 		disconnected = true
 	}
 }
 
-// 只重试传输故障。两次尝试共用独立的总预算，不能继承已取消的 HTTP 请求。
+// 传输失败最多重试一次。两次尝试共享 3 秒超时，不继承客户端的取消信号。
 func (h *Handler) settleQuota(tenantID, reqID string, actual int64, rec *meter.UsageRecord) (*int64, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -602,8 +592,7 @@ func (h *Handler) settleQuota(tenantID, reqID string, actual int64, rec *meter.U
 	return nil, "UNKNOWN", false
 }
 
-// settleAndLog 统一收尾：调用 Redis 结算预扣、更新 Prometheus 指标、入队异步账单。
-// 结算使用独立 context，保证即使客户端请求 ctx 已取消也能完成扣费与差额退还。
+// 结算脚本已写入账单事件时，无需再次入队。
 func (h *Handler) settleAndLog(
 	tenantID, reqID, model, nodeID, gpuModel string,
 	promptTok, compTok int,
@@ -652,8 +641,8 @@ func setRoutingHeaders(c *gin.Context, chosen router.BackendState, dec router.Ro
 }
 
 // injectStreamIncludeUsage 在流式请求中设置 stream_options.include_usage=true，
-// 使上游在最后一个 chunk 携带精确 token 统计。
-// 解析或序列化失败时原样返回请求体，宁可少统计也不能破坏用户请求。
+// 上游支持该选项时，最后一个事件会包含用量统计。
+// 无法修改请求体时仍转发原始请求。
 func injectStreamIncludeUsage(rawBody []byte) []byte {
 	var m map[string]any
 	if err := json.Unmarshal(rawBody, &m); err != nil {
@@ -672,9 +661,9 @@ func injectStreamIncludeUsage(rawBody []byte) []byte {
 	return out
 }
 
-// estimatePromptAndPrefix 用字符数近似估算提示 token（约每 2 个 rune 算 1 token），
-// 并提取第一条或 system 消息作为前缀亲和键。
-// 多模态 content 数组中若含 Base64 data:image，按每图固定 1024 tokens 估算，避免将数 MB 图像编码误算为数十万文本 token 触发 429 误拒。
+// 文本按每两个 Unicode 字符约一个 Token 估算。
+// 前缀取首条消息或系统消息中的文本。
+// 每个 image_url 暂按 1024 Token 预扣。远程 URL 和 Base64 图片使用相同估算值。
 func estimatePromptAndPrefix(parsed parsedChatRequest) (int, string) {
 	var totalText strings.Builder
 	var prefixSrc string

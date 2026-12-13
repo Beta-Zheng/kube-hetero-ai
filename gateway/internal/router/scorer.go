@@ -25,8 +25,7 @@ type RouteRequest struct {
 	PrefixKey    string
 }
 
-// RouteDecision 承载选中的后端及按优先级排序的备选列表。
-// Candidates 供代理层做失败切换；Score 与 PrefixHit 用于观测打分结果。
+// Candidates 按尝试顺序排列。PrefixHit 只表示前缀匹配，无法确认缓存是否命中。
 type RouteDecision struct {
 	Selected   BackendState
 	Candidates []BackendState
@@ -35,8 +34,7 @@ type RouteDecision struct {
 	PrefixHit  bool
 }
 
-// Scorer 实现谓词过滤、多因子计算/网络打分与前缀亲和。
-// rrCounter 用原子自增实现无锁轮询；prefixMap 记录前缀到节点的粘性映射。
+// rrCounter 用原子自增实现轮询。读写 prefixMap 时必须持有 prefixMu。
 type Scorer struct {
 	rrCounter  atomic.Uint64
 	prefixMu   sync.RWMutex
@@ -44,7 +42,6 @@ type Scorer struct {
 	unitPrices map[string]float64
 }
 
-// NewScorer 创建评分器并初始化默认 GPU 单价因子。
 // 未列出的 GPU 型号在 computeCost 中回退到单价 1.0。
 func NewScorer() *Scorer {
 	return &Scorer{
@@ -57,9 +54,9 @@ func NewScorer() *Scorer {
 	}
 }
 
-// ComputePrefixKey 对系统/提示词前缀做哈希，生成用于粘性前缀缓存的键。
-// 只取前 512 字节并截取 SHA-256 的前 8 字节：前缀相同的请求能命中同一节点缓存，
-// 同时又避免把整段长提示词存进内存。
+// 空前缀返回空键，不参与前缀匹配。
+// 哈希只覆盖前 512 字节，取 SHA-256 的前 8 字节。相同键只表示路由偏好，
+// 无法判断推理引擎是否仍缓存该前缀。
 func ComputePrefixKey(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -72,8 +69,7 @@ func ComputePrefixKey(text string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// RecordPrefixAffinity 把前缀哈希绑定到选中的节点，实现会话级粘性路由。
-// 注意潜在竞态：并发成功的请求可能覆盖同一前缀的归属，以最后一次成功为准。
+// 同一前缀可能来自不同会话，映射只记录最近一次选择的节点。
 // 映射超过 4096 条时整体清空，防止长期运行下内存无界增长。
 func (s *Scorer) RecordPrefixAffinity(prefixKey, nodeID string) {
 	if prefixKey == "" || nodeID == "" {
@@ -88,7 +84,7 @@ func (s *Scorer) RecordPrefixAffinity(prefixKey, nodeID string) {
 }
 
 // Select 先过滤出合格后端，再按路由策略排序返回选中节点与备选列表。
-// 未知策略统一回落到 auto 多因子打分，避免配置拼写错误导致无后端可用。
+// 未指定策略或策略名无法识别时使用 auto。
 func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecision, error) {
 	eligible := FilterEligible(backends, req.Model)
 	if len(eligible) == 0 {
@@ -112,7 +108,7 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 		return RouteDecision{Selected: ordered[0], Candidates: ordered, Score: 0, Policy: policy}, nil
 
 	case "least-conn":
-		// 优先选在途请求最少的节点；持平时用 RTT 打破僵局。
+		// 优先选在途请求最少的节点；请求数相同时选 RTT 较低的节点。
 		sort.SliceStable(eligible, func(i, j int) bool {
 			li := eligible[i].Running + eligible[i].Waiting
 			lj := eligible[j].Running + eligible[j].Waiting
@@ -166,8 +162,8 @@ func (s *Scorer) lookupPrefixOwner(prefixKey string) string {
 }
 
 // computeCost 计算候选节点的综合代价，值越小越优先。
-// 五项代价依次为：RTT、队列等待、KV 缓存超阈值的二次惩罚、GPU 单价、前缀命中奖励（负项）。
-// 长上下文或 batch 请求会降低 RTT 权重、提高前缀奖励，偏向吞吐与缓存命中而非低延迟。
+// 五项代价依次为：RTT、队列等待、KV 缓存超阈值的二次惩罚、GPU 单价、前缀匹配时扣除的分值。
+// 长上下文或 batch 请求会降低 RTT 权重、提高前缀匹配的权重。
 func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) float64 {
 	// 权重取值参见 project-proposal.md §5.2。
 	w1, w2, w3, w4, w5 := 1.2, 1.0, 2500.0, 15.0, 35.0
@@ -199,7 +195,7 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 }
 
 // FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。
-// 显存判断是保守的：仅当节点上报了 VRAMTotalGB 且小于门槛时才剔除，未知显存不拦。
+// VRAMTotalGB 为零时视为未知，跳过显存检查。
 func FilterEligible(backends []BackendState, model string) []BackendState {
 	minVRAM := requiredVRAMGB(model)
 	out := make([]BackendState, 0, len(backends))
@@ -219,8 +215,7 @@ func FilterEligible(backends []BackendState, model string) []BackendState {
 }
 
 // requiredVRAMGB 根据模型名估算最低显存需求（GB）。
-// 量化后缀（w8a8/int8/int4/awq/gptq）可显著降低 27B/32B 模型的门槛，
-// 从而让量化模型能被 64G 卡承载，避免误判导致无节点可用。
+// 阈值用于筛选候选节点，实际显存占用还取决于量化方式、CPU 卸载和上下文长度。
 func requiredVRAMGB(model string) float64 {
 	m := strings.ToLower(model)
 	quantized := strings.Contains(m, "w8a8") ||
@@ -232,9 +227,8 @@ func requiredVRAMGB(model string) float64 {
 		strings.Contains(m, "q4")
 
 	switch {
-	// 35b 必须排在 4b/3b 之前，避免 "Qwen4-35B-A3B" 因含 "3b" 子串被误判为 9GB 小模型。
-	// 默认门槛设为 36GB：拦截 32GB 节点，同时兼容 40GB A100 运行无后缀 AWQ 或 BF16 CPU-MoE 混卸；
-	// 仅显式声明全显存半精度（-bf16-full / -fp16）或 8-bit（-w8a8 / -fp8）时抬高门槛。
+	// 先匹配 35B，避免把 Qwen4-35B-A3B 中的 A3B 当成 3B 模型。
+	// 未指定精度时按 36 GB 筛选。仅凭名称无法判断是否启用了 CPU 卸载。
 	case strings.Contains(m, "35b"):
 		if strings.Contains(m, "bf16-full") || strings.Contains(m, "fp16") {
 			return 80

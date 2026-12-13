@@ -10,15 +10,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// reserveLuaScript 在 Redis 端原子完成请求前的"预扣"：
-// 依次校验租户是否已初始化、RPM/TPM 滑动窗口是否超限、余额是否充足，
-// 通过后冻结 reserveTokens 并累加按分钟计数的限流桶，最后写入请求状态供结算使用。
+// 在同一脚本中检查并扣减余额，避免并发请求重复使用同一笔额度。
 //
-// 为什么用 Lua：检查与扣减必须原子，否则并发请求会同时通过校验造成配额超卖；
-// 脚本在 Redis 单线程中整体执行，天然互斥，无需应用层分布式锁。
-//
-// RPM/TPM 采用"上一分钟按剩余秒数加权 + 当前分钟"的滑动窗口近似，
-// 用 prevWeight 平滑整分钟切换时的流量突刺；限流桶 120 秒后自动过期。
+// RPM 和 TPM 按当前分钟计数加上上一分钟的加权计数估算，计数键保留 120 秒。
 // 待结算记录不自动过期，结算成功后保留 1 小时供重放。
 const reserveLuaScript = `
 -- KEYS: 1=账户hash, 2/3=当前/上一分钟RPM桶, 4/5=当前/上一分钟TPM桶, 6=请求状态hash, 7=按预扣时间排序的待结算请求, 8=账本流
@@ -189,7 +183,7 @@ if refund > 0 and tpmKey and tpmKey ~= "" then
     end
 end
 
--- 事件携带结算时的价格快照，重放不能重新按新价格计费。
+-- 事件保存结算时算出的成本，重放时不再查询当前单价。
 if ARGV[3] ~= "" then
     local eventID = redis.call("XADD", KEYS[4], "*", "usage", ARGV[3], "charged", usedDelta)
     redis.call("HSET", reqKey, "event_id", eventID)
@@ -208,7 +202,6 @@ type QuotaBalance struct {
 	Used    int64 `json:"used"`
 }
 
-// ReserveResult 承载原子预扣的结果。
 // Allowed 为 false 时 Reason 给出拒绝原因（如 RPM_EXCEEDED / INSUFFICIENT_QUOTA）。
 type ReserveResult struct {
 	Allowed bool
@@ -217,7 +210,6 @@ type ReserveResult struct {
 	Frozen  int64
 }
 
-// SettleResult 承载幂等结算的结果。
 // Settled 为 false 且 Reason 为 ALREADY_SETTLED 表示本次是重复结算。
 type SettleResult struct {
 	Recorded bool  // Lua 已随结算写入事件。
