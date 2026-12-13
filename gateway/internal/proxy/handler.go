@@ -240,6 +240,21 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 
 	// 预扣量由输入估算值和输出上限组成。未指定输出上限时按 256 Token 预扣。
 	estPrompt, prefixSrc := estimatePromptAndPrefix(parsed, h.cfg.ImageTokens[parsed.Model])
+	tokenized := false
+	if endpoint := h.cfg.TokenizerURLs[parsed.Model]; endpoint != "" {
+		n, err := countPrompt(c.Request.Context(), endpoint, rawBody)
+		if c.Request.Context().Err() != nil {
+			c.Status(statusClientClosedRequest)
+			return
+		}
+		if err != nil {
+			log.Printf("prompt tokenization failed: %v", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "prompt tokenization unavailable"})
+			return
+		}
+		estPrompt = n
+		tokenized = true
+	}
 	maxOut := parsed.MaxTokens
 	if maxOut <= 0 {
 		maxOut = 256
@@ -323,6 +338,14 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 				result.status = h.upstreamFailure(c.Request.Context(), ep.NodeID, err)
 			}
 			result.disconnected = result.status == statusClientClosedRequest
+		}
+	}
+	if tokenized {
+		switch result.source {
+		case "estimated_stream":
+			result.source = "tokenized_prompt_estimated_stream"
+		case "estimated_prompt":
+			result.source = "tokenized_prompt"
 		}
 	}
 	if result.status == http.StatusOK {

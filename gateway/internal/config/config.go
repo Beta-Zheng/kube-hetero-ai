@@ -28,6 +28,7 @@ type BackendEndpoint struct {
 // PollInterval 控制后端健康探测频率；DefaultRoutingPolicy 决定未显式指定
 // X-Routing-Policy 请求头时使用的默认路由策略（auto / round-robin / least-conn）。
 type Config struct {
+	TokenizerURLs        map[string]string
 	ImageTokens          map[string]int32
 	ListenAddr           string
 	RedisAddr            string
@@ -52,6 +53,13 @@ func Load() Config {
 		policy = "auto"
 	}
 
+	var urls map[string]string
+	if raw := strings.TrimSpace(os.Getenv("TOKENIZER_URLS")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &urls); err != nil {
+			log.Print("invalid TOKENIZER_URLS, using prompt estimates")
+			urls = nil
+		}
+	}
 	var images map[string]int32
 	if raw := strings.TrimSpace(os.Getenv("IMAGE_TOKENS_PER_MODEL")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &images); err != nil {
@@ -61,6 +69,7 @@ func Load() Config {
 	}
 	return Config{
 		ImageTokens:          images,
+		TokenizerURLs:        urls,
 		ListenAddr:           getEnv("LISTEN_ADDR", ":8080"),
 		RedisAddr:            getEnv("REDIS_ADDR", "redis.kube-hetero-ai.svc.cluster.local:6379"),
 		PostgresDSN:          strings.TrimSpace(os.Getenv("POSTGRES_DSN")),
