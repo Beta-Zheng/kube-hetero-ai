@@ -6,9 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
-import psycopg2
-import redis
-import requests
 
 URL = "http://127.0.0.1:18080"
 FILL = "A GPU scheduler allocates memory to tasks and tracks resource usage. "
@@ -16,6 +13,8 @@ TASK = "What is 12 + 13? Then list the integers from 1 to 80 in order. Do not ex
 
 
 def chat(index, mode, long_input, phase, barrier):
+    import requests
+
     prompt = (FILL * 320 if long_input else "") + f"Trial {index}. " + TASK
     # 推理可能占满输出上限。正文断连组禁用推理，确保能收到正文。
     thinking = phase != "content"
@@ -26,6 +25,7 @@ def chat(index, mode, long_input, phase, barrier):
         body["return_token_ids"] = True
     counts = {"reasoning": 0, "content": 0}
     last = None
+    received_ids = 0
     done = False
     barrier.wait(timeout=20)
     start = time.monotonic()
@@ -35,7 +35,9 @@ def chat(index, mode, long_input, phase, barrier):
                        stream=True, timeout=120) as resp:
         resp.raise_for_status()
         rid = resp.headers["X-Request-ID"]
-        for line in resp.iter_lines(chunk_size=1):
+        # 逐字节读取长 prompt_token_ids 会拖慢客户端，保留该模式用于慢读对照。
+        chunk_size = 1 if os.environ.get("BENCH_BYTEWISE") == "1" else None
+        for line in resp.iter_lines(chunk_size=chunk_size):
             if not line.startswith(b"data: "):
                 continue
             if line == b"data: [DONE]":
@@ -45,6 +47,7 @@ def chat(index, mode, long_input, phase, barrier):
             if event.get("usage"):
                 last = event["usage"]
             for choice in event["choices"]:
+                received_ids += len(choice.get("token_ids") or [])
                 delta = choice["delta"]
                 if delta.get("reasoning") or delta.get("reasoning_content"):
                     counts["reasoning"] += 1
@@ -55,7 +58,7 @@ def chat(index, mode, long_input, phase, barrier):
             if phase != "complete" and counts[phase] >= 8:
                 break
     return dict(id=rid, index=index, continuous=mode, long_input=long_input,
-                phase=phase, thinking=thinking, done=done, counts=counts, last=last, first_delta_ms=first,
+                phase=phase, thinking=thinking, received_ids=received_ids, done=done, counts=counts, last=last, first_delta_ms=first,
                 elapsed_ms=round(1000 * (time.monotonic() - start), 2))
 
 def verify(report):
@@ -86,6 +89,10 @@ def verify(report):
 
 
 def main():
+    import psycopg2
+    import redis
+    import requests
+
     cache = redis.Redis(port=6381, decode_responses=True)
     pg = psycopg2.connect("dbname=kha user=root host=/var/run/postgresql")
     pg.autocommit = True

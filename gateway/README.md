@@ -71,7 +71,11 @@ go run ./cmd/reconcile -tenant "$tenant" -resolve-archive "$request" -epoch "$ep
 
 网关以空行识别完整事件。响应头发出后，HTTP 状态码保持 200。流中断时，网关不会补发 `[DONE]` 或在流尾追加 JSON 错误。客户端应检查结束事件，运维人员可按 `X-Request-ID` 查询账本中的 `status_code` 和 `disconnected`。
 
-上游返回完整的 `usage` 且之后没有新内容时，按上游统计结算，`usage_source` 为 `upstream_reported`。缺少 `[DONE]` 仍记为上游异常。客户端断开时只统计写入和刷新均成功的事件。已有累计用量但后续增量缺少统计时，只估算新增部分，记为 `mixed_stream`。没有有效统计时记为 `estimated_stream`。估算时每个候选回复的正文、推理内容或工具调用在同一事件内合计一次，单个增量可能含多个 Token。写入成功不能证明客户端收到全部内容。
+上游返回完整的 `usage` 且之后没有新内容时，按上游统计结算，`usage_source` 为 `upstream_reported`。缺少 `[DONE]` 仍记为上游异常。客户端断开时只统计写入和刷新均成功的事件。已有累计用量但后续增量缺少统计时，只估算新增部分，记为 `mixed_stream`。缺少累计用量时，网关统计每个候选回复的 `token_ids`，记为 `stream_token_ids`。没有 ID 时按非空增量估算，记为 `estimated_stream`。估算时每个候选回复的正文、推理内容或工具调用在同一事件内合计一次，单个增量可能含多个 Token。写入成功不能证明客户端收到全部内容。
+
+可设置 `TOKENIZER_URLS='{"qwen":"http://127.0.0.1:18000/tokenize"}'`。配置的服务会收到消息、工具和模板参数，只能使用可信地址，模型与模板必须与推理端一致。网关在预扣前调用该服务，超时为 3 秒，不跟随重定向。调用失败或计数无效时返回 503。未配置的模型仍按内容估算，配置 JSON 解析失败会记录日志并使用估算。
+
+使用分词结果且没有上游用量时，账单按输出来源分别记为 `tokenized_prompt_stream_ids`、`tokenized_prompt_estimated_stream` 或 `tokenized_prompt`。客户端可在兼容的 vLLM 请求中设置 `return_token_ids: true`。首个事件可能带上所有输入 ID，慢客户端读完它之前，网关可能已刷新更多输出。
 
 非流式成功响应缺少统计时只估算输入量，记为 `estimated_prompt`。没有可用统计或估算时记为 `unknown`，按零用量结算。历史记录的来源可为 NULL。`upstream_prompt_tokens` 和 `upstream_completion_tokens` 保存有效的上游统计，便于核对断连时的差额。
 

@@ -46,6 +46,21 @@
 
 [环境、延迟指标和账单](results/real_a100_qwen3_4b_sse_metadata.json)覆盖两轮。第二轮扣款 169345 Token，两轮 96 个不同请求的扣款合计 335573 Token，与 Redis 已用额度、PostgreSQL 账户一致。最终冻结、待结算和账单积压均为零，节点健康。网关记录首个有效增量 96 次、首次推理 80 次、首次正文 28 次。两类内容可以出现在同一请求中，样本数不能相加。客户端与网关同机，本次结果不能证明跨网络断连时客户端一定收到最后一次刷新。
 
+### A100 计量与故障恢复
+
+网关版本 `a9aa7e7`，A100-SXM4-80GB，vLLM 0.35.0，Qwen3-4B。两轮均启用 `TOKENIZER_URLS` 和 `BENCH_TOKEN_IDS=1`。长输入按是否启用推理分别计为 4200、4204 Token。每轮 16 笔正常结束、32 笔断连。关闭累计用量的 16 笔断连按分词结果和输出 ID 计费。
+
+| 客户端读取方式 | 扣款合计（Token） | 客户端与账单差异 |
+| --- | ---: | --- |
+| [逐字节](results/real_a100_tokenizer_bytewise.json)，`BENCH_BYTEWISE=1` | 114235 | 16 笔带累计用量的断连中，8 笔长输入多计 9 至 13 Token。未单独记录输出 ID 数 |
+| [按网络块](results/real_a100_tokenizer_blocks.json)，默认 | 114046 | 48 笔输出 ID 数均与账单一致 |
+
+逐字节读取首个事件中的输入 ID 可能延迟客户端断连。网关按成功刷新的事件结算，无法确认客户端读到了哪些事件。两轮生成长度也可能不同，不能用扣款总额之差计算断连误差。
+
+故障测试使用另一个租户，两个网关进程各接收 8 笔非流式请求。停用测试库 PostgreSQL 16 后，Redis 暂存 16 笔账单。[第一轮](results/real_a100_replicas.json)直接恢复数据库。[第二轮](results/real_a100_restart.json)先强制退出两个网关，确认 16 笔仍在队列中，再启动数据库和两个网关。每轮扣款 422 Token，按请求 ID 核对上游用量与账单，未发现重复或缺失。最终两个租户的冻结、待结算和积压均为零。所有进程在同一实例上运行，未测试 Redis 故障。
+
+在仓库根目录运行 `python benchmark/verify_a100_results.py` 可离线复核这四份记录。
+
 ### 复现方法
 
 `REQUIRES_CLUSTER` 在独立的 A100 测试环境执行 [run_a100_sse_concurrency.py](run_a100_sse_concurrency.py)。脚本会重新注册节点 `a100` 并改变其逐事件统计选项，结束后保持开启。使用空闲的 `tenant-bench` 账户，避免其他请求影响余额核对。

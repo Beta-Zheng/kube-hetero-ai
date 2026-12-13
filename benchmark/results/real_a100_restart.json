@@ -1,0 +1,181 @@
+{
+  "before": 422,
+  "rows": [
+    {
+      "port": 18080,
+      "id": "req-ba4e4f5d-6030-476e-b3c1-41a1e7af1d30",
+      "tokens": 26
+    },
+    {
+      "port": 18081,
+      "id": "req-3c7e41e4-ec6c-4262-96df-3778001b705c",
+      "tokens": 26
+    },
+    {
+      "port": 18080,
+      "id": "req-db8b559c-8d1f-401b-b509-831f4248def2",
+      "tokens": 26
+    },
+    {
+      "port": 18081,
+      "id": "req-8c0aecb1-81c9-4969-a619-45fe402cac66",
+      "tokens": 26
+    },
+    {
+      "port": 18080,
+      "id": "req-1d3fb306-0ee0-4982-a9d3-b562a589558e",
+      "tokens": 26
+    },
+    {
+      "port": 18081,
+      "id": "req-52c970f8-709b-48e8-bb18-410b5bcacf52",
+      "tokens": 26
+    },
+    {
+      "port": 18080,
+      "id": "req-5b8dca46-1464-45bc-a94c-ff8c171400cf",
+      "tokens": 26
+    },
+    {
+      "port": 18081,
+      "id": "req-5e2ff5d3-80fd-40fc-b8cc-eedd574a04b0",
+      "tokens": 26
+    },
+    {
+      "port": 18080,
+      "id": "req-209c2104-73ce-4f3c-9db9-63f6ea19f2b0",
+      "tokens": 26
+    },
+    {
+      "port": 18081,
+      "id": "req-0cc354fa-c2fb-45ed-ac3a-04fa01e69356",
+      "tokens": 26
+    },
+    {
+      "port": 18080,
+      "id": "req-5eb62d21-7bed-44f9-8bd0-bebd4d72bd80",
+      "tokens": 27
+    },
+    {
+      "port": 18081,
+      "id": "req-3b5f861e-ec49-45a2-8afe-04ba8bcbbff7",
+      "tokens": 27
+    },
+    {
+      "port": 18080,
+      "id": "req-378bf140-785b-4269-94f8-05898c95e97e",
+      "tokens": 27
+    },
+    {
+      "port": 18081,
+      "id": "req-ac0a383f-861e-4d01-871e-5b1efaae9041",
+      "tokens": 27
+    },
+    {
+      "port": 18080,
+      "id": "req-e2fd9fa8-438d-4094-8916-a66ca68d8de0",
+      "tokens": 27
+    },
+    {
+      "port": 18081,
+      "id": "req-4e8f814e-583f-44d9-a63d-ba639ee652f9",
+      "tokens": 27
+    }
+  ],
+  "backlog_during_outage": 16,
+  "backlog_after_exit": 16,
+  "backlog_after": 0,
+  "pending": 0,
+  "account": [
+    "9999156",
+    "0",
+    "844"
+  ],
+  "pg": [
+    "9999156",
+    "0",
+    "844"
+  ],
+  "bills": [
+    {
+      "request_id": "req-1d3fb306-0ee0-4982-a9d3-b562a589558e",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-db8b559c-8d1f-401b-b509-831f4248def2",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-8c0aecb1-81c9-4969-a619-45fe402cac66",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-3c7e41e4-ec6c-4262-96df-3778001b705c",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-52c970f8-709b-48e8-bb18-410b5bcacf52",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-5b8dca46-1464-45bc-a94c-ff8c171400cf",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-ba4e4f5d-6030-476e-b3c1-41a1e7af1d30",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-5e2ff5d3-80fd-40fc-b8cc-eedd574a04b0",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-0cc354fa-c2fb-45ed-ac3a-04fa01e69356",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-209c2104-73ce-4f3c-9db9-63f6ea19f2b0",
+      "charged_tokens": 26,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-5eb62d21-7bed-44f9-8bd0-bebd4d72bd80",
+      "charged_tokens": 27,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-3b5f861e-ec49-45a2-8afe-04ba8bcbbff7",
+      "charged_tokens": 27,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-ac0a383f-861e-4d01-871e-5b1efaae9041",
+      "charged_tokens": 27,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-4e8f814e-583f-44d9-a63d-ba639ee652f9",
+      "charged_tokens": 27,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-e2fd9fa8-438d-4094-8916-a66ca68d8de0",
+      "charged_tokens": 27,
+      "settlement_state": "SETTLED"
+    },
+    {
+      "request_id": "req-378bf140-785b-4269-94f8-05898c95e97e",
+      "charged_tokens": 27,
+      "settlement_state": "SETTLED"
+    }
+  ]
+}
