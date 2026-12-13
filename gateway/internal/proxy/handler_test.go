@@ -568,7 +568,7 @@ func TestSettlementRetriesOnlyTransportFailures(t *testing.T) {
 			m := &unreliableMeter{firstErr: tc.err, reason: tc.reason}
 			l := &fakeLedger{}
 			h := &Handler{meter: m, ledger: l}
-			h.settleAndLog(testTenant, "req", testModel, "node", "gpu", 10, 3, 0, 0, true, 499)
+			h.settleAndLog(testTenant, "req", testModel, "node", "gpu", upstreamResult{prompt: 10, completion: 3, disconnected: true, status: 499}, 0)
 			if len(m.settles) != tc.attempts || len(l.recs) != 1 {
 				t.Fatalf("attempts=%v records=%v", m.settles, l.recs)
 			}
@@ -613,6 +613,10 @@ func TestStreamTermination(t *testing.T) {
 		{"empty", "", 502, 502, 0},
 		{"invalid data", "data: {\n\n", 502, 502, 0},
 		{"upstream error", sseContent("a") + "data: {\"error\":{}}\n\n", 200, 502, 1},
+		{"usage before EOF", sseContent("first") + sseUsage(20, 7), 200, 502, 7},
+		{"negative usage", sseContent("first") + sseUsage(20, -1), 200, 502, 1},
+		{"partial usage", sseContent("first") + "data: {\"usage\":{}}\n\n", 200, 502, 1},
+		{"stale usage", sseUsage(20, 7) + sseContent("next"), 200, 502, 1},
 		{"missing done", sseContent("a"), 200, 502, 1},
 		{"incomplete event", sseContent("a") + "data: [DONE]\n", 200, 502, 1},
 		{"done", sseContent("a") + "data: [DONE]\n\n", 200, 200, 1},
@@ -630,6 +634,12 @@ func TestStreamTermination(t *testing.T) {
 			got := records[0]
 			if w.Code != tc.wire || got.StatusCode != tc.accounted || got.Disconnected || got.CompletionTokens != tc.completion || len(records) != 1 || len(fm.waitSettles(t, 1)) != 1 {
 				t.Fatalf("http=%d records=%+v", w.Code, records)
+			}
+			if tc.name == "usage before EOF" && (got.UsageSource != "upstream_reported" || got.PromptTokens != 20 || got.UpstreamCompletionTokens == nil || *got.UpstreamCompletionTokens != 7 || fm.waitSettles(t, 1)[0].actual != 27) {
+				t.Fatal(got)
+			}
+			if tc.completion == 1 && got.UsageSource != "estimated_stream" {
+				t.Fatal(got)
 			}
 			if reg.Snapshot()[0].Healthy != (tc.accounted == 200) {
 				t.Fatal("wrong node health")

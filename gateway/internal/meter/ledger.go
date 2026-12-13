@@ -40,21 +40,24 @@ type GPUPricing struct {
 // UsageRecord 表示一次已完成的推理事务，也覆盖客户端提前断连的场景。
 // Disconnected 为 true 时，SSE 流中统计到的用量可能不完整，结算侧据此采用估算值。
 type UsageRecord struct {
-	RequestID        string
-	TenantID         string
-	Model            string
-	TargetSlot       string
-	GPUModel         string
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
-	CostUSD          float64
-	ChargedTokens    *int64 // nil 表示扣款未确认，不能写成零。
-	SettlementState  string
-	TTFTMs           float64
-	TotalLatencyMs   float64
-	Disconnected     bool
-	StatusCode       int
+	RequestID                string
+	TenantID                 string
+	Model                    string
+	TargetSlot               string
+	GPUModel                 string
+	PromptTokens             int
+	CompletionTokens         int
+	TotalTokens              int
+	CostUSD                  float64
+	ChargedTokens            *int64 // nil 表示扣款未确认，不能写成零。
+	SettlementState          string
+	UsageSource              string
+	UpstreamPromptTokens     *int
+	UpstreamCompletionTokens *int
+	TTFTMs                   float64
+	TotalLatencyMs           float64
+	Disconnected             bool
+	StatusCode               int
 }
 
 // Ledger 管理 PostgreSQL 元数据缓存与异步 FinOps 账单写入。
@@ -74,8 +77,8 @@ func NewLedger(ctx context.Context, dsn string, redisMeter *RedisMeter) (*Ledger
 	if err != nil {
 		return nil, err
 	}
-	// 旧实例须先执行 deploy/migrations/001_usage_settlement.sql，避免上线后整批写入失败。
-	if _, err := pool.Exec(ctx, "SELECT charged_tokens, settlement_state FROM usage_records LIMIT 0"); err != nil {
+	// 旧实例须先执行 deploy/migrations/ 下的迁移脚本，避免上线后整批写入失败。
+	if _, err := pool.Exec(ctx, "SELECT charged_tokens, settlement_state, usage_source, upstream_prompt_tokens, upstream_completion_tokens FROM usage_records LIMIT 0"); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -234,15 +237,17 @@ func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
 			INSERT INTO usage_records (
 				request_id, tenant_id, model, target_slot, gpu_model,
 				prompt_tokens, completion_tokens, total_tokens, cost_usd,
-				ttft_ms, total_latency_ms, disconnected, status_code, charged_tokens, settlement_state
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+				ttft_ms, total_latency_ms, disconnected, status_code, charged_tokens, settlement_state,
+				usage_source, upstream_prompt_tokens, upstream_completion_tokens
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16::text,''),$17,$18)
 			ON CONFLICT (request_id) DO UPDATE
             SET charged_tokens=EXCLUDED.charged_tokens, settlement_state=EXCLUDED.settlement_state
             WHERE usage_records.settlement_state IS DISTINCT FROM 'SETTLED'
               AND EXCLUDED.settlement_state='SETTLED' AND usage_records.tenant_id=EXCLUDED.tenant_id
 		`, r.RequestID, r.TenantID, r.Model, r.TargetSlot, r.GPUModel,
 			r.PromptTokens, r.CompletionTokens, r.TotalTokens, r.CostUSD,
-			r.TTFTMs, r.TotalLatencyMs, r.Disconnected, r.StatusCode, r.ChargedTokens, r.SettlementState)
+			r.TTFTMs, r.TotalLatencyMs, r.Disconnected, r.StatusCode, r.ChargedTokens, r.SettlementState,
+			r.UsageSource, r.UpstreamPromptTokens, r.UpstreamCompletionTokens)
 	}
 
 	// 同一批内按租户去重，每个租户只同步一次余额。

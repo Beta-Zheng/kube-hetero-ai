@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5/pgconn"
 	"log"
+	"math"
 	"strconv"
 	"time"
 
@@ -83,6 +84,12 @@ func decodeEvent(event redis.XMessage) (UsageRecord, error) {
 	}
 	if r.RequestID == "" || r.TenantID == "" {
 		return r, errors.New("missing identity")
+	}
+	// pgx 在客户端编码 INTEGER 时就可能拒绝越界值，此时没有 SQLSTATE。
+	for _, n := range []*int{&r.PromptTokens, &r.CompletionTokens, &r.TotalTokens, r.UpstreamPromptTokens, r.UpstreamCompletionTokens, &r.StatusCode} {
+		if n != nil && (*n < 0 || *n > math.MaxInt32) {
+			return r, errors.New("usage value outside integer range")
+		}
 	}
 	if v, ok := event.Values["charged"]; ok {
 		n, err := strconv.ParseInt(fmt.Sprint(v), 10, 64)

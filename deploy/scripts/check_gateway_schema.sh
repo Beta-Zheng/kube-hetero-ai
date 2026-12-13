@@ -9,7 +9,8 @@ run_sql() {
 
 case "$*" in
     "") ;;
-    --migrate) run_sql < "$migrations/001_usage_settlement.sql" ;;
+    --migrate) run_sql < "$migrations/001_usage_settlement.sql"
+        run_sql < "$migrations/002_usage_source.sql" ;;
     *) echo "usage: $0 [--migrate]" >&2; exit 2 ;;
 esac
 
@@ -20,7 +21,10 @@ DECLARE
 BEGIN
     FOR col IN SELECT * FROM (VALUES
         ('charged_tokens', 'bigint'),
-        ('settlement_state', 'text')
+        ('settlement_state', 'text'),
+        ('usage_source', 'text'),
+        ('upstream_prompt_tokens', 'integer'),
+        ('upstream_completion_tokens', 'integer')
     ) AS expected(name, kind)
     LOOP
         IF NOT EXISTS (

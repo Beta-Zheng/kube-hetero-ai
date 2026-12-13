@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -31,6 +32,16 @@ type upstreamResult struct {
 	prompt, completion int
 	ttft               float64
 	disconnected       bool
+	reported           *tokenUsage
+	source             string
+}
+
+// 客户端断开时保留已写出并刷新成功的增量估算。上游中断仍可使用完整用量。
+func (r *upstreamResult) applyReportedUsage() {
+	if r.reported != nil && !r.disconnected {
+		r.prompt, r.completion = *r.reported.Prompt, *r.reported.Completion
+		r.source = "upstream_reported"
+	}
 }
 
 func (r upstreamResult) clientClosed() upstreamResult {
@@ -40,8 +51,17 @@ func (r upstreamResult) clientClosed() upstreamResult {
 }
 
 type tokenUsage struct {
-	Prompt     int `json:"prompt_tokens"`
-	Completion int `json:"completion_tokens"`
+	Prompt     *int `json:"prompt_tokens"`
+	Completion *int `json:"completion_tokens"`
+}
+
+// 缺字段与明确上报零用量的含义不同。账单的 Token 列为 PostgreSQL INTEGER。
+func (u *tokenUsage) valid() bool {
+	if u == nil || u.Prompt == nil || u.Completion == nil {
+		return false
+	}
+	p, c := *u.Prompt, *u.Completion
+	return p >= 0 && c >= 0 && p <= math.MaxInt32 && c <= math.MaxInt32-p
 }
 
 // 仅在尚未读取推理结果时切换节点，最多尝试两个候选。
@@ -128,8 +148,9 @@ func forwardResponse(c *gin.Context, resp *http.Response, node, model string, es
 			return upstreamResult{}, fmt.Errorf("invalid JSON response: %w", err)
 		}
 		result.prompt = estimate
-		if data.Usage != nil {
-			result.prompt, result.completion = data.Usage.Prompt, data.Usage.Completion
+		result.source = "estimated_prompt"
+		if data.Usage.valid() {
+			result.reported = data.Usage
 		}
 	}
 	if c.Request.Context().Err() != nil {
@@ -140,6 +161,7 @@ func forwardResponse(c *gin.Context, resp *http.Response, node, model string, es
 	if n, err := c.Writer.Write(body); err != nil || n != len(body) {
 		return upstreamResult{}.clientClosed(), nil
 	}
+	result.applyReportedUsage()
 	return result, nil
 }
 
@@ -167,7 +189,7 @@ func (chunk streamChunk) hasDelta() bool {
 // 只转发以空行结束的完整事件。首个事件写出后，HTTP 状态码无法再修改。
 func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate int, start time.Time) (upstreamResult, error) {
 	result := upstreamResult{status: http.StatusOK}
-	var usage *tokenUsage
+
 	var event, payload strings.Builder
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventBytes+1)
@@ -199,6 +221,13 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 				return result, errors.New("upstream SSE error")
 			}
 		}
+		// 后续增量说明早先的统计只覆盖了部分输出。
+		if chunk.hasDelta() {
+			result.reported = nil
+		}
+		if chunk.Usage.valid() {
+			result.reported = chunk.Usage
+		}
 		if !c.Writer.Written() {
 			c.Header("Content-Type", "text/event-stream")
 			c.Header("Cache-Control", "no-cache")
@@ -212,16 +241,12 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 		event.Reset()
 		payload.Reset()
 		if done {
-			if usage != nil {
-				result.prompt, result.completion = usage.Prompt, usage.Completion
-			} else {
-				result.prompt = estimate
-			}
+			result.prompt = estimate
+			result.source = "estimated_stream"
+			result.applyReportedUsage()
 			return result, nil
 		}
-		if chunk.Usage != nil {
-			usage = chunk.Usage
-		}
+
 		// 断连时按已写出的非空增量估算，一个增量可能包含多个 Token。
 		if chunk.hasDelta() {
 			if result.completion == 0 {
@@ -230,6 +255,7 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 			}
 			result.prompt = estimate
 			result.completion++
+			result.source = "estimated_stream"
 		}
 	}
 	if err := scanner.Err(); err != nil {

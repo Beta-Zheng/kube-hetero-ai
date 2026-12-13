@@ -4,19 +4,26 @@
 
 ## 结算升级与核对
 
-已有 PostgreSQL 实例须在升级网关前运行[迁移脚本](../deploy/migrations/001_usage_settlement.sql)。新库使用 [初始化清单](../deploy/k8s/02-postgres.yaml)。只更新 ConfigMap 不会修改已有表。网关启动时检查新列，缺列会退出。
+已有 PostgreSQL 实例须在升级网关前依次执行[扣款迁移](../deploy/migrations/001_usage_settlement.sql)和[用量来源迁移](../deploy/migrations/002_usage_source.sql)。新库使用 [初始化清单](../deploy/k8s/02-postgres.yaml)。只更新 ConfigMap 不会修改已有表。网关启动时检查新列，缺列会退出。
 
 `REQUIRES_CLUSTER` 在仓库根目录使用目标数据库连接执行以下命令。
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/001_usage_settlement.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/002_usage_source.sql
 ```
+
+仓库内的集群部署脚本默认只读检查列名、类型和可空性。检查失败会在替换二进制文件前退出。`REQUIRES_CLUSTER` 执行 `bash deploy/scripts/check_gateway_schema.sh --migrate` 可单独迁移并检查集群内的 PostgreSQL。`bash deploy/scripts/deploy_gateway.sh --migrate` 会在检查通过后继续部署。
 
 升级前排空在途请求，避免新旧版本同时重置租户。核对时按租户和请求 ID 检查以下记录。
 
 - Redis 的 `ZRANGE quota:<tenant>:pending 0 49 WITHSCORES` 列出最早的待结算 ID，分值为预扣时间的 Unix 毫秒。用 `HGETALL quota:<tenant>:req:<request>` 检查预扣和账户版本。新预扣不自动过期，成功结算后保留一小时。旧预扣沿用原有过期时间，未补建索引。
 - PostgreSQL 的 `total_tokens` 表示申报量，`charged_tokens` 表示确认扣款。余额不足时两者可能不同。`settlement_state = 'SETTLED'` 表示已确认，其他非空状态需要核对。历史行的新列为 NULL。成本仍按申报用量估算。
 - Prometheus 的 `hetero_gateway_settlement_attempts_total` 按结果统计尝试次数，包含重试。日志保留请求 ID、申报量及失败原因。预扣失败且未转发的请求没有推理账单。
+
+重置租户时，网关将当前待结算索引移到 `quota:<tenant>:pending:archive:<重置前的账户版本>`，保留请求详情。归档和隔离记录没有自动清理期限。
+
+在 `gateway/` 下设置指向目标实例的 `REDIS_URL`。`go run ./cmd/reconcile -tenant "$tenant"` 只读列出最早的 50 笔预扣及其时间。仅在核对日志并确认请求未转发后，才可执行 `go run ./cmd/reconcile -tenant "$tenant" -release-unforwarded "$request" -reserved-at-ms "$timestamp"`。此命令按零用量解冻，拒绝时间戳不匹配的预扣，不写推理账单。
 
 待结算列表包含仍在运行的请求。出现 `ACCOUNT_CHANGED` 时检查租户重置记录，禁止用旧请求扣减新账户。网关不会自动退还无法确认的扣款，需逐笔核对。
 
@@ -29,7 +36,8 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/001_usage_settlemen
 消费者每批最多读取 64 条，PostgreSQL 事务提交后按事件 ID 删除。数据库写入失败时从 200 ms 开始退避，最长 5 s。多个副本可能重复消费，PostgreSQL 按请求 ID 去重，已确认扣款可覆盖未确认状态。消费者先按租户 ID 排序并锁定 PostgreSQL 行，再读取 Redis 余额，防止消费副本间旧快照覆盖新值。
 
 - 共享流积压达到 4096 条时，新请求在预扣前返回 503，已受理请求仍可写入。此阈值沿用原内存队列容量，尚未通过生产负载校准。
-- 监控 `hetero_gateway_ledger_pending` 时跨副本取最大值，避免重复计数。结合 `hetero_gateway_ledger_flush_failures_total` 和日志定位失败。格式错误或余额缺失会阻塞当前批次，先核查异常记录，禁止直接清空流。
+- 监控 `hetero_gateway_ledger_pending` 时跨副本取最大值，避免重复计数。结合 `hetero_gateway_ledger_flush_failures_total` 和日志定位失败。缺少账户或数据库不可用时，原批次仍会等待重试。
+- `hetero_gateway_ledger_quarantined_total` 增长时，用 `XRANGE ledger:usage:dead:v1 - + COUNT 10` 查看原事件、`source_id` 和 `reason`。网关隔离格式错误、整数越界和部分 PostgreSQL 数据错误。按请求 ID 核对扣款和已入库记录，避免重复结算。隔离写入失败时保留原事件。
 - 退出时先等待 HTTP 请求结束，再停止消费者并尝试排空。超时后保留已写入 Redis 的事件。进程在结算前退出、Redis 数据丢失、强制关闭时尚未完成结算的请求仍需核对。
 - `REQUIRES_CLUSTER` 验证已有 Redis 使用 AOF、持久卷和 noeviction。暂停 PostgreSQL 写入后恢复，再在提交和删除事件之间重启消费者，核对每个请求只有一行账单、扣款不重复、积压归零。
 
@@ -55,7 +63,9 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/001_usage_settlemen
 
 网关以空行识别完整事件。响应头发出后，HTTP 状态码保持 200。流中断时，网关不会补发 `[DONE]` 或在流尾追加 JSON 错误。客户端应检查结束事件，运维人员可按 `X-Request-ID` 查询账本中的 `status_code` 和 `disconnected`。
 
-正常收到 `[DONE]` 且上游提供了 `usage` 时，按上游统计结算。异常结束时，只按写入和刷新均未报错的非空增量估算输出量。尚未写出任何有效增量就中断时，按零用量结算。写入成功不能证明客户端收到了全部内容。
+上游返回完整的 `usage` 且之后没有新内容时，按上游统计结算，`usage_source` 为 `upstream_reported`。缺少 `[DONE]` 仍记为上游异常。客户端断开或缺少有效统计时，按成功写出并刷新的非空增量估算输出量，记为 `estimated_stream`。写入成功不能证明客户端收到全部内容。
+
+非流式成功响应缺少统计时只估算输入量，记为 `estimated_prompt`。没有可用统计或估算时记为 `unknown`，按零用量结算。历史记录的来源可为 NULL。`upstream_prompt_tokens` 和 `upstream_completion_tokens` 保存有效的上游统计，便于核对断连时的差额。
 
 ## 构建与验证
 

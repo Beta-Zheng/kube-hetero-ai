@@ -290,7 +290,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	})
 	if err != nil {
 		// 无可用后端时也必须结算，把预扣额度退还租户。
-		h.settleAndLog(tenant.TenantID, reqID, parsed.Model, "none", "none", 0, 0, 0, 0, false, http.StatusServiceUnavailable)
+		h.settleAndLog(tenant.TenantID, reqID, parsed.Model, "none", "none", upstreamResult{status: http.StatusServiceUnavailable}, 0)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 		return
 	}
@@ -317,12 +317,13 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 				result.status = h.upstreamFailure(c.Request.Context(), ep.NodeID, err)
 			}
 			result.disconnected = result.status == statusClientClosedRequest
+			result.applyReportedUsage()
 		}
 	}
 	if result.status == http.StatusOK {
 		h.scorer.RecordPrefixAffinity(prefixKey, ep.NodeID)
 	}
-	h.settleAndLog(tenant.TenantID, reqID, parsed.Model, ep.NodeID, ep.GPUModel, result.prompt, result.completion, result.ttft, elapsedMs(start), result.disconnected, result.status)
+	h.settleAndLog(tenant.TenantID, reqID, parsed.Model, ep.NodeID, ep.GPUModel, result, elapsedMs(start))
 	if !result.disconnected && !c.Writer.Written() {
 		c.JSON(result.status, gin.H{"error": http.StatusText(result.status)})
 	}
@@ -361,11 +362,14 @@ func (h *Handler) settleQuota(tenantID, reqID string, actual int64, rec *meter.U
 // 结算脚本已写入账单事件时，无需再次入队。
 func (h *Handler) settleAndLog(
 	tenantID, reqID, model, nodeID, gpuModel string,
-	promptTok, compTok int,
-	ttftMs, totalLatMs float64,
-	disconnected bool,
-	statusCode int,
+	result upstreamResult, totalLatMs float64,
 ) {
+	promptTok, compTok := result.prompt, result.completion
+	disconnected, statusCode := result.disconnected, result.status
+	source := result.source
+	if source == "" {
+		source = "unknown"
+	}
 	totalTok := promptTok + compTok
 	rec := meter.UsageRecord{
 		RequestID:        reqID,
@@ -377,10 +381,15 @@ func (h *Handler) settleAndLog(
 		CompletionTokens: compTok,
 		TotalTokens:      totalTok,
 		CostUSD:          h.ledger.ComputeCostUSD(gpuModel, promptTok, compTok),
-		TTFTMs:           ttftMs,
+		TTFTMs:           result.ttft,
+		UsageSource:      source,
 		TotalLatencyMs:   totalLatMs,
 		Disconnected:     disconnected,
 		StatusCode:       statusCode,
+	}
+	if result.reported != nil {
+		rec.UpstreamPromptTokens = result.reported.Prompt
+		rec.UpstreamCompletionTokens = result.reported.Completion
 	}
 	charged, state, recorded := h.settleQuota(tenantID, reqID, int64(totalTok), &rec)
 	if !recorded {

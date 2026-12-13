@@ -16,6 +16,9 @@ func TestQuarantinePreservesOtherTenants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := l.Enqueue(UsageRecord{TenantID: "bad", RequestID: "bad", TotalTokens: -1}); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"good", "overflow", "other"} {
 		if err := l.Enqueue(UsageRecord{TenantID: name, RequestID: name}); err != nil {
 			t.Fatal(err)
@@ -33,14 +36,14 @@ func TestQuarantinePreservesOtherTenants(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || n != 4 || committed != "goodother" || db.XLen(ctx, usageStream).Val() != 0 {
+	if err != nil || n != 5 || committed != "goodother" || db.XLen(ctx, usageStream).Val() != 0 {
 		t.Fatal(n, err, committed)
 	}
 	if err := l.quarantine(ctx, id, "duplicate"); err != nil {
 		t.Fatal(err)
 	}
 	dead, err := db.XRange(ctx, deadStream, "-", "+").Result()
-	if err != nil || len(dead) != 2 || dead[0].Values["source_id"] != id || dead[0].Values["usage"] != "{}" || dead[1].Values["reason"] != "SQLSTATE 22003" {
+	if err != nil || len(dead) != 3 || dead[0].Values["source_id"] != id || dead[0].Values["usage"] != "{}" || dead[2].Values["reason"] != "SQLSTATE 22003" {
 		t.Fatal(dead, err)
 	}
 }
