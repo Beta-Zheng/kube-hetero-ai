@@ -92,7 +92,7 @@ def main():
         raise FileExistsError(path)
     for mode in (False, True):
         endpoint = dict(node_id="a100", url="http://127.0.0.1:18001",
-                        gpu_model="NVIDIA-A100-80G", vendor="nvidia", continuous_usage=mode)
+                        gpu_model=os.environ["GPU_MODEL"], vendor="nvidia", continuous_usage=mode)
         requests.post(URL + "/admin/nodes/register", json=endpoint, timeout=20).raise_for_status()
         for long_input in (False, True):
             for phase in ("reasoning", "content", "complete"):
