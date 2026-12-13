@@ -1,0 +1,74 @@
+import asyncio
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from run_routing_comparison import candidates, compare, payload, request, summarize
+
+
+def test_eligible_nodes_and_prefix_trace():
+    nodes = [dict(endpoint=dict(node_id=name, gpu_model="gpu"), healthy=True, ready=True,
+                  slot_mode="online", served_models=["demo"], vram_total_gb=40) for name in ("a", "b")]
+    assert set(candidates(nodes, "demo")) == {"a", "b"}
+    nodes[1]["model_deployments"] = {"demo": {"required_vram_gb": 60}}
+    with pytest.raises(ValueError, match="REQUIRES_CLUSTER"):
+        candidates(nodes, "demo")
+    args = SimpleNamespace(model="demo", repeats=128, tokens=64)
+    assert payload(args, 0) == payload(args, 0)
+    assert payload(args, 0)["messages"][0]["content"][:512] != payload(args, 1)["messages"][0]["content"][:512]
+
+
+def test_cache_reporting_is_independent_of_routing():
+    rows = [dict(node="a", prefix=1, sent_ms=i, output_tokens=20, ttft_ms=i,
+                 cached_tokens=None, error=None) for i in range(2)]
+    missing = summarize(rows, 2, 3.6)
+    assert missing["same_node"] == 1
+    assert missing["requests_with_cached_tokens"] is None
+    rows[0]["cached_tokens"] = 0
+    rows[1]["cached_tokens"] = 8
+    result = summarize(rows + [{"error": "http"}], 2, 3.6)
+    assert result["requests_with_cached_tokens"] == 1
+    assert result["reported_cached_tokens"] == 8
+    assert result["output_tokens_per_s"] == 20
+    assert result["usd_per_million_output_tokens"] == pytest.approx(50)
+    assert result["failure_rate"] == pytest.approx(1 / 3)
+    failed = summarize([{"error": "timeout"}], 2, 3.6)
+    assert failed["ttft_ms"]["p95"] is None and failed["usd_per_million_output_tokens"] is None
+
+
+@pytest.mark.parametrize("end, expected", [
+    ("", "missing_done"),
+    ('data: {"error":{"message":"failed"}}\n\n', "upstream"),
+    ('data: {"choices":[{"delta":{"content":"more"}}]}\n\ndata: [DONE]\n\n', "missing_usage_or_delta"),
+    ("data: [DONE]\n\n", None),
+])
+def test_response_accounting(end, expected):
+    def reply(req):
+        assert req.headers["X-Routing-Policy"] == "least-conn"
+        return httpx.Response(200, headers={"X-Selected-Node": "a", "X-Routing-Policy": "least-conn"},
+                              text='data: {"choices":[{"delta":{"reasoning":"step"}}]}\n\n'
+                                   'data: {"usage":{"prompt_tokens":8,"completion_tokens":2,'
+                                   '"prompt_tokens_details":{"cached_tokens":4}}}\n\n' + end)
+
+    async def send():
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(reply)) as client:
+            return await request(client, {}, 0, "least-conn")
+
+    row = asyncio.run(send())
+    assert row["error"] == expected
+    if not expected:
+        assert row["cached_tokens"] == 4 and row["ttft_ms"] >= 0
+
+
+def test_reject_mismatched_comparisons():
+    reports = [dict(settings=dict(policy=p, cache="cold", requests=1), nodes={}, checks_passed=True,
+                    rows=[dict(index=0, due_ms=0, prefix=0, prompt_tokens=20, output_tokens=10)], summary={})
+               for p in ("auto", "round-robin", "least-conn")]
+    assert len(compare(reports)) == 3
+    reports[1]["rows"][0]["prompt_tokens"] += 1
+    with pytest.raises(ValueError, match="token counts differ"):
+        compare(reports)
+    reports[1]["checks_passed"] = False
+    with pytest.raises(ValueError, match="incomplete run"):
+        compare(reports)

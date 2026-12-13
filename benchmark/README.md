@@ -1,10 +1,10 @@
 # Benchmark Suite (`benchmark/`)
 
-对应方案第 6 节的 4 组标准化对照压测脚本与图表生成工具（待 Week 2/3 实现）：
+本目录包含四类实验脚本和结果。
 1. 异构单卡画像（A100 vs C500）
 2. 异构路由策略与 Prefix Cache 加速对照
 3. 在离线混部与 KEDA + Kueue 弹性抢占
-4. 高并发防超卖与 Spot 断连容灾
+4. 并发配额防透支与 Spot 故障转移
 
 ## A100 流式断连计费对照（2026-12-13）
 
@@ -36,3 +36,18 @@
 - 在仓库根目录运行 `uv run --with redis --with psycopg2-binary --with requests python benchmark/run_a100_sse_concurrency.py`。结果默认写入 `/tmp/qwen4-usage.json`，可用 `RESULT_PATH` 指定新文件。
 
 脚本先关闭再开启逐事件统计。每种配置都测短输入和重复 320 次填充句的长输入。每组并发 4 笔，分别在第 8 个推理增量、第 8 个正文增量断连，或等待正常结束。共计划 48 笔。每组保存客户端统计和账单，最后检查断连位置、账单状态、扣款、余额与积压。若模型没有生成足够的推理或正文增量，核对会报错。中间结果不能当作完整测试报告。
+
+## 路由策略对照（REQUIRES_CLUSTER）
+
+[请求回放脚本](run_routing_comparison.py) 要求至少两个健康、在线、已就绪且声明提供目标模型的后端。使用独立测试网关和支持 `min_tokens`、`ignore_eos` 的推理引擎。设置 `BENCH_KEY`、网关地址、模型名、引擎版本和全部节点的合计每小时美元费用。单台 A100 无法验证多节点分配效果。
+
+每次运行前恢复相同的网关路由状态和空引擎缓存。脚本不清理缓存。冷启动组直接发送请求，同组后续请求可能复用前缀。预热组先按当前策略发送每个前缀各一次，预热请求不计入统计。每种缓存条件分别运行三种策略，以下为冷启动组的单次命令和对照命令。
+
+```bash
+uv run --with httpx python benchmark/run_routing_comparison.py --url "$GATEWAY_URL" --model "$MODEL" --engine "$ENGINE" --hourly "$TOTAL_USD_PER_HOUR" --cache cold --policy auto --out auto.json
+uv run --with httpx python benchmark/run_routing_comparison.py compare auto.json round-robin.json least-conn.json
+```
+
+默认每秒计划发送 4 笔，最多 4 笔在途，共 32 笔。检查 `sent_ms` 与 `due_ms` 之差判断排队情况。对照命令检查配置、首尾节点信息、计划到达时间和逐笔输入输出 Token 数。请求失败或输出长度不符时保留明细，不纳入完整对照。引擎版本、实际缓存初始状态及节点价格需由操作者核实。
+
+TTFT 从实际发出请求计到首个推理、正文或工具增量。分位数取向上取整的样本排名。吞吐和每百万输出 Token 成本使用整组耗时与成功请求的上游输出量。按发出顺序统计相同前缀与上一次分配到同一节点的次数。引擎缓存统计仅采用 `usage.prompt_tokens_details.cached_tokens`，没有上报时结果为 null，不能用节点复用次数代替。
