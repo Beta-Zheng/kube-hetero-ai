@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,24 +32,32 @@ func init() {
 	prometheus.MustRegister(backendHealthyGauge)
 }
 
+// ModelDeployment 的显存要求包含量化和卸载的影响，网关不再据此重复折算。
+type ModelDeployment struct {
+	RequiredVRAMGB float64 `json:"required_vram_gb"`
+	Quantization   string  `json:"quantization,omitempty"`
+	Offload        string  `json:"offload,omitempty"`
+}
+
 // BackendState 保存单个后端槽位的实时遥测与健康状态。
 // Healthy 由主动探测结果与被动熔断共同决定；ConsecutiveFailures 达到阈值后被摘流。
 type BackendState struct {
-	Endpoint            config.BackendEndpoint `json:"endpoint"`
-	Healthy             bool                   `json:"healthy"`
-	ConsecutiveFailures int                    `json:"consecutive_failures"`
-	SlotMode            string                 `json:"slot_mode"`
-	VRAMTotalGB         float64                `json:"vram_total_gb"`
-	VRAMUsedGB          float64                `json:"vram_used_gb"`
-	GPUUtilRatio        float64                `json:"gpu_util_ratio"`
-	RTTMs               float64                `json:"rtt_ms"`
-	Running             int                    `json:"running"`
-	Waiting             int                    `json:"waiting"`
-	KVCacheUsagePerc    float64                `json:"kv_cache_usage_perc"`
-	Ready               bool                   `json:"ready"`
-	ServedModels        []string               `json:"served_models"`
-	LastUpdated         time.Time              `json:"last_updated"`
-	LastError           string                 `json:"last_error,omitempty"`
+	Deployments         map[string]ModelDeployment `json:"model_deployments,omitempty"`
+	Endpoint            config.BackendEndpoint     `json:"endpoint"`
+	Healthy             bool                       `json:"healthy"`
+	ConsecutiveFailures int                        `json:"consecutive_failures"`
+	SlotMode            string                     `json:"slot_mode"`
+	VRAMTotalGB         float64                    `json:"vram_total_gb"`
+	VRAMUsedGB          float64                    `json:"vram_used_gb"`
+	GPUUtilRatio        float64                    `json:"gpu_util_ratio"`
+	RTTMs               float64                    `json:"rtt_ms"`
+	Running             int                        `json:"running"`
+	Waiting             int                        `json:"waiting"`
+	KVCacheUsagePerc    float64                    `json:"kv_cache_usage_perc"`
+	Ready               bool                       `json:"ready"`
+	ServedModels        []string                   `json:"served_models"`
+	LastUpdated         time.Time                  `json:"last_updated"`
+	LastError           string                     `json:"last_error,omitempty"`
 }
 
 // ServesModel 判断后端是否声明提供指定模型。
@@ -155,6 +164,7 @@ func (r *DiscoveryRegistry) Snapshot() []BackendState {
 	out := make([]BackendState, 0, len(r.backends))
 	for _, b := range r.backends {
 		cp := *b
+		cp.Deployments = maps.Clone(b.Deployments)
 		cp.ServedModels = append([]string(nil), b.ServedModels...)
 		out = append(out, cp)
 	}
@@ -180,9 +190,10 @@ func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 // healthPayload 是节点 agent /health 端点的响应结构。
 // SimRTTMs 是模拟环境下上报的 RTT，仅在 /metrics 未提供 hetero_node_rtt_ms 时使用。
 type healthPayload struct {
-	Status   string `json:"status"`
-	NodeID   string `json:"node_id"`
-	SlotMode string `json:"slot_mode"`
+	Deployments map[string]ModelDeployment `json:"model_deployments"`
+	Status      string                     `json:"status"`
+	NodeID      string                     `json:"node_id"`
+	SlotMode    string                     `json:"slot_mode"`
 	// Ready is the agent's own verdict on "can serve now" (slot online and upstream vLLM ready).
 	// /health is liveness and returns 200 regardless, so routability must come from the body.
 	// A pointer keeps agents that predate the field routable.
@@ -273,6 +284,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	b.Waiting = int(parsed.waiting)
 	b.KVCacheUsagePerc = parsed.kvUsage
 	b.ServedModels = hp.ServedModels
+	b.Deployments = hp.Deployments
 	// 只有 online 且 ready 为 true 的槽位才可承接在线推理；探测成功即清零连续失败计数。
 	ready := hp.Ready == nil || *hp.Ready
 	b.Ready = ready

@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -45,6 +46,34 @@ HARDWARE_SAMPLE_TTL_S = float(os.getenv("HARDWARE_SAMPLE_TTL_S", "1.0"))
 HARDWARE_POLL_INTERVAL_S = float(os.getenv("HARDWARE_POLL_INTERVAL_S", "1.5"))
 
 logger = logging.getLogger("hetero_node_agent")
+
+
+def _load_deployments() -> Dict[str, Dict[str, Any]]:
+    # 规格只描述上游已接受的模型名，不替上游添加别名。
+    try:
+        raw = json.loads(os.getenv("MODEL_DEPLOYMENTS", "{}"))
+    except ValueError:
+        logger.warning("Invalid MODEL_DEPLOYMENTS JSON")
+        return {}
+    if not isinstance(raw, dict):
+        logger.warning("MODEL_DEPLOYMENTS must be an object")
+        return {}
+    deployments = {}
+    for alias, spec in raw.items():
+        if not alias.strip() or not isinstance(spec, dict):
+            logger.warning("Invalid model deployment entry")
+            continue
+        size = spec.get("required_vram_gb")
+        if (type(size) not in (int, float) or not 0 < size <= sys.float_info.max
+                or not all(isinstance(spec.get(k, ""), str) for k in ("quantization", "offload"))):
+            logger.warning("Invalid model deployment fields")
+            continue
+        deployments[alias] = {
+            "required_vram_gb": size,
+            "quantization": spec.get("quantization", ""),
+            "offload": spec.get("offload", ""),
+        }
+    return deployments
 
 
 @dataclass
@@ -76,6 +105,7 @@ class AgentConfig:
     vram_total_gb: float = float(os.getenv("VRAM_TOTAL_GB", "64"))
     sim_rtt_ms: float = float(os.getenv("SIM_RTT_MS", "30"))
     # 按逗号切分模型列表并丢弃空片段，避免空模型名进入服务列表。
+    deployments: Dict[str, Dict[str, Any]] = field(default_factory=_load_deployments)
     served_models: List[str] = field(
         default_factory=lambda: [
             m.strip()
@@ -713,6 +743,9 @@ async def health() -> JSONResponse:
         "vram_total_gb": round(sample.mem_total_bytes / GIB, 2),
         "sim_rtt_ms": state.sim_rtt_ms,
         "served_models": cfg.served_models,
+        "model_deployments": {
+            name: cfg.deployments[name] for name in cfg.served_models if name in cfg.deployments
+        },
     }
     if reason:
         body["not_ready_reason"] = reason

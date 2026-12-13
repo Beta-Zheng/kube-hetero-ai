@@ -197,7 +197,7 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 // FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。
 // VRAMTotalGB 为零时视为未知，跳过显存检查。
 func FilterEligible(backends []BackendState, model string) []BackendState {
-	minVRAM := requiredVRAMGB(model)
+	fallback := requiredVRAMGB(model)
 	out := make([]BackendState, 0, len(backends))
 	for _, b := range backends {
 		if !b.Healthy || b.SlotMode != "online" {
@@ -205,6 +205,10 @@ func FilterEligible(backends []BackendState, model string) []BackendState {
 		}
 		if !b.ServesModel(model) {
 			continue
+		}
+		minVRAM := fallback
+		if spec, ok := b.Deployments[model]; ok && spec.RequiredVRAMGB > 0 {
+			minVRAM = spec.RequiredVRAMGB
 		}
 		if b.VRAMTotalGB > 0 && b.VRAMTotalGB < minVRAM {
 			continue
@@ -217,34 +221,45 @@ func FilterEligible(backends []BackendState, model string) []BackendState {
 // requiredVRAMGB 根据模型名估算最低显存需求（GB）。
 // 阈值用于筛选候选节点，实际显存占用还取决于量化方式、CPU 卸载和上下文长度。
 func requiredVRAMGB(model string) float64 {
-	m := strings.ToLower(model)
-	quantized := strings.Contains(m, "w8a8") ||
-		strings.Contains(m, "fp8") ||
-		strings.Contains(m, "int8") ||
-		strings.Contains(m, "int4") ||
-		strings.Contains(m, "awq") ||
-		strings.Contains(m, "gptq") ||
-		strings.Contains(m, "q4")
-
+	// 保留小数点，避免将 1.3B、13B 或 A3B 当成独立的 3B 规格。
+	parts := strings.FieldsFunc(strings.TrimSuffix(strings.ToLower(model), ".gguf"), func(r rune) bool {
+		return r != '.' && !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
+	})
+	var small, medium, large, moe, full, eight, four bool
+	for i, part := range parts {
+		switch part {
+		case "3b", "4b":
+			small = true
+		case "7b", "8b", "9b":
+			medium = true
+		case "27b", "32b":
+			large = true
+		case "35b":
+			moe = true
+		case "fp16":
+			full = true
+		case "bf16":
+			full = full || (i+1 < len(parts) && parts[i+1] == "full")
+		case "w8a8", "fp8", "int8":
+			eight = true
+		case "int4", "q4", "awq", "gptq":
+			four = true
+		}
+	}
 	switch {
-	// 先匹配 35B，避免把 Qwen4-35B-A3B 中的 A3B 当成 3B 模型。
-	// 未指定精度时按 36 GB 筛选。仅凭名称无法判断是否启用了 CPU 卸载。
-	case strings.Contains(m, "35b"):
-		if strings.Contains(m, "bf16-full") || strings.Contains(m, "fp16") {
-			return 80
-		}
-		if strings.Contains(m, "w8a8") || strings.Contains(m, "fp8") {
-			return 56
-		}
-		return 36
-	case strings.Contains(m, "27b") || strings.Contains(m, "32b"):
-		if quantized {
-			return 34
-		}
+	case moe && full:
+		return 80
+	case moe && eight:
 		return 56
-	case strings.Contains(m, "9b") || strings.Contains(m, "8b") || strings.Contains(m, "7b"):
+	case moe:
+		return 36
+	case large && (four || eight):
+		return 34
+	case large:
+		return 56
+	case medium:
 		return 20
-	case strings.Contains(m, "4b") || strings.Contains(m, "3b"):
+	case small:
 		return 9
 	default:
 		return 8

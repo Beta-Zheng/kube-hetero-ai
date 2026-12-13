@@ -168,3 +168,33 @@ func TestSelectRejects32GBFor35BMoE(t *testing.T) {
 		t.Fatalf("expected 40G A100 to be filtered out for Qwen4-35B-A3B-BF16-FULL (requires >=80GB)")
 	}
 }
+
+func TestDeploymentOverridesModelFallback(t *testing.T) {
+	for model, want := range map[string]float64{"Qwen4-35B-A3B": 36, "35B-INT8": 56, "35b-fp8": 56, "35B-Q4_K_M.gguf": 36, "3B": 9, "13B": 8, "1.3B": 8, "32B": 56, "32B-INT8": 34, "32B-Q40": 56} {
+		if got := requiredVRAMGB(model); got != want {
+			t.Errorf("%s got %v want %v", model, got, want)
+		}
+	}
+	const model = "test-35B"
+	b := BackendState{Healthy: true, SlotMode: "online", ServedModels: []string{model}, VRAMTotalGB: 32, Deployments: map[string]ModelDeployment{model: {RequiredVRAMGB: 28, Offload: "cpu"}}}
+	check := func(want int) {
+		t.Helper()
+		if got := len(FilterEligible([]BackendState{b}, model)); got != want {
+			t.Fatal(b, got)
+		}
+	}
+	check(1)
+	b.Deployments[model] = ModelDeployment{RequiredVRAMGB: 64}
+	b.VRAMTotalGB = 40
+	check(0)
+	b.VRAMTotalGB = 0
+	check(1)
+	b.SlotMode = "offline"
+	check(0)
+	b.SlotMode = "online"
+	b.Healthy = false
+	check(0)
+	b.Healthy = true
+	b.ServedModels = []string{"other"}
+	check(0)
+}

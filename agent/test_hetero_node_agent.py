@@ -187,3 +187,15 @@ def test_mock_reports_cumulative_usage():
     counts = [chunk["usage"]["completion_tokens"] for chunk in chunks if chunk.get("usage")]
     assert len(counts) > 1
     assert counts[:-1] == list(range(1, counts[-1] + 1))
+
+
+def test_deployments_only_describe_served_models(monkeypatch):
+    monkeypatch.setenv("SERVED_MODELS", "vision,bad")
+    monkeypatch.setenv("MODEL_DEPLOYMENTS", '{"vision":{"required_vram_gb":28,"offload":"cpu","quantization":"Q4"},'
+                        '"bad":{"required_vram_gb":-1},"other":{"required_vram_gb":16}}')
+    mod = _load_agent()
+    response = _client(mod).get("/health")
+    assert response.status_code == 200
+    assert response.json()["model_deployments"] == {
+        "vision": {"required_vram_gb": 28, "offload": "cpu", "quantization": "Q4"}
+    }

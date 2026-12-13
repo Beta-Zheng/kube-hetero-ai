@@ -97,7 +97,7 @@ func TestConcurrentPollSnapshotSelectAndMarkUnhealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
-			_, _ = w.Write([]byte(`{"status":"ok","node_id":"n1","slot_mode":"online","ready":true,"gpu_model":"MetaX-C500-64G","vendor":"metax","vram_total_gb":64,"served_models":["Qwen3.5-9B"]}`))
+			_, _ = w.Write([]byte(`{"status":"ok","node_id":"n1","slot_mode":"online","ready":true,"gpu_model":"MetaX-C500-64G","vendor":"metax","vram_total_gb":64,"served_models":["Qwen3.5-9B"],"model_deployments":{"Qwen3.5-9B":{"required_vram_gb":24,"offload":"cpu"}}}`))
 		case "/metrics":
 			_, _ = w.Write([]byte("hetero_node_rtt_ms 18\nvllm:num_requests_running 1\nvllm:num_requests_waiting 0\nvllm:gpu_cache_usage_perc 0.2\n"))
 		default:
@@ -110,6 +110,14 @@ func TestConcurrentPollSnapshotSelectAndMarkUnhealthy(t *testing.T) {
 		{NodeID: "n1", URL: srv.URL, Vendor: "metax", GPUModel: "MetaX-C500-64G"},
 	}, 50*time.Millisecond)
 	reg.PollAll(context.Background())
+	first := reg.Snapshot()[0]
+	if first.Deployments["Qwen3.5-9B"].Offload != "cpu" {
+		t.Fatal(first)
+	}
+	delete(first.Deployments, "Qwen3.5-9B")
+	if reg.Snapshot()[0].Deployments["Qwen3.5-9B"].RequiredVRAMGB != 24 {
+		t.Fatal("snapshot shared model deployments")
+	}
 	scorer := NewScorer()
 
 	var wg sync.WaitGroup
