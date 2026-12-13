@@ -89,3 +89,9 @@ go run ./cmd/reconcile -tenant "$tenant" -resolve-archive "$request" -epoch "$ep
 bash deploy/scripts/deploy_gateway.sh
 bash deploy/scripts/verify_gateway.sh
 ```
+
+## 流式首字延迟
+
+`hetero_gateway_ttft_seconds` 从开始转发计时，到首个正文、推理或工具调用增量刷新成功为止。工具调用只有名称或非空参数才算有效增量。一个候选回复在同一事件中包含多个字段时只估算一次。
+
+`hetero_gateway_first_delta_seconds` 用 `kind="reasoning"` 和 `kind="content"` 分别记录首次推理内容和首次正文的延迟，起点与 TTFT 相同。同一请求每类最多记录一次。推理阶段断连且未写出正文时，没有正文样本。

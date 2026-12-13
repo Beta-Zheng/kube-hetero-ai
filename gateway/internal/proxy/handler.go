@@ -37,16 +37,20 @@ var (
 		},
 		[]string{"model", "node_id", "gpu_model", "status", "disconnected"},
 	)
-	// ttftHist 记录网关侧观测到的端到端首 token 延迟（秒），
-	// 分桶覆盖 20ms 到 5s，便于评估实时性 SLA。
+	// 从开始转发到首个有效增量刷新成功，包含切换上游的时间。
 	ttftHist = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "hetero_gateway_ttft_seconds",
-			Help:    "End-to-end TTFT observed at the gateway in seconds.",
+			Help:    "Seconds from forwarding to the first flushed text, reasoning or tool delta.",
 			Buckets: []float64{0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0},
 		},
 		[]string{"model", "node_id"},
 	)
+	firstDeltaHist = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "hetero_gateway_first_delta_seconds",
+		Help:    "Seconds from forwarding to the first flushed delta of each kind.",
+		Buckets: prometheus.ExponentialBuckets(0.02, 2, 13),
+	}, []string{"model", "node_id", "kind"})
 	// tokensCounter 按租户、节点、GPU 与 token 类型统计计费 token 量，
 	// 与账本中的用量记录相互印证。
 	tokensCounter = prometheus.NewCounterVec(
@@ -60,7 +64,7 @@ var (
 
 // init 把网关自定义指标注册到默认 Prometheus registry，供 /metrics 端点抓取。
 func init() {
-	prometheus.MustRegister(settlementCounter, reqCounter, ttftHist, tokensCounter)
+	prometheus.MustRegister(settlementCounter, reqCounter, ttftHist, firstDeltaHist, tokensCounter)
 }
 
 // statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。

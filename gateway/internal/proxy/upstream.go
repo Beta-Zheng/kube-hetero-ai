@@ -182,15 +182,44 @@ type streamChunk struct {
 	Error json.RawMessage `json:"error"`
 }
 
-func (chunk streamChunk) deltaCount() int {
-	n := 0
+type deltaSummary struct {
+	count              int
+	reasoning, content bool
+}
+
+// 同一候选的一次增量可能有多个字段。没有 usage 时只估算一次。
+func (chunk streamChunk) summarize() deltaSummary {
+	var summary deltaSummary
 	for _, choice := range chunk.Choices {
 		d := choice.Delta
-		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
-			n++
+		reasoning := d.Reasoning != "" || d.ReasoningContent != ""
+		content := d.Content != ""
+		summary.reasoning = summary.reasoning || reasoning
+		summary.content = summary.content || content
+		if reasoning || content || hasToolOutput(d.ToolCalls) {
+			summary.count++
 		}
 	}
-	return n
+	return summary
+}
+
+func hasToolOutput(calls []json.RawMessage) bool {
+	for _, raw := range calls {
+		var call struct {
+			Function struct {
+				Name      string
+				Arguments json.RawMessage
+			}
+		}
+		if json.Unmarshal(raw, &call) != nil {
+			continue
+		}
+		args := string(call.Function.Arguments)
+		if call.Function.Name != "" || (args != "" && args != "null" && args != `""`) {
+			return true
+		}
+	}
+	return false
 }
 
 // 只转发以空行结束的完整事件。首个事件写出后，HTTP 状态码无法再修改。
@@ -199,6 +228,7 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 
 	var event, payload strings.Builder
 	var deltas int
+	var seenReasoning, seenContent bool
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventBytes+1)
 	for scanner.Scan() {
@@ -249,10 +279,23 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 			return result, nil
 		}
 		// 统计值只覆盖已刷新成功的事件。后续增量缺少累计值时，仅估算新增部分。
-		n := chunk.deltaCount()
+		summary := chunk.summarize()
+		n := summary.count
+		var ms float64
+		if (n > 0 && deltas == 0) || (summary.reasoning && !seenReasoning) || (summary.content && !seenContent) {
+			ms = elapsedMs(start)
+			if summary.reasoning && !seenReasoning {
+				firstDeltaHist.WithLabelValues(model, node, "reasoning").Observe(ms / 1000)
+				seenReasoning = true
+			}
+			if summary.content && !seenContent {
+				firstDeltaHist.WithLabelValues(model, node, "content").Observe(ms / 1000)
+				seenContent = true
+			}
+		}
 		if n > 0 {
 			if deltas == 0 {
-				result.ttft = elapsedMs(start)
+				result.ttft = ms
 				ttftHist.WithLabelValues(model, node).Observe(result.ttft / 1000)
 				result.prompt = estimate
 				result.completion = 0

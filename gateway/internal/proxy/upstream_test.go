@@ -14,6 +14,8 @@ import (
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
 	"github.com/charm/kube-hetero-ai/gateway/internal/router"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestPayloadBoundaries(t *testing.T) {
@@ -224,5 +226,26 @@ func TestContinuousUsageAndFallback(t *testing.T) {
 	got, err := forwardStream(c, strings.NewReader(body), "n", testModel, 16, time.Now())
 	if err != nil || got.source != "mixed_stream" || got.completion != 9 || got.prompt != 20 {
 		t.Fatal(got, err)
+	}
+}
+
+func TestFirstDeltaByKind(t *testing.T) {
+	node := t.Name()
+	empty := `data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":""}}]}}]}` + "\n\n"
+	reasoning := `data: {"choices":[{"delta":{"reasoning_content":"step"}}]}` + "\n\n"
+	both := `data: {"choices":[{"delta":{"reasoning":"step","content":"a","tool_calls":[{"function":{"name":"call"}}]}}]}` + "\n\n"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	got, err := forwardStream(c, strings.NewReader(empty+reasoning+both+both+"data: [DONE]\n\n"), node, testModel, 16, time.Now())
+	if err != nil || got.completion != 3 {
+		t.Fatal(got, err)
+	}
+	for _, kind := range []string{"reasoning", "content"} {
+		metric := firstDeltaHist.WithLabelValues(testModel, node, kind)
+		var sample dto.Metric
+		if err := metric.(prometheus.Metric).Write(&sample); err != nil || sample.GetHistogram().GetSampleCount() != 1 {
+			t.Fatal(kind, err)
+		}
+		firstDeltaHist.DeleteLabelValues(testModel, node, kind)
 	}
 }
