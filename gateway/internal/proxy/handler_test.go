@@ -438,3 +438,82 @@ func TestInjectStreamIncludeUsagePreservesBody(t *testing.T) {
 		t.Fatalf("invalid JSON must pass through unchanged, got %q", got)
 	}
 }
+
+func TestStreamDisconnectDuringReasoningAndToolCallsSettlesAllDeltas(t *testing.T) {
+	released := make(chan struct{})
+	var up *fakeUpstream
+	up = newFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		sseHeader(w)
+		fl, _ := w.(http.Flusher)
+		// Role-only opening chunk must not be counted.
+		_, _ = io.WriteString(w, "data: "+`{"choices":[{"delta":{"role":"assistant","content":""}}]}`+"\n\n")
+		// vLLM (--reasoning-parser qwen4) emits delta.reasoning.
+		_, _ = io.WriteString(w, "data: "+`{"choices":[{"delta":{"reasoning":"step1 "}}]}`+"\n\n")
+		// llama-server emits delta.reasoning_content.
+		_, _ = io.WriteString(w, "data: "+`{"choices":[{"delta":{"reasoning_content":"step2 "}}]}`+"\n\n")
+		// Tool-call delta before any normal content arrives.
+		_, _ = io.WriteString(w, "data: "+`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}`+"\n\n")
+		fl.Flush()
+		up.holdUntilGatewayHangsUp(r)
+		close(released)
+	})
+	r, fm, fl, _ := newTestProxy(t, up)
+
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	req.Header.Set("Authorization", "Bearer "+testAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("client request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	dataLines := 0
+	br := bufio.NewReader(resp.Body)
+	for dataLines < 4 {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading stream after %d data lines: %v", dataLines, err)
+		}
+		if strings.HasPrefix(line, "data:") {
+			dataLines++
+		}
+	}
+	cancel()
+	select {
+	case <-released:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("upstream request was not canceled after client hang-up")
+	}
+
+	settles := fm.waitSettles(t, 1)
+	if settles[0].actual != int64(testEstPrompt+3) {
+		t.Fatalf("settle actual = %d, want %d (estimate %d + 3 reasoning/tool deltas)", settles[0].actual, testEstPrompt+3, testEstPrompt)
+	}
+	recs := fl.waitRecords(t, 1)
+	if !recs[0].Disconnected || recs[0].CompletionTokens != 3 || recs[0].TTFTMs <= 0 {
+		t.Fatalf("usage record = %+v, want disconnected with 3 completion tokens and TTFTMs > 0", recs[0])
+	}
+}
+
+func TestEstimatePromptAndPrefixCapsMultimodalBase64Image(t *testing.T) {
+	bigB64 := strings.Repeat("A", 200000)
+	mmBody := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,%s"}},{"type":"text","text":"Read chart"}]}]}`, testModel, bigB64)
+	var parsed parsedChatRequest
+	if err := json.Unmarshal([]byte(mmBody), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	est, prefix := estimatePromptAndPrefix(parsed)
+	// 1024 image budget + ~5 text tokens + 12 padding, instead of 100,000+ Base64 chars/2.
+	if est < 1024 || est > 1100 {
+		t.Fatalf("multimodal estimate = %d, want within [1024, 1100]", est)
+	}
+	if !strings.Contains(prefix, "Read chart") {
+		t.Fatalf("prefix = %q, want text prompt rather than Base64 blob", prefix)
+	}
+}

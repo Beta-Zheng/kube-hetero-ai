@@ -224,12 +224,25 @@ func FilterEligible(backends []BackendState, model string) []BackendState {
 func requiredVRAMGB(model string) float64 {
 	m := strings.ToLower(model)
 	quantized := strings.Contains(m, "w8a8") ||
+		strings.Contains(m, "fp8") ||
 		strings.Contains(m, "int8") ||
 		strings.Contains(m, "int4") ||
 		strings.Contains(m, "awq") ||
-		strings.Contains(m, "gptq")
+		strings.Contains(m, "gptq") ||
+		strings.Contains(m, "q4")
 
 	switch {
+	// 35b 必须排在 4b/3b 之前，避免 "Qwen4-35B-A3B" 因含 "3b" 子串被误判为 9GB 小模型。
+	// 默认门槛设为 36GB：拦截 32GB 节点，同时兼容 40GB A100 运行无后缀 AWQ 或 BF16 CPU-MoE 混卸；
+	// 仅显式声明全显存半精度（-bf16-full / -fp16）或 8-bit（-w8a8 / -fp8）时抬高门槛。
+	case strings.Contains(m, "35b"):
+		if strings.Contains(m, "bf16-full") || strings.Contains(m, "fp16") {
+			return 80
+		}
+		if strings.Contains(m, "w8a8") || strings.Contains(m, "fp8") {
+			return 56
+		}
+		return 36
 	case strings.Contains(m, "27b") || strings.Contains(m, "32b"):
 		if quantized {
 			return 34

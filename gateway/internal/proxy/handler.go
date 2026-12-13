@@ -62,6 +62,12 @@ func init() {
 // statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。
 const statusClientClosedRequest = 499
 
+// maxChatPayloadBytes 放宽至 32MiB，容纳长上下文提示词与多模态高分辨率 Base64 图像负载。
+const maxChatPayloadBytes = 32 << 20
+
+// upstreamHTTPTimeout 覆盖包含长思考链或冷启动长上下文 Prefill 在内的流式读取总时长（秒）。
+const upstreamHTTPTimeout = 300 * time.Second
+
 // QuotaMeter 是 proxy 依赖的 meter.RedisMeter 配额接口子集。
 type QuotaMeter interface {
 	Reserve(ctx context.Context, tenantID, requestID string, reserveTokens int64) (meter.ReserveResult, error)
@@ -94,7 +100,7 @@ func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Sco
 		scorer:   sc,
 		meter:    rm,
 		ledger:   ld,
-		client:   &http.Client{Timeout: 120 * time.Second},
+		client:   &http.Client{Timeout: upstreamHTTPTimeout},
 	}
 }
 
@@ -203,8 +209,8 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 限制请求体为 10MB，防止超大 payload 耗尽网关内存。
-	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, 10<<20))
+	// 限制请求体为 maxChatPayloadBytes，防止异常超大 payload 耗尽网关内存。
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxChatPayloadBytes))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
 		return
@@ -333,8 +339,8 @@ func (h *Handler) handleUnary(
 	}
 	defer resp.Body.Close()
 
-	// 同样限制 10MB，避免异常上游返回超大响应打爆网关。
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	// 同样限制为 maxChatPayloadBytes，避免异常上游返回超大响应打爆网关。
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChatPayloadBytes))
 	if err != nil {
 		h.settleAndLog(tenant.TenantID, reqID, model, chosen.Endpoint.NodeID, chosen.Endpoint.GPUModel, 0, 0, 0, elapsedMs(tStart), false, http.StatusBadGateway)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed reading upstream response"})
@@ -489,7 +495,10 @@ func (h *Handler) handleStream(
 				var chunk struct {
 					Choices []struct {
 						Delta struct {
-							Content string `json:"content"`
+							Content          string            `json:"content"`
+							Reasoning        string            `json:"reasoning"`
+							ReasoningContent string            `json:"reasoning_content"`
+							ToolCalls        []json.RawMessage `json:"tool_calls"`
 						} `json:"delta"`
 					} `json:"choices"`
 					Usage *struct {
@@ -498,13 +507,17 @@ func (h *Handler) handleStream(
 					} `json:"usage"`
 				}
 				if json.Unmarshal([]byte(payload), &chunk) == nil {
-					if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-						// 首个非空内容 chunk 才算首 token，记录端到端 TTFT。
-						if ttftMs == 0 {
-							ttftMs = elapsedMs(tStart)
-							ttftHist.WithLabelValues(model, chosen.Endpoint.NodeID).Observe(ttftMs / 1000.0)
+					// vLLM (--reasoning-parser) 输出 delta.reasoning，llama-server 输出 delta.reasoning_content；
+					// 同时纳入 tool_calls 增量，避免客户端在思考或工具参数生成阶段断连时漏计 token 与 TTFT。
+					if len(chunk.Choices) > 0 {
+						d := chunk.Choices[0].Delta
+						if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
+							if ttftMs == 0 {
+								ttftMs = elapsedMs(tStart)
+								ttftHist.WithLabelValues(model, chosen.Endpoint.NodeID).Observe(ttftMs / 1000.0)
+							}
+							streamedChunks++
 						}
-						streamedChunks++
 					}
 					// 上游在流末回报的 usage 优先于本地估算。
 					if chunk.Usage != nil {
@@ -602,13 +615,35 @@ func injectStreamIncludeUsage(rawBody []byte) []byte {
 
 // estimatePromptAndPrefix 用字符数近似估算提示 token（约每 2 个 rune 算 1 token），
 // 并提取第一条或 system 消息作为前缀亲和键。
-// 估算用于预扣，精确用量稍后由上游 usage 覆盖。
+// 多模态 content 数组中若含 Base64 data:image，按每图固定 1024 tokens 估算，避免将数 MB 图像编码误算为数十万文本 token 触发 429 误拒。
 func estimatePromptAndPrefix(parsed parsedChatRequest) (int, string) {
 	var totalText strings.Builder
 	var prefixSrc string
+	imageTokens := 0
 	for i, msg := range parsed.Messages {
-		s, ok := msg.Content.(string)
-		if !ok {
+		var s string
+		switch v := msg.Content.(type) {
+		case string:
+			s = v
+		case []any:
+			var parts strings.Builder
+			for _, item := range v {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				switch m["type"] {
+				case "text":
+					if t, ok := m["text"].(string); ok {
+						parts.WriteString(t)
+						parts.WriteByte(' ')
+					}
+				case "image_url":
+					imageTokens += 1024
+				}
+			}
+			s = parts.String()
+		default:
 			b, _ := json.Marshal(msg.Content)
 			s = string(b)
 		}
@@ -620,7 +655,7 @@ func estimatePromptAndPrefix(parsed parsedChatRequest) (int, string) {
 		totalText.WriteString(s)
 		totalText.WriteByte(' ')
 	}
-	est := utf8.RuneCountInString(totalText.String())/2 + 12
+	est := utf8.RuneCountInString(totalText.String())/2 + imageTokens + 12
 	if est < 16 {
 		est = 16
 	}
