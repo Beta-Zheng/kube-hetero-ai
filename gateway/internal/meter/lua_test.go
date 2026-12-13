@@ -362,7 +362,7 @@ func TestReservationReplayAndPendingLifetime(t *testing.T) {
 }
 
 func TestResetFencesOldReservations(t *testing.T) {
-	m, _, _ := newTestMeter(t)
+	m, db, _ := newTestMeter(t)
 	mustEnsureTenant(t, m, "t", 0, 0, 100)
 	mustReserve(t, m, "t", "old", 30)
 	if err := m.ResetTenant(context.Background(), "t", 0, 0, 100); err != nil {
@@ -373,4 +373,23 @@ func TestResetFencesOldReservations(t *testing.T) {
 		t.Fatal(r)
 	}
 	assertBalance(t, m, "t", QuotaBalance{Balance: 50, Frozen: 50})
+	ctx := context.Background()
+	if db.ZCard(ctx, pendingKey("t")).Val() != 1 || db.ZScore(ctx, pendingKey("t")+":archive:0", "old").Err() != nil {
+		t.Fatal("old pending request was not archived")
+	}
+	score, err := db.ZScore(ctx, pendingKey("t"), "new").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := m.ReleaseUnforwarded(ctx, "t", "new", int64(score)-1); err != nil || r.Reason != "RESERVATION_CONFLICT" {
+		t.Fatal(r, err)
+	}
+	assertBalance(t, m, "t", QuotaBalance{Balance: 50, Frozen: 50})
+	if r, err := m.ReleaseUnforwarded(ctx, "t", "new", int64(score)); err != nil || !r.Settled {
+		t.Fatal(r, err)
+	}
+	if r, err := m.ReleaseUnforwarded(ctx, "t", "new", int64(score)); err != nil || r.Reason != "ALREADY_SETTLED" {
+		t.Fatal(r, err)
+	}
+	assertBalance(t, m, "t", QuotaBalance{Balance: 100})
 }

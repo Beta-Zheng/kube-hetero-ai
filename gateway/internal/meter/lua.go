@@ -146,7 +146,11 @@ if not reserved or reserved <= 0 or frozen < reserved or not redis.call("HGET", 
     return {0, "INVALID_STATE", balance, frozen, used}
 end
 -- Lua 运行时错误不会回滚已执行的写入，先读取索引和限流桶。
-redis.call("ZSCORE", KEYS[3], ARGV[2])
+local score = redis.call("ZSCORE", KEYS[3], ARGV[2])
+-- 人工解冻只能处理核对过的那次预扣。
+if ARGV[4] and (not score or tonumber(score) ~= tonumber(ARGV[4])) then
+    return {0, "RESERVATION_CONFLICT", balance, frozen, used}
+end
 if ARGV[3] ~= "" then redis.call("XLEN", KEYS[4]) end
 local curTPM = 0
 if tpmKey and tpmKey ~= "" then
@@ -275,31 +279,29 @@ func (m *RedisMeter) EnsureTenant(ctx context.Context, tenantID string, rpmLimit
 	return err
 }
 
-// ResetTenant 覆盖租户的 Redis 配额 hash，并清除当前与上一分钟的 RPM/TPM 限流桶。
-// 与 EnsureTenant 不同，这里是有意重置：管理端调整配额后应立即生效。
+// 重置时只移动索引，避免在 Redis 内遍历全部请求。旧请求的 hash 留作核对。
+var resetQuota = redis.NewScript(`
+local epoch = redis.call("HGET", KEYS[1], "epoch") or "0"
+local archive = KEYS[2] .. ":archive:" .. epoch
+local pending = redis.call("ZCARD", KEYS[2])
+if pending > 0 and redis.call("EXISTS", archive) == 1 then
+    return redis.error_reply("pending archive already exists")
+end
+redis.call("HINCRBY", KEYS[1], "epoch", 1)
+if pending > 0 then redis.call("RENAME", KEYS[2], archive) end
+redis.call("HSET", KEYS[1], "balance", ARGV[1], "frozen", 0, "used", 0,
+    "rpm_limit", ARGV[2], "tpm_limit", ARGV[3])
+return redis.call("DEL", KEYS[3], KEYS[4], KEYS[5], KEYS[6])
+`)
+
 func (m *RedisMeter) ResetTenant(ctx context.Context, tenantID string, rpmLimit, tpmLimit int, balance int64) error {
-	key := acctKey(tenantID)
-	pipe := m.rdb.TxPipeline()
-	// 旧请求仍留在待核对索引，不能动用重置后的冻结额度。
-	pipe.HIncrBy(ctx, key, "epoch", 1)
-	pipe.HSet(ctx, key, map[string]any{
-		"balance":   balance,
-		"frozen":    0,
-		"used":      0,
-		"rpm_limit": rpmLimit,
-		"tpm_limit": tpmLimit,
-	})
-	now := m.clock().UTC()
-	curMin := now.Unix() / 60
-	prevMin := curMin - 1
-	pipe.Del(ctx,
-		fmt.Sprintf("quota:%s:rpm:%d", tenantID, curMin),
-		fmt.Sprintf("quota:%s:rpm:%d", tenantID, prevMin),
-		fmt.Sprintf("quota:%s:tpm:%d", tenantID, curMin),
-		fmt.Sprintf("quota:%s:tpm:%d", tenantID, prevMin),
-	)
-	_, err := pipe.Exec(ctx)
-	return err
+	minute := m.clock().Unix() / 60
+	keys := []string{acctKey(tenantID), pendingKey(tenantID),
+		fmt.Sprintf("quota:%s:rpm:%d", tenantID, minute),
+		fmt.Sprintf("quota:%s:rpm:%d", tenantID, minute-1),
+		fmt.Sprintf("quota:%s:tpm:%d", tenantID, minute),
+		fmt.Sprintf("quota:%s:tpm:%d", tenantID, minute-1)}
+	return resetQuota.Run(ctx, m.rdb, keys, balance, rpmLimit, tpmLimit).Err()
 }
 
 // Reserve 原子地检查 RPM/TPM 与余额，并从租户余额中冻结 reserveTokens。
@@ -339,6 +341,15 @@ func (m *RedisMeter) Settle(ctx context.Context, tenantID, requestID string, act
 
 // 预扣响应丢失且未转发时，rec 为 nil，仅释放冻结额度。
 func (m *RedisMeter) SettleWithUsage(ctx context.Context, tenantID, requestID string, actualTokens int64, rec *UsageRecord) (SettleResult, error) {
+	return m.settle(ctx, tenantID, requestID, actualTokens, rec, nil)
+}
+
+// ReleaseUnforwarded 仅用于已确认未发往上游的请求。时间戳来自待结算索引。
+func (m *RedisMeter) ReleaseUnforwarded(ctx context.Context, tenantID, requestID string, reservedAtMS int64) (SettleResult, error) {
+	return m.settle(ctx, tenantID, requestID, 0, nil, &reservedAtMS)
+}
+
+func (m *RedisMeter) settle(ctx context.Context, tenantID, requestID string, actualTokens int64, rec *UsageRecord, reservedAtMS *int64) (SettleResult, error) {
 	var payload string
 	if rec != nil {
 		if rec.TenantID != tenantID || rec.RequestID != requestID || int64(rec.TotalTokens) != actualTokens {
@@ -354,7 +365,11 @@ func (m *RedisMeter) SettleWithUsage(ctx context.Context, tenantID, requestID st
 		actualTokens = 0
 	}
 	keys := []string{acctKey(tenantID), reqKey(tenantID, requestID), pendingKey(tenantID), usageStream}
-	res, err := m.settleSha.Run(ctx, m.rdb, keys, actualTokens, requestID, payload).Slice()
+	args := []any{actualTokens, requestID, payload}
+	if reservedAtMS != nil {
+		args = append(args, *reservedAtMS)
+	}
+	res, err := m.settleSha.Run(ctx, m.rdb, keys, args...).Slice()
 	if err != nil {
 		return SettleResult{}, err
 	}
