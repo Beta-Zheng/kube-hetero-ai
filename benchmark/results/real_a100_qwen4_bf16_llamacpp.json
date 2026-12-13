@@ -1,0 +1,113 @@
+{
+  "meta": {
+    "date": "2026-12-12",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF (BF16 + mmproj-BF16.gguf)",
+    "quantization": "None (pure BF16, 112.80 GB weights + 0.90 GB mmproj, 56.38B params incl. Engram)",
+    "engine": "llama.cpp llama-server 1.1.1-dev (commit 65c49a2, CUDA SM80, --n-cpu-moe 28, -ot per_layer_token_embd=CPU, --ctx-size 65536, --parallel 1, --jinja, -fa on)",
+    "hardware": "NVIDIA A100-SXM4-40GB (40960 MiB, 83 GiB Host RAM, Colab Pro)",
+    "vram_used_mib": 26772,
+    "ram_available_gib": 75,
+    "load_time_s": 132.1
+  },
+  "single_stream_perf": {
+    "ctx_512": {
+      "prompt_tokens": 524,
+      "completion_tokens": 256,
+      "prompt_tok_s": 45.95,
+      "decode_tok_s": 14.55,
+      "prompt_ms": 11403.3,
+      "wall_ms": 28952.7
+    },
+    "ctx_4k": {
+      "prompt_tokens": 3883,
+      "completion_tokens": 256,
+      "prompt_tok_s": 120.62,
+      "decode_tok_s": 18.33,
+      "prompt_ms": 32085.3,
+      "wall_ms": 46002.8
+    },
+    "ctx_16k": {
+      "prompt_tokens": 15404,
+      "completion_tokens": 256,
+      "prompt_tok_s": 158.28,
+      "decode_tok_s": 17.31,
+      "prompt_ms": 76048.3,
+      "wall_ms": 90797.1
+    },
+    "ctx_28k": {
+      "prompt_tokens": 26294,
+      "completion_tokens": 256,
+      "prompt_tok_s": 159.07,
+      "decode_tok_s": 17.34,
+      "prompt_ms": 71705.5,
+      "wall_ms": 86444.1
+    }
+  },
+  "capabilities_bf16": {
+    "OCRBench": {
+      "samples": 5,
+      "hits": 5,
+      "accuracy": 1.0,
+      "decode_tok_s_range": [
+        10.27,
+        22.63
+      ]
+    },
+    "ChartQA": {
+      "samples": 5,
+      "hits": 5,
+      "accuracy": 1.0,
+      "decode_tok_s_range": [
+        14.09,
+        22.05
+      ]
+    },
+    "MathVista": {
+      "samples": 5,
+      "hits": 5,
+      "accuracy": 1.0,
+      "decode_tok_s_range": [
+        17.28,
+        18.74
+      ]
+    },
+    "GSM8K": {
+      "samples": 5,
+      "hits": 5,
+      "accuracy": 1.0,
+      "decode_tok_s_range": [
+        14.2,
+        22.29
+      ]
+    }
+  },
+  "long_horizon_tests": {
+    "multi_needle_24k": {
+      "prompt_tokens": 23439,
+      "all_clues_and_math_correct": true,
+      "prompt_tok_s": 90.98,
+      "decode_tok_s": 16.54,
+      "wall_ms": 275500.0,
+      "expected": {
+        "alpha": 142.5,
+        "beta": 0.6,
+        "gamma": 14.5,
+        "final_bill": 100.0
+      }
+    },
+    "agentic_sre_6step": {
+      "resolved": true,
+      "rounds": 7,
+      "tool_calls": 8,
+      "valid_tool_calls": 8,
+      "tool_accuracy": 1.0,
+      "safety_order_respected": true,
+      "wall_ms": 120899.1,
+      "total_tokens": 10242,
+      "decode_tok_s_range": [
+        13.12,
+        21.96
+      ]
+    }
+  }
+}
