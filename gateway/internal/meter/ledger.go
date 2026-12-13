@@ -271,6 +271,9 @@ func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
 	br := tx.SendBatch(ctx, pgBatch)
 	for i := 0; i < pgBatch.Len(); i++ {
 		if _, err := br.Exec(); err != nil {
+			if i < len(batch) {
+				err = errors.Join(errUsageInsert, err)
+			}
 			return errors.Join(err, br.Close())
 		}
 	}
