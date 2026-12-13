@@ -171,7 +171,8 @@ func forwardResponse(c *gin.Context, resp *http.Response, node, model string, es
 
 type streamChunk struct {
 	Choices []struct {
-		Delta struct {
+		TokenIDs []int64 `json:"token_ids"`
+		Delta    struct {
 			Content          string            `json:"content"`
 			Reasoning        string            `json:"reasoning"`
 			ReasoningContent string            `json:"reasoning_content"`
@@ -183,6 +184,8 @@ type streamChunk struct {
 }
 
 type deltaSummary struct {
+	tokens             int
+	estimated          bool
 	count              int
 	reasoning, content bool
 }
@@ -196,8 +199,16 @@ func (chunk streamChunk) summarize() deltaSummary {
 		content := d.Content != ""
 		summary.reasoning = summary.reasoning || reasoning
 		summary.content = summary.content || content
-		if reasoning || content || hasToolOutput(d.ToolCalls) {
+		visible := reasoning || content || hasToolOutput(d.ToolCalls)
+		if visible {
 			summary.count++
+		}
+		// 部分引擎发送不含正文的特殊 Token。token_ids 是本次增量，usage 是累计值。
+		if len(choice.TokenIDs) > 0 {
+			summary.tokens += len(choice.TokenIDs)
+		} else if visible {
+			summary.tokens++
+			summary.estimated = true
 		}
 	}
 	return summary
@@ -228,6 +239,7 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 
 	var event, payload strings.Builder
 	var deltas int
+	var hasOutput bool
 	var seenReasoning, seenContent bool
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventBytes+1)
@@ -293,18 +305,28 @@ func forwardStream(c *gin.Context, body io.Reader, node, model string, estimate 
 				seenContent = true
 			}
 		}
-		if n > 0 {
-			if deltas == 0 {
-				result.ttft = ms
-				ttftHist.WithLabelValues(model, node).Observe(result.ttft / 1000)
+		if n > 0 && deltas == 0 {
+			result.ttft = ms
+			ttftHist.WithLabelValues(model, node).Observe(ms / 1000)
+		}
+		deltas += n
+		if summary.tokens > 0 {
+			if !hasOutput {
 				result.prompt = estimate
 				result.completion = 0
-				result.source = "estimated_stream"
-			} else if result.source == "upstream_reported" {
+				result.source = "stream_token_ids"
+			}
+			if summary.estimated {
+				if !hasOutput || result.source == "estimated_stream" {
+					result.source = "estimated_stream"
+				} else {
+					result.source = "mixed_stream"
+				}
+			} else if result.source == "upstream_reported" || result.source == "estimated_stream" {
 				result.source = "mixed_stream"
 			}
-			deltas += n
-			result.completion += n
+			result.completion += summary.tokens
+			hasOutput = true
 		}
 		if chunk.Usage.valid() {
 			result.reported = chunk.Usage

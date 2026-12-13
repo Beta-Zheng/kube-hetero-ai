@@ -22,6 +22,8 @@ def chat(index, mode, long_input, phase, barrier):
     body = dict(model="qwen", messages=[dict(role="user", content=prompt)],
                 max_tokens=768, temperature=0, stream=True,
                 chat_template_kwargs={"enable_thinking": thinking})
+    if os.environ.get("BENCH_TOKEN_IDS") == "1":
+        body["return_token_ids"] = True
     counts = {"reasoning": 0, "content": 0}
     last = None
     done = False

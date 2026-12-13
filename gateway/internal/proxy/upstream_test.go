@@ -249,3 +249,30 @@ func TestFirstDeltaByKind(t *testing.T) {
 		firstDeltaHist.DeleteLabelValues(testModel, node, kind)
 	}
 }
+
+func TestTokenIDsRespectFlushAndCumulativeUsage(t *testing.T) {
+	ids := `data: {"choices":[{"token_ids":[11,12],"delta":{"content":"two tokens"}}]}` + "\n\n"
+	special := `data: {"choices":[{"token_ids":[7],"delta":{"role":"assistant"}}]}` + "\n\n"
+	for _, tc := range []struct {
+		body   string
+		tokens int
+		source string
+	}{
+		{special + ids, 3, "stream_token_ids"},
+		{ids + sseContent("x"), 3, "mixed_stream"},
+		{ids + sseUsage(12, 6), 6, "upstream_reported"},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		got, err := forwardStream(c, strings.NewReader(tc.body+"data: [DONE]\n\n"), "n", testModel, 16, time.Now())
+		if err != nil || got.completion != tc.tokens || got.source != tc.source {
+			t.Fatal(got, err)
+		}
+	}
+	c, _ := gin.CreateTestContext(failingWriter{httptest.NewRecorder()})
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	got, err := forwardStream(c, strings.NewReader(ids+ids), "n", testModel, 16, time.Now())
+	if err != nil || got.status != 499 || got.completion != 2 {
+		t.Fatal(got, err)
+	}
+}

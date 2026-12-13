@@ -342,6 +342,8 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	}
 	if tokenized {
 		switch result.source {
+		case "stream_token_ids":
+			result.source = "tokenized_prompt_stream_ids"
 		case "estimated_stream":
 			result.source = "tokenized_prompt_estimated_stream"
 		case "estimated_prompt":
