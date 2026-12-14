@@ -1,0 +1,23 @@
+{
+  "model": "gemma-4-26B-A4B-it",
+  "gpu": "NVIDIA A100-SXM4-80GB (real remote agent via :19002)",
+  "stages_ms": {
+    "s1_trigger_to_offline_suspend": 285.2,
+    "s2_suspend_to_pod_exit": 2001.4,
+    "s3_pod_exit_to_a100_online": 0.0,
+    "s4_slotlease_to_gateway_ready": 0.0,
+    "s5_gateway_ready_to_first_inference": 1480.9,
+    "total_trigger_to_gateway_ready": 2286.6,
+    "total_trigger_to_first_inference": 3767.5,
+    "scale_down_to_offline_resumed": 2471.8
+  },
+  "first_inference_node": "colab-a100-real",
+  "first_inference_usage": {
+    "prompt_tokens": 17,
+    "total_tokens": 20,
+    "completion_tokens": 3,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  }
+}

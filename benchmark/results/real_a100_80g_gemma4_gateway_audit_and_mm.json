@@ -1,0 +1,493 @@
+{
+  "model": "gemma-4-26B-A4B-it",
+  "item1_gateway_audit": {
+    "overhead": {
+      "pairs": 10,
+      "direct_ttft_p50_ms": 383.763,
+      "direct_ttft_p95_ms": 391.189,
+      "gateway_ttft_p50_ms": 234.131,
+      "gateway_ttft_p95_ms": 387.686,
+      "delta_p50_ms": -149.632
+    },
+    "audit_rows": [
+      {
+        "disconnect_on": null,
+        "reasoning_chunks": 0,
+        "content_chunks": 256,
+        "done": true,
+        "aborted_by_client": false,
+        "status": 200,
+        "request_id": "req-8ca77bee-cbbf-4476-ab80-abfbbdd5f093",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 72,
+          "total_tokens": 328,
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 392.697,
+        "ttft_content_ms": 392.697,
+        "elapsed_ms": 2262.037,
+        "case": "normal"
+      },
+      {
+        "disconnect_on": null,
+        "reasoning_chunks": 0,
+        "content_chunks": 255,
+        "done": true,
+        "aborted_by_client": false,
+        "status": 200,
+        "request_id": "req-398427b2-c3d7-4585-9645-1691e33b7a77",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 72,
+          "total_tokens": 328,
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 385.266,
+        "ttft_content_ms": 385.266,
+        "elapsed_ms": 2258.409,
+        "case": "normal"
+      },
+      {
+        "disconnect_on": null,
+        "reasoning_chunks": 0,
+        "content_chunks": 255,
+        "done": true,
+        "aborted_by_client": false,
+        "status": 200,
+        "request_id": "req-b04839cc-fea3-467d-8c7e-73d8365cec7d",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 72,
+          "total_tokens": 328,
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 232.449,
+        "ttft_content_ms": 232.449,
+        "elapsed_ms": 2113.637,
+        "case": "normal"
+      },
+      {
+        "disconnect_on": null,
+        "reasoning_chunks": 0,
+        "content_chunks": 256,
+        "done": true,
+        "aborted_by_client": false,
+        "status": 200,
+        "request_id": "req-54903715-3b9d-4591-b5fc-dac7d378ff86",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 72,
+          "total_tokens": 328,
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 233.364,
+        "ttft_content_ms": 233.364,
+        "elapsed_ms": 2105.047,
+        "case": "normal"
+      },
+      {
+        "disconnect_on": null,
+        "reasoning_chunks": 0,
+        "content_chunks": 256,
+        "done": true,
+        "aborted_by_client": false,
+        "status": 200,
+        "request_id": "req-0a48ef50-b2b2-4ff9-ae25-3377f691d5f6",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 72,
+          "total_tokens": 328,
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 386.249,
+        "ttft_content_ms": 386.249,
+        "elapsed_ms": 2257.548,
+        "case": "normal"
+      },
+      {
+        "disconnect_on": "reasoning",
+        "reasoning_chunks": 5,
+        "content_chunks": 0,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-13317b4e-c3ec-4927-a732-f68b10b8d65f",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 78,
+          "total_tokens": 89,
+          "completion_tokens": 11,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        },
+        "ttft_first_ms": 263.974,
+        "elapsed_ms": 315.011,
+        "case": "reasoning_disconnect"
+      },
+      {
+        "disconnect_on": "reasoning",
+        "reasoning_chunks": 5,
+        "content_chunks": 0,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-9965fddb-59a0-43a8-bfad-57b54c7c5ae7",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 78,
+          "total_tokens": 89,
+          "completion_tokens": 11,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        },
+        "ttft_first_ms": 410.757,
+        "elapsed_ms": 461.512,
+        "case": "reasoning_disconnect"
+      },
+      {
+        "disconnect_on": "reasoning",
+        "reasoning_chunks": 5,
+        "content_chunks": 0,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-9308c2c1-4298-4e11-b652-a7e5b895598e",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 78,
+          "total_tokens": 89,
+          "completion_tokens": 11,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        },
+        "ttft_first_ms": 259.537,
+        "elapsed_ms": 310.44,
+        "case": "reasoning_disconnect"
+      },
+      {
+        "disconnect_on": "reasoning",
+        "reasoning_chunks": 5,
+        "content_chunks": 0,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-eafe4d12-3b11-487c-ab47-c5abdddf01de",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 78,
+          "total_tokens": 89,
+          "completion_tokens": 11,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        },
+        "ttft_first_ms": 417.683,
+        "elapsed_ms": 469.75,
+        "case": "reasoning_disconnect"
+      },
+      {
+        "disconnect_on": "reasoning",
+        "reasoning_chunks": 5,
+        "content_chunks": 0,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-280ccb02-0b7b-45b5-92fd-36055279695c",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 78,
+          "total_tokens": 89,
+          "completion_tokens": 11,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        },
+        "ttft_first_ms": 250.807,
+        "elapsed_ms": 301.545,
+        "case": "reasoning_disconnect"
+      },
+      {
+        "disconnect_on": "content",
+        "reasoning_chunks": 0,
+        "content_chunks": 5,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-b7e719ee-3c8b-4fd1-9b7d-97707853edad",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 74,
+          "total_tokens": 79,
+          "completion_tokens": 5,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 385.456,
+        "ttft_content_ms": 385.456,
+        "elapsed_ms": 412.035,
+        "case": "content_disconnect"
+      },
+      {
+        "disconnect_on": "content",
+        "reasoning_chunks": 0,
+        "content_chunks": 5,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-0cb70c4b-036b-40cf-8fcd-95c1760533dd",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 74,
+          "total_tokens": 79,
+          "completion_tokens": 5,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 246.322,
+        "ttft_content_ms": 246.322,
+        "elapsed_ms": 271.682,
+        "case": "content_disconnect"
+      },
+      {
+        "disconnect_on": "content",
+        "reasoning_chunks": 0,
+        "content_chunks": 5,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-8991a70a-1d5c-4ee2-9f34-74cb7a40a70e",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 74,
+          "total_tokens": 79,
+          "completion_tokens": 5,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 395.792,
+        "ttft_content_ms": 395.792,
+        "elapsed_ms": 418.279,
+        "case": "content_disconnect"
+      },
+      {
+        "disconnect_on": "content",
+        "reasoning_chunks": 0,
+        "content_chunks": 5,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-af981fcc-6a2a-4441-8f2c-470bd7b704ca",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 74,
+          "total_tokens": 79,
+          "completion_tokens": 5,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 241.23,
+        "ttft_content_ms": 241.23,
+        "elapsed_ms": 267.866,
+        "case": "content_disconnect"
+      },
+      {
+        "disconnect_on": "content",
+        "reasoning_chunks": 0,
+        "content_chunks": 5,
+        "done": false,
+        "aborted_by_client": true,
+        "status": 200,
+        "request_id": "req-350e4724-5eca-454e-b83a-23ba7bb6f3a2",
+        "selected_node": "colab-a100-real",
+        "usage": {
+          "prompt_tokens": 74,
+          "total_tokens": 79,
+          "completion_tokens": 5,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "ttft_first_ms": 384.803,
+        "ttft_content_ms": 384.803,
+        "elapsed_ms": 411.669,
+        "case": "content_disconnect"
+      }
+    ],
+    "backends_after": {
+      "backends": [
+        {
+          "endpoint": {
+            "node_id": "colab-a100-real",
+            "url": "http://127.0.0.1:19002",
+            "vendor": "nvidia",
+            "gpu_model": "NVIDIA-A100-80G",
+            "region": "us-central-spot",
+            "continuous_usage": true,
+            "preemptible": true
+          },
+          "healthy": true,
+          "consecutive_failures": 0,
+          "slot_mode": "online",
+          "vram_total_gb": 80,
+          "vram_used_gb": 20,
+          "gpu_util_ratio": 0.08,
+          "rtt_ms": 30,
+          "running": 0,
+          "waiting": 0,
+          "kv_cache_usage_perc": 0,
+          "ready": true,
+          "served_models": [
+            "gemma-4-26B-A4B-it"
+          ],
+          "last_updated": "2026-12-14T03:36:00.983157997Z"
+        }
+      ],
+      "omitted_factor": ""
+    }
+  },
+  "item2_multimodal": [
+    {
+      "disconnect_on": null,
+      "reasoning_chunks": 0,
+      "content_chunks": 34,
+      "done": true,
+      "aborted_by_client": false,
+      "status": 200,
+      "request_id": "req-62e33ba4-a853-470d-9be8-d50c09d2eace",
+      "selected_node": "colab-a100-real",
+      "usage": {
+        "prompt_tokens": 292,
+        "total_tokens": 327,
+        "completion_tokens": 35,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "ttft_first_ms": 3856.153,
+      "ttft_content_ms": 3856.153,
+      "elapsed_ms": 4164.681,
+      "case": "1x_512x512",
+      "num_images": 1,
+      "gateway_fixed_img_est": 1024
+    },
+    {
+      "disconnect_on": null,
+      "reasoning_chunks": 0,
+      "content_chunks": 26,
+      "done": true,
+      "aborted_by_client": false,
+      "status": 200,
+      "request_id": "req-b6dd2671-4793-42f2-90f4-281c643cf657",
+      "selected_node": "colab-a100-real",
+      "usage": {
+        "prompt_tokens": 294,
+        "total_tokens": 321,
+        "completion_tokens": 27,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "ttft_first_ms": 629.328,
+      "ttft_content_ms": 629.328,
+      "elapsed_ms": 820.663,
+      "case": "1x_1024x1024",
+      "num_images": 1,
+      "gateway_fixed_img_est": 1024
+    },
+    {
+      "disconnect_on": null,
+      "reasoning_chunks": 0,
+      "content_chunks": 21,
+      "done": true,
+      "aborted_by_client": false,
+      "status": 200,
+      "request_id": "req-9ba73424-4412-49f4-8ca5-e3fa2558c15c",
+      "selected_node": "colab-a100-real",
+      "usage": {
+        "prompt_tokens": 294,
+        "total_tokens": 316,
+        "completion_tokens": 22,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "ttft_first_ms": 557.811,
+      "ttft_content_ms": 557.811,
+      "elapsed_ms": 711.495,
+      "case": "1x_1344x1344",
+      "num_images": 1,
+      "gateway_fixed_img_est": 1024
+    },
+    {
+      "disconnect_on": null,
+      "reasoning_chunks": 0,
+      "content_chunks": 25,
+      "done": true,
+      "aborted_by_client": false,
+      "status": 200,
+      "request_id": "req-08756b3a-72e8-414f-aceb-00b0513d8eba",
+      "selected_node": "colab-a100-real",
+      "usage": {
+        "prompt_tokens": 550,
+        "total_tokens": 576,
+        "completion_tokens": 26,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "ttft_first_ms": 1184.592,
+      "ttft_content_ms": 1184.592,
+      "elapsed_ms": 1369.313,
+      "case": "2x_512x512",
+      "num_images": 2,
+      "gateway_fixed_img_est": 2048
+    },
+    {
+      "disconnect_on": null,
+      "reasoning_chunks": 0,
+      "content_chunks": 26,
+      "done": true,
+      "aborted_by_client": false,
+      "status": 200,
+      "request_id": "req-f542776f-4546-489b-8f79-69938907daf2",
+      "selected_node": "colab-a100-real",
+      "usage": {
+        "prompt_tokens": 552,
+        "total_tokens": 579,
+        "completion_tokens": 27,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "ttft_first_ms": 548.674,
+      "ttft_content_ms": 548.674,
+      "elapsed_ms": 742.514,
+      "case": "2x_1024x1024",
+      "num_images": 2,
+      "gateway_fixed_img_est": 2048
+    }
+  ]
+}
