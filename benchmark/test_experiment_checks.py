@@ -47,7 +47,7 @@ def test_colocation_counts_drain(tmp_path, monkeypatch):
     async def send(client, model, prompt, tokens):
         if prompt.startswith("Offline"):
             await asyncio.sleep(0.03)
-        return dict(done=True, usage=dict(completion_tokens=tokens), elapsed_ms=1, ttft_ms=1)
+        return dict(status=200, done=True, usage=dict(prompt_tokens=64, completion_tokens=tokens), elapsed_ms=1, ttft_ms=1)
 
     monkeypatch.setattr(e3, "sample_gpu", lambda: {})
     monkeypatch.setattr(e3, "send_completion", send)
@@ -134,3 +134,33 @@ def test_restore_after_failed_drain():
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(run())
     assert len(modes) == 2 and b"online" in modes[-1] and report["restored"]
+
+
+def test_archive_checks_primary_entries(tmp_path):
+    from verify_a100_results import check_archive
+
+    (tmp_path / "a.json").write_text("{}")
+    index = tmp_path / "ARCHIVE.md"
+    index.write_text("| [a](a.json) | [replacement](a.json) |")
+    check_archive(tmp_path)
+    index.write_text("- [extra](extra.csv)")
+    with pytest.raises(ValueError, match="missing=.*a.json.*stale=.*extra.csv"):
+        check_archive(tmp_path)
+    index.write_text("- [a](a.json) [a](a.json)")
+    with pytest.raises(ValueError, match="duplicate=.*a.json"):
+        check_archive(tmp_path)
+
+
+def test_fixed_load_rejects_short_output_and_missing_input():
+    row = dict(status=200, done=True, ttft_ms=1, usage=dict(prompt_tokens=120, completion_tokens=8))
+    assert e3.complete(row, 8)
+    assert not e3.complete(row, 16)
+    assert not e3.complete(dict(row, usage={"completion_tokens": 8}), 8)
+
+
+def test_colocation_rejects_mislabeled_groups():
+    for group, offline in (("B", "http://other"), ("C", "http://same/")):
+        args = SimpleNamespace(group=group, online_url="http://same", offline_url=offline,
+                               model="m", offline_model="m", online_rps=1, duration_s=1, offline_concurrency=1)
+        with pytest.raises(ValueError, match="Group"):
+            asyncio.run(e3.run_group(args))

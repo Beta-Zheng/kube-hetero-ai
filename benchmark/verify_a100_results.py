@@ -1,5 +1,6 @@
 """Check recorded A100 results without a live cluster."""
 import hashlib
+import re
 import json
 from pathlib import Path
 
@@ -109,7 +110,27 @@ def check_dual(report):
     print(f"Verified {len(seen)} dual-node requests against PostgreSQL digests")
 
 
+def check_archive(directory):
+    text = (directory / "ARCHIVE.md").read_text(encoding="utf8")
+    # Only the first column declares a table entry. Later columns may link to a replacement.
+    declared = []
+    for line in text.splitlines():
+        if line.startswith("| ["):
+            line = line.split("|")[1]
+        elif not line.startswith("- "):
+            continue
+        declared.extend(re.findall(r"\]\(([^/()]+\.(?:json|csv))\)", line))
+    actual = {p.name for p in directory.iterdir() if p.suffix in (".json", ".csv")}
+    missing = sorted(actual - set(declared))
+    stale = sorted(set(declared) - actual)
+    duplicate = sorted({name for name in declared if declared.count(name) > 1})
+    if missing or stale or duplicate:
+        raise ValueError(f"ARCHIVE.md: missing={missing}, stale={stale}, duplicate={duplicate}")
+    print(f"Verified archive coverage for {len(actual)} files")
+
+
 def main():
+    check_archive(RESULTS)
     check_dual(json.loads((RESULTS / "real_c500_a100_qwen38_probe_comparison.json").read_text(encoding="utf8")))
     budget = json.loads((RESULTS / "real_a100_80g_gemma4_budget.json").read_text(encoding="utf8"))
     if summarize(budget) != budget["summary"]:

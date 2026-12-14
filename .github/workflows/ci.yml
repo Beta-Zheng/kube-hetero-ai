@@ -30,17 +30,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r agent/requirements.txt pytest requests
 
-      - name: Install Redis server for AOF recovery test
+      - name: Build Redis 7.4.12 for AOF recovery
+        working-directory: ${{ runner.temp }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends redis-server
-          command -v redis-server
+          curl -fsSL --retry 3 https://download.redis.io/releases/redis-7.4.12.tar.gz -o redis.tar.gz
+          echo "56588ee1648539556f2b6cf4e873e3734afbbe40fa952fec2fcd6b6d7dae2924  redis.tar.gz" | sha256sum -c -
+          tar -xzf redis.tar.gz
+          make -C redis-7.4.12 -j2 MALLOC=libc redis-server
+          echo "TEST_REDIS_SERVER=$PWD/redis-7.4.12/src/redis-server" >> "$GITHUB_ENV"
 
       - name: Run lint checks
         run: make lint
 
       - name: Run Go race detector tests
-        run: TEST_REDIS_SERVER="$(command -v redis-server)" make test-race
+        run: make test-race
 
       - name: Run Python unit tests
         run: pytest -v agent/test_hetero_node_agent.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py
+
+      - name: Verify archived benchmark results
+        run: python benchmark/verify_a100_results.py

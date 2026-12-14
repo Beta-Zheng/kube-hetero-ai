@@ -96,3 +96,25 @@ def test_ablation_requires_baseline_and_unique_factor():
         compare(reports[1:])
     with pytest.raises(ValueError):
         compare(reports + reports[:1])
+
+
+def test_kv_ablation_needs_measured_pressure():
+    def report(omit, kv):
+        score = dict(kv=kv, rtt=1, queue=0, price=1, prefill=1, prefix_discount=0, total=3 + kv,
+                     kv_usage=0.8 if kv else 0, kv_observed=True, real_gpu=True, rtt_source="http_health")
+        row = dict(index=0, due_ms=0, prefix=1, node="a", prompt_tokens=10, output_tokens=4,
+                   route_score=str(3 + kv), candidates=[dict(score, node=n) for n in "ab"])
+        return dict(settings=dict(require_telemetry=True, requests=1, policy="auto", omit=omit),
+                    checks_passed=True, nodes={"a": {}, "b": {}}, summary={}, rows=[row])
+
+    baseline, disabled = report("", 6.25), report("kv", 0)
+    assert set(compare([baseline, disabled])) == {"auto", "auto-kv"}
+    with pytest.raises(ValueError, match="never active"):
+        compare([report("", 0), disabled])
+    with pytest.raises(ValueError, match="still active"):
+        compare([baseline, report("kv", 6.25)])
+    for field in ("real_gpu", "kv_observed"):
+        bad = report("kv", 0)
+        bad["rows"][0]["candidates"][1][field] = False
+        with pytest.raises(ValueError, match="missing device"):
+            compare([baseline, bad])

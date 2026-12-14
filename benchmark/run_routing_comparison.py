@@ -150,6 +150,15 @@ def complete_trace(row, nodes, policy):
         return False
 
 
+def measured_trace(row, nodes, policy):
+    if not complete_trace(row, nodes, policy):
+        return False
+    return all(s.get("real_gpu") is True and s.get("kv_observed") is True
+               and s.get("rtt_source") in ("tcp_info", "http_health")
+               and isinstance(s.get("kv_usage"), (int, float)) and 0 <= s["kv_usage"] <= 1
+               for s in row["candidates"])
+
+
 async def run(args):
     started = datetime.now(timezone.utc).isoformat()
     snapshots = []
@@ -209,7 +218,10 @@ async def run(args):
             stable = False
         traces = sum(complete_trace(r, nodes, args.policy) for r in rows)
         summary["verified_traces"] = traces
-        valid = (stable and (not args.require_trace or traces == len(rows)) and
+        measured = sum(measured_trace(r, nodes, args.policy) for r in rows)
+        summary["measured_traces"] = measured
+        valid = (stable and (not getattr(args, "require_telemetry", False) or measured == len(rows))
+                 and (not args.require_trace or traces == len(rows)) and
                  all(not r["error"] and r["node"] in nodes and r["output_tokens"] == args.tokens for r in rows))
         settings = {k: v for k, v in vars(args).items() if k not in ("url", "out")}
         return dict(started_at=started, benchmark_revision=revision, snapshots=snapshots,
@@ -232,6 +244,12 @@ def compare(reports):
         rows = report["rows"]
         if not report["checks_passed"] or len(rows) != settings["requests"]:
             raise ValueError(f"incomplete run: {policy}")
+        if settings.get("require_telemetry"):
+            if not all(measured_trace(r, report["nodes"], report["settings"]["policy"]) for r in rows):
+                raise ValueError(f"missing device or KV samples: {policy}")
+            field = "prefix_discount" if omitted == "prefix" else omitted
+            if omitted and any(s.get(field) != 0 for r in rows for s in r["candidates"]):
+                raise ValueError(f"factor still active: {omitted}")
         trace = [(r["index"], r["due_ms"], r["prefix"], r["prompt_tokens"], r["output_tokens"])
                  for r in rows]
         signature = (settings, report["nodes"], trace)
@@ -243,6 +261,14 @@ def compare(reports):
             "auto" in summary and len(summary) > 1 and set(summary) <= {"auto", *("auto-" + f for f in FACTORS)}
     ):
         raise ValueError("need three policies or auto with at least one ablation")
+    if settings.get("require_telemetry") and "round-robin" not in summary:
+        control = next(r for r in reports if not r["settings"].get("omit"))
+        for factor in FACTORS:
+            if "auto-" + factor not in summary:
+                continue
+            field = "prefix_discount" if factor == "prefix" else factor
+            if not any(s[field] > 0 for row in control["rows"] for s in row["candidates"]):
+                raise ValueError(f"{factor} never active in baseline; change the workload")
     return summary
 
 
@@ -256,6 +282,7 @@ def main():
         return
     parser.add_argument("--url", required=True)
     parser.add_argument("--model", required=True)
+    parser.add_argument("--require-telemetry", action="store_true", help="require real GPU and KV samples on every candidate")
     parser.add_argument("--require-trace", action="store_true")
     parser.add_argument("--engine", required=True)
     parser.add_argument("--policy", required=True, choices=("auto", "round-robin", "least-conn"))
