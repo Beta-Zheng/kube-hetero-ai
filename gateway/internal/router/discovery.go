@@ -242,8 +242,35 @@ func (r *DiscoveryRegistry) probe(ctx context.Context, url string, limit int64) 
 	return data, nil
 }
 
-// 两次探测都成功后才更新节点状态，避免用不完整的指标参与路由。
+// 上线需要两次探测成功。明确的下线信号不等待指标返回。
+func (r *DiscoveryRegistry) observeUnavailable(ep config.BackendEndpoint, h healthPayload) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.backends[ep.NodeID]
+	if b == nil || b.Endpoint.URL != ep.URL {
+		return
+	}
+	b.Healthy = false
+	b.Ready = h.Ready != nil && *h.Ready
+	if h.SlotMode != "" {
+		b.SlotMode = h.SlotMode
+	}
+	b.LastUpdated = time.Now()
+	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(0)
+}
+
+// 远端节点的两次 HTTP 往返可以重叠。返回前必须回收本轮指标请求。
+
 func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
+	ctx, cancel := context.WithCancel(ctx)
+	var mBody []byte
+	var metricsErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mBody, metricsErr = r.probe(ctx, ep.URL+"/metrics", 2<<20)
+	}()
+	defer func() { cancel(); <-done }()
 	var tcpUS atomic.Uint32
 	target, _ := url.Parse(ep.URL)
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
@@ -267,9 +294,12 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 		r.recordFailure(ep, "invalid health json: "+err.Error())
 		return
 	}
-	mBody, err := r.probe(ctx, ep.URL+"/metrics", 2<<20)
-	if err != nil {
-		r.recordFailure(ep, "metrics "+err.Error())
+	if (hp.SlotMode != "" && hp.SlotMode != "online") || (hp.Ready != nil && !*hp.Ready) {
+		r.observeUnavailable(ep, hp)
+	}
+	<-done
+	if metricsErr != nil {
+		r.recordFailure(ep, "metrics "+metricsErr.Error())
 		return
 	}
 	parsed := parsePrometheusMetrics(string(mBody))

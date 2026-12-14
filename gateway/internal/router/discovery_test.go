@@ -177,3 +177,45 @@ func TestProbeInvalidEndpointAndMetricsStatus(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestOfflineVisibleBeforeMetricsFinish(t *testing.T) {
+	metricsStarted := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			close(metricsStarted)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			w.WriteHeader(503)
+			return
+		}
+		select {
+		case <-metricsStarted:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprint(w, `{"slot_mode":"offline","ready":false}`)
+	}))
+	defer srv.Close()
+	ep := config.BackendEndpoint{NodeID: "n", URL: srv.URL}
+	reg := NewDiscoveryRegistry([]config.BackendEndpoint{ep}, time.Second)
+	reg.mu.Lock()
+	b := reg.backends["n"]
+	b.Healthy, b.Ready, b.SlotMode = true, true, "online"
+	reg.mu.Unlock()
+	finished := make(chan struct{})
+	go func() { defer close(finished); reg.PollAll(context.Background()) }()
+	deadline := time.Now().Add(time.Second)
+	for reg.Snapshot()[0].Healthy && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	early := reg.Snapshot()[0]
+	close(release)
+	<-finished
+	final := reg.Snapshot()[0]
+	if early.Healthy || early.Ready || early.SlotMode != "offline" || early.LastError != "" || final.Healthy || final.LastError != "metrics status 503" {
+		t.Fatal(early, final)
+	}
+}
