@@ -1,0 +1,164 @@
+{
+  "auto": {
+    "requests": 30,
+    "success": 30,
+    "failure_rate": 0.0,
+    "ttft_ms": {
+      "p50": 475.58294306509197,
+      "p95": 808.1959140254185,
+      "p99": 823.0690129566938
+    },
+    "elapsed_s": 21.276987451012246,
+    "output_tokens_per_s": 67.6787540207668,
+    "usd_per_million_output_tokens": 7.387842864934807,
+    "repeated_prefixes": 22,
+    "same_node": 22,
+    "cache_samples": 0,
+    "requests_with_cached_tokens": null,
+    "reported_cached_tokens": null,
+    "by_length": {
+      "short": {
+        "requests": 21,
+        "success": 21,
+        "failure_rate": 0.0,
+        "ttft_ms": {
+          "p50": 475.58294306509197,
+          "p95": 526.2183659942821,
+          "p99": 792.4957240466028
+        },
+        "elapsed_s": 21.276987451012246,
+        "output_tokens_per_s": 47.37512781453677,
+        "repeated_prefixes": 17,
+        "same_node": 17,
+        "cache_samples": 0,
+        "requests_with_cached_tokens": null,
+        "reported_cached_tokens": null
+      },
+      "long": {
+        "requests": 9,
+        "success": 9,
+        "failure_rate": 0.0,
+        "ttft_ms": {
+          "p50": 481.0752379707992,
+          "p95": 823.0690129566938,
+          "p99": 823.0690129566938
+        },
+        "elapsed_s": 21.276987451012246,
+        "output_tokens_per_s": 20.303626206230042,
+        "repeated_prefixes": 5,
+        "same_node": 5,
+        "cache_samples": 0,
+        "requests_with_cached_tokens": null,
+        "reported_cached_tokens": null
+      }
+    }
+  },
+  "round-robin": {
+    "requests": 30,
+    "success": 30,
+    "failure_rate": 0.0,
+    "ttft_ms": {
+      "p50": 488.8245449401438,
+      "p95": 925.5870160413906,
+      "p99": 1454.1622760007158
+    },
+    "elapsed_s": 21.827258444973268,
+    "output_tokens_per_s": 65.97255462156433,
+    "usd_per_million_output_tokens": 7.578909182282384,
+    "repeated_prefixes": 22,
+    "same_node": 14,
+    "cache_samples": 0,
+    "requests_with_cached_tokens": null,
+    "reported_cached_tokens": null,
+    "by_length": {
+      "short": {
+        "requests": 21,
+        "success": 21,
+        "failure_rate": 0.0,
+        "ttft_ms": {
+          "p50": 473.8703080220148,
+          "p95": 508.28105898108333,
+          "p99": 766.9434669660404
+        },
+        "elapsed_s": 21.827258444973268,
+        "output_tokens_per_s": 46.18078823509502,
+        "repeated_prefixes": 17,
+        "same_node": 12,
+        "cache_samples": 0,
+        "requests_with_cached_tokens": null,
+        "reported_cached_tokens": null
+      },
+      "long": {
+        "requests": 9,
+        "success": 9,
+        "failure_rate": 0.0,
+        "ttft_ms": {
+          "p50": 614.0600250801072,
+          "p95": 1454.1622760007158,
+          "p99": 1454.1622760007158
+        },
+        "elapsed_s": 21.827258444973268,
+        "output_tokens_per_s": 19.791766386469295,
+        "repeated_prefixes": 5,
+        "same_node": 2,
+        "cache_samples": 0,
+        "requests_with_cached_tokens": null,
+        "reported_cached_tokens": null
+      }
+    }
+  },
+  "least-conn": {
+    "requests": 30,
+    "success": 30,
+    "failure_rate": 0.0,
+    "ttft_ms": {
+      "p50": 464.9368069367483,
+      "p95": 584.0564750833437,
+      "p99": 620.3753629233688
+    },
+    "elapsed_s": 21.872452963958494,
+    "output_tokens_per_s": 65.8362371322886,
+    "usd_per_million_output_tokens": 7.594601723596701,
+    "repeated_prefixes": 22,
+    "same_node": 9,
+    "cache_samples": 0,
+    "requests_with_cached_tokens": null,
+    "reported_cached_tokens": null,
+    "by_length": {
+      "short": {
+        "requests": 21,
+        "success": 21,
+        "failure_rate": 0.0,
+        "ttft_ms": {
+          "p50": 464.9368069367483,
+          "p95": 503.806090913713,
+          "p99": 505.20498293917626
+        },
+        "elapsed_s": 21.872452963958494,
+        "output_tokens_per_s": 46.085365992602014,
+        "repeated_prefixes": 17,
+        "same_node": 8,
+        "cache_samples": 0,
+        "requests_with_cached_tokens": null,
+        "reported_cached_tokens": null
+      },
+      "long": {
+        "requests": 9,
+        "success": 9,
+        "failure_rate": 0.0,
+        "ttft_ms": {
+          "p50": 494.16092003230006,
+          "p95": 620.3753629233688,
+          "p99": 620.3753629233688
+        },
+        "elapsed_s": 21.872452963958494,
+        "output_tokens_per_s": 19.75087113968658,
+        "repeated_prefixes": 5,
+        "same_node": 1,
+        "cache_samples": 0,
+        "requests_with_cached_tokens": null,
+        "reported_cached_tokens": null
+      }
+    }
+  }
+}
