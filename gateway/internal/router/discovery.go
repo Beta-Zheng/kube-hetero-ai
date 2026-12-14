@@ -7,10 +7,15 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
@@ -54,6 +59,9 @@ type BackendState struct {
 	VRAMUsedGB          float64                    `json:"vram_used_gb"`
 	GPUUtilRatio        float64                    `json:"gpu_util_ratio"`
 	RTTMs               float64                    `json:"rtt_ms"`
+	RTTSource           string                     `json:"rtt_source"`
+	ProbeMs             float64                    `json:"health_probe_ms"`
+	TCPRTTMs            float64                    `json:"tcp_rtt_ms,omitempty"`
 	Running             int                        `json:"running"`
 	Waiting             int                        `json:"waiting"`
 	KVCacheUsagePerc    float64                    `json:"kv_cache_usage_perc"`
@@ -111,6 +119,9 @@ func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if existing, ok := r.backends[ep.NodeID]; ok {
+		if existing.Endpoint.URL != ep.URL {
+			existing.RTTSource, existing.RTTMs, existing.ProbeMs, existing.TCPRTTMs = "", 100, 0, 0
+		}
 		existing.Endpoint = ep
 		return
 	}
@@ -191,8 +202,8 @@ func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 }
 
 // healthPayload 是节点 agent /health 端点的响应结构。
-// SimRTTMs 是模拟环境下上报的 RTT，仅在 /metrics 未提供 hetero_node_rtt_ms 时使用。
 type healthPayload struct {
+	Mode        string                     `json:"mode"`
 	Deployments map[string]ModelDeployment `json:"model_deployments"`
 	Status      string                     `json:"status"`
 	NodeID      string                     `json:"node_id"`
@@ -233,19 +244,32 @@ func (r *DiscoveryRegistry) probe(ctx context.Context, url string, limit int64) 
 
 // 两次探测都成功后才更新节点状态，避免用不完整的指标参与路由。
 func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
-	hBody, err := r.probe(ctx, ep.URL+"/health", 1<<20)
+	var tcpUS atomic.Uint32
+	target, _ := url.Parse(ep.URL)
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		// 端口转发或代理连接的 TCP_INFO 只覆盖第一跳。仅在直连非回环 IP 时采用。
+		peer, ok := info.Conn.RemoteAddr().(*net.TCPAddr)
+		if ok && target != nil && !peer.IP.IsLoopback() && peer.IP.Equal(net.ParseIP(target.Hostname())) {
+			tcpUS.Store(socketRTT(info.Conn))
+		} else {
+			tcpUS.Store(0)
+		}
+	}}
+	start := time.Now()
+	hBody, err := r.probe(httptrace.WithClientTrace(ctx, trace), ep.URL+"/health", 1<<20)
+	probeMs := float64(time.Since(start)) / float64(time.Millisecond)
 	if err != nil {
-		r.recordFailure(ep.NodeID, "health "+err.Error())
+		r.recordFailure(ep, "health "+err.Error())
 		return
 	}
 	var hp healthPayload
 	if err := json.Unmarshal(hBody, &hp); err != nil {
-		r.recordFailure(ep.NodeID, "invalid health json: "+err.Error())
+		r.recordFailure(ep, "invalid health json: "+err.Error())
 		return
 	}
 	mBody, err := r.probe(ctx, ep.URL+"/metrics", 2<<20)
 	if err != nil {
-		r.recordFailure(ep.NodeID, "metrics "+err.Error())
+		r.recordFailure(ep, "metrics "+err.Error())
 		return
 	}
 	parsed := parsePrometheusMetrics(string(mBody))
@@ -254,7 +278,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.backends[ep.NodeID]
-	if !ok {
+	if !ok || b.Endpoint.URL != ep.URL {
 		return
 	}
 	if hp.GPUModel != "" {
@@ -278,11 +302,8 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 		b.VRAMUsedGB = parsed.memUsedBytes / (1024 * 1024 * 1024)
 	}
 	b.GPUUtilRatio = parsed.gpuUtil
-	if parsed.rttMs > 0 {
-		b.RTTMs = parsed.rttMs
-	} else if hp.SimRTTMs > 0 {
-		b.RTTMs = hp.SimRTTMs
-	}
+	b.ProbeMs, b.TCPRTTMs = probeMs, float64(tcpUS.Load())/1000
+	b.updateRTT(hp, parsed.rttMs)
 	b.Running = int(parsed.running)
 	b.Waiting = int(parsed.waiting)
 	b.KVCacheUsagePerc = parsed.kvUsage
@@ -304,13 +325,30 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(val)
 }
 
+// 调用方持有注册表写锁。只平滑同一来源的实测值，模拟参数即时生效。
+func (b *BackendState) updateRTT(h healthPayload, simulated float64) {
+	source, sample := "http_health", b.ProbeMs
+	if b.TCPRTTMs > 0 {
+		source, sample = "tcp_info", b.TCPRTTMs
+	}
+	if h.Mode == "mock" {
+		source, sample = "mock", h.SimRTTMs
+		if simulated > 0 {
+			sample = simulated
+		}
+	} else if source == b.RTTSource {
+		sample = 0.8*b.RTTMs + 0.2*sample
+	}
+	b.RTTSource, b.RTTMs = source, sample
+}
+
 // recordFailure 记录一次主动探测失败；连续失败达到 2 次才摘流，
 // 避免偶发抖动导致健康节点被误踢出候选集。
-func (r *DiscoveryRegistry) recordFailure(nodeID, reason string) {
+func (r *DiscoveryRegistry) recordFailure(ep config.BackendEndpoint, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, ok := r.backends[nodeID]
-	if !ok {
+	b, ok := r.backends[ep.NodeID]
+	if !ok || b.Endpoint.URL != ep.URL {
 		return
 	}
 	b.ConsecutiveFailures++
@@ -352,7 +390,7 @@ func parsePrometheusMetrics(text string) scrapedMetrics {
 			metricName = metricName[:idx]
 		}
 		val, err := strconv.ParseFloat(fields[len(fields)-1], 64)
-		if err != nil {
+		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 			continue
 		}
 		switch metricName {

@@ -671,3 +671,34 @@ func TestImageEstimateAndAffinity(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutingHeadersUseActualUpstream(t *testing.T) {
+	a := router.BackendState{Healthy: true, SlotMode: "online", Endpoint: config.BackendEndpoint{NodeID: "a"}, RTTMs: 3}
+	b := a
+	b.Endpoint.NodeID = "b"
+	b.RTTMs = 40
+	b.Waiting = 2
+	for _, policy := range []string{"auto", "least-conn", "round-robin"} {
+		decision, err := router.NewScorer().Select([]router.BackendState{a, b}, router.RouteRequest{Policy: policy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, trace := range []bool{false, true} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			setRoutingHeaders(c, b, decision, trace)
+			if w.Header().Get("X-Route-Score") != fmt.Sprintf("%.2f", decision.Scores[1].Total) {
+				t.Fatal(w.Header())
+			}
+			raw := w.Header().Get("X-Route-Candidates")
+			if trace {
+				var scores []router.RouteScore
+				if err := json.Unmarshal([]byte(raw), &scores); err != nil || len(scores) != 2 || scores[1].Node != "b" {
+					t.Fatal(raw, err)
+				}
+			} else if raw != "" {
+				t.Fatal("trace enabled by default")
+			}
+		}
+	}
+}

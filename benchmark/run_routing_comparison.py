@@ -4,7 +4,9 @@ import asyncio
 import json
 import math
 import os
+import subprocess
 import sys
+from datetime import datetime, timezone
 import time
 from pathlib import Path
 
@@ -70,6 +72,9 @@ async def request(client, body, prefix, policy):
                 return dict(row, error="http")
             if not row["node"] or response.headers.get("X-Routing-Policy") != policy:
                 return dict(row, error="routing_headers")
+            row["route_score"] = response.headers.get("X-Route-Score")
+            if "X-Route-Candidates" in response.headers:
+                row["candidates"] = json.loads(response.headers["X-Route-Candidates"])
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -127,7 +132,32 @@ def summarize(rows, elapsed, hourly):
     }
 
 
+def complete_trace(row, nodes, policy):
+    scores = row.get("candidates")
+    if not isinstance(scores, list) or len(scores) != len(nodes):
+        return False
+    try:
+        if {s["node"] for s in scores} != set(nodes):
+            return False
+        for s in scores:
+            total = (sum(s[k] for k in ("rtt", "queue", "prefill", "kv", "price")) - s["prefix_discount"]
+                     if policy == "auto" else s["running"] + s["waiting"] if policy == "least-conn" else 0)
+            if not math.isfinite(total) or not math.isclose(total, s["total"], abs_tol=1e-8):
+                return False
+        selected = next(s for s in scores if s["node"] == row["node"])
+        return abs(float(row["route_score"]) - selected["total"]) <= 0.005001
+    except (KeyError, StopIteration, ValueError, TypeError):
+        return False
+
+
 async def run(args):
+    started = datetime.now(timezone.utc).isoformat()
+    snapshots = []
+    try:
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent,
+                                           text=True, timeout=3).strip()
+    except (OSError, subprocess.SubprocessError):
+        revision = None
     async with httpx.AsyncClient(base_url=args.url, timeout=120,
                                  headers={"Authorization": "Bearer " + os.environ["BENCH_KEY"]}) as client:
         async def snapshot():
@@ -136,6 +166,8 @@ async def run(args):
             data = response.json()
             if data.get("omitted_factor", "") != args.omit:
                 raise ValueError("gateway omitted_factor differs from --omit")
+            snapshots.append([{**b, "endpoint": {k: v for k, v in b["endpoint"].items() if k != "url"}}
+                              for b in data["backends"]])
             return candidates(data["backends"], args.model)
 
         nodes = await snapshot()
@@ -175,10 +207,13 @@ async def run(args):
             stable = nodes == await snapshot()
         except (httpx.HTTPError, ValueError, KeyError):
             stable = False
-        valid = (stable and
+        traces = sum(complete_trace(r, nodes, args.policy) for r in rows)
+        summary["verified_traces"] = traces
+        valid = (stable and (not args.require_trace or traces == len(rows)) and
                  all(not r["error"] and r["node"] in nodes and r["output_tokens"] == args.tokens for r in rows))
         settings = {k: v for k, v in vars(args).items() if k not in ("url", "out")}
-        return dict(settings=settings, nodes=nodes, stable_nodes=stable, checks_passed=valid, summary=summary, rows=rows)
+        return dict(started_at=started, benchmark_revision=revision, snapshots=snapshots,
+                    settings=settings, nodes=nodes, stable_nodes=stable, checks_passed=valid, summary=summary, rows=rows)
 
 
 def compare(reports):
@@ -217,10 +252,11 @@ def main():
         parser.add_argument("command", choices=["compare"])
         parser.add_argument("reports", type=Path, nargs="+")
         reports = [json.loads(p.read_text(encoding="utf-8")) for p in parser.parse_args().reports]
-        print(json.dumps(compare(reports), indent=2))
+        print(json.dumps({"summary": compare(reports), "runs": reports}, indent=2))
         return
     parser.add_argument("--url", required=True)
     parser.add_argument("--model", required=True)
+    parser.add_argument("--require-trace", action="store_true")
     parser.add_argument("--engine", required=True)
     parser.add_argument("--policy", required=True, choices=("auto", "round-robin", "least-conn"))
     parser.add_argument("--cache", required=True, choices=("cold", "warm"))

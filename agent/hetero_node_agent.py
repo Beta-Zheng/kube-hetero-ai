@@ -402,7 +402,7 @@ HETERO_GPU_UTIL = Gauge("hetero_gpu_util_ratio", "Normalized GPU utilization [0-
 HETERO_MEM_USED = Gauge("hetero_gpu_mem_used_bytes", "Used GPU memory in bytes", NODE_LABELS)
 HETERO_MEM_TOTAL = Gauge("hetero_gpu_mem_total_bytes", "Total GPU memory in bytes", NODE_LABELS)
 HETERO_POWER_WATTS = Gauge("hetero_gpu_power_watts", "GPU power draw in watts", NODE_LABELS)
-HETERO_NODE_RTT_MS = Gauge("hetero_node_rtt_ms", "Observed node RTT in ms", NODE_LABELS)
+HETERO_NODE_RTT_MS = Gauge("hetero_node_rtt_ms", "Configured mock RTT in ms", NODE_LABELS)
 STAGE_DOWNLOAD_SECONDS = Gauge("stage_download_seconds", "Drive to NVMe warm-up duration", NODE_LABELS)
 ENGINE_LOAD_SECONDS = Gauge("engine_load_seconds", "Inference engine startup duration", NODE_LABELS)
 
@@ -454,7 +454,8 @@ def _apply_hardware_sample(sample: HardwareSample) -> HardwareSample:
 def _apply_state_metrics() -> None:
     """将内存态的 RTT 与排队/KV 指标同步到 Prometheus 仪表（不触发硬件子进程）。"""
     n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
-    HETERO_NODE_RTT_MS.labels(*n_labels).set(state.sim_rtt_ms)
+    if cfg.mode == "mock":
+        HETERO_NODE_RTT_MS.labels(*n_labels).set(state.sim_rtt_ms)
 
     # KV 比例与 MockCollector 使用同一套估算规则，确保指标之间自洽。
     kv_ratio = (

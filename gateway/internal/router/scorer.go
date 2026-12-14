@@ -27,11 +27,44 @@ type RouteRequest struct {
 	PrefixTokens int // 首条消息的估算长度，不包含后续消息。
 }
 
+// RouteScore 记录加权后的分项。轮询没有分值，least-conn 只使用在途请求数。
+type RouteScore struct {
+	Node           string  `json:"node"`
+	Source         string  `json:"rtt_source"`
+	RTTMs          float64 `json:"rtt_ms"`
+	Running        int     `json:"running"`
+	Waiting        int     `json:"waiting"`
+	KVUsage        float64 `json:"kv_usage"`
+	RTT            float64 `json:"rtt"`
+	Queue          float64 `json:"queue"`
+	Prefill        float64 `json:"prefill"`
+	KV             float64 `json:"kv"`
+	Price          float64 `json:"price"`
+	PrefixDiscount float64 `json:"prefix_discount"`
+	Total          float64 `json:"total"`
+}
+
+func telemetry(b BackendState) RouteScore {
+	return RouteScore{Node: b.Endpoint.NodeID, Source: b.RTTSource, RTTMs: b.RTTMs, Running: b.Running, Waiting: b.Waiting, KVUsage: b.KVCacheUsagePerc}
+}
+
+func baselineDecision(nodes []BackendState, policy string) RouteDecision {
+	scores := make([]RouteScore, len(nodes))
+	for i, b := range nodes {
+		scores[i] = telemetry(b)
+		if policy == "least-conn" {
+			scores[i].Total = float64(b.Running + b.Waiting)
+		}
+	}
+	return RouteDecision{Selected: nodes[0], Candidates: nodes, Score: scores[0].Total, Scores: scores, Policy: policy}
+}
+
 // Candidates 按尝试顺序排列。PrefixHit 只表示前缀匹配，无法确认缓存是否命中。
 type RouteDecision struct {
 	Selected   BackendState
 	Candidates []BackendState
 	Score      float64
+	Scores     []RouteScore
 	Policy     string
 	PrefixHit  bool
 }
@@ -121,7 +154,7 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 		for i := 0; i < len(eligible); i++ {
 			ordered = append(ordered, eligible[(idx+i)%len(eligible)])
 		}
-		return RouteDecision{Selected: ordered[0], Candidates: ordered, Score: 0, Policy: policy}, nil
+		return baselineDecision(ordered, policy), nil
 
 	case "least-conn":
 		// 优先选在途请求最少的节点；请求数相同时选 RTT 较低的节点。
@@ -131,36 +164,44 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 			if li != lj {
 				return li < lj
 			}
+			if eligible[i].RTTMs == eligible[j].RTTMs {
+				return eligible[i].Endpoint.NodeID < eligible[j].Endpoint.NodeID
+			}
 			return eligible[i].RTTMs < eligible[j].RTTMs
 		})
-		score := float64(eligible[0].Running + eligible[0].Waiting)
-		return RouteDecision{Selected: eligible[0], Candidates: eligible, Score: score, Policy: policy}, nil
+		return baselineDecision(eligible, policy), nil
 
 	default:
 		// auto：先查前缀归属，再对每个候选计算综合代价（越低越优）。
 		type scoredItem struct {
 			state     BackendState
-			cost      float64
+			cost      RouteScore
 			prefixHit bool
 		}
 		owner := s.lookupPrefixOwner(req.PrefixKey)
 		items := make([]scoredItem, 0, len(eligible))
 		for _, b := range eligible {
 			hit := owner != "" && owner == b.Endpoint.NodeID
-			c := s.computeCost(b, req, hit)
+			c := s.score(b, req, hit)
 			items = append(items, scoredItem{state: b, cost: c, prefixHit: hit})
 		}
 		sort.SliceStable(items, func(i, j int) bool {
-			return items[i].cost < items[j].cost
+			if items[i].cost.Total == items[j].cost.Total {
+				return items[i].cost.Node < items[j].cost.Node
+			}
+			return items[i].cost.Total < items[j].cost.Total
 		})
+		scores := make([]RouteScore, len(items))
 		ordered := make([]BackendState, len(items))
 		for i, it := range items {
 			ordered[i] = it.state
+			scores[i] = it.cost
 		}
 		return RouteDecision{
 			Selected:   items[0].state,
 			Candidates: ordered,
-			Score:      items[0].cost,
+			Score:      scores[0].Total,
+			Scores:     scores,
 			Policy:     "auto",
 			PrefixHit:  items[0].prefixHit,
 		}, nil
@@ -177,10 +218,14 @@ func (s *Scorer) lookupPrefixOwner(prefixKey string) string {
 	return s.prefixMap[prefixKey]
 }
 
-// computeCost 计算候选节点的综合代价，值越小越优先。
+func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) float64 {
+	return s.score(b, req, prefixHit).Total
+}
+
+// score 计算候选节点的综合代价，值越小越优先。
 // 五项代价依次为：RTT、队列等待、KV 缓存超阈值的二次惩罚、GPU 单价、前缀匹配时扣除的分值。
 // 长上下文或 batch 请求会降低 RTT 权重、提高前缀匹配的权重。
-func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) float64 {
+func (s *Scorer) score(b BackendState, req RouteRequest, prefixHit bool) RouteScore {
 	// 权重取值参见 project-proposal.md §5.2。
 	w1, w2, w3, w4, w5 := 1.2, 1.0, 2500.0, 15.0, 35.0
 	if req.PromptTokens > 2048 || strings.EqualFold(req.SLA, "batch") {
@@ -217,7 +262,11 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 		hitBonus = math.Min(w5, w2*float64(shared)*prefillMsPerTok)
 	}
 
-	return w1*b.RTTMs + w2*(waitDelay+prefillDelay) + w3*(kvExcess*kvExcess) + w4*unitCost - hitBonus
+	cost := telemetry(b)
+	cost.RTT, cost.Queue, cost.Prefill = w1*b.RTTMs, w2*waitDelay, w2*prefillDelay
+	cost.KV, cost.Price, cost.PrefixDiscount = w3*kvExcess*kvExcess, w4*unitCost, hitBonus
+	cost.Total = cost.RTT + cost.Queue + cost.Prefill + cost.KV + cost.Price - cost.PrefixDiscount
+	return cost
 }
 
 // estimateLatencies 返回节点估算的单步解码耗时（ms/tok）与预填充斜率（ms/tok）。

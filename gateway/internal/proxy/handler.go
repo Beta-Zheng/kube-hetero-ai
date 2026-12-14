@@ -331,7 +331,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	ep := chosen.Endpoint
 	result := upstreamResult{status: status, disconnected: status == statusClientClosedRequest}
 	if resp != nil {
-		setRoutingHeaders(c, chosen, decision)
+		setRoutingHeaders(c, chosen, decision, h.cfg.RoutingTrace)
 		result, err = forwardResponse(c, resp, ep.NodeID, parsed.Model, estPrompt, parsed.Stream, start)
 		resp.Body.Close()
 		if err != nil {
@@ -445,10 +445,24 @@ func (h *Handler) settleAndLog(
 }
 
 // setRoutingHeaders 把本次选路的节点、GPU、得分与策略写入响应头，便于客户端观测。
-func setRoutingHeaders(c *gin.Context, chosen router.BackendState, dec router.RouteDecision) {
+func setRoutingHeaders(c *gin.Context, chosen router.BackendState, dec router.RouteDecision, trace bool) {
 	c.Header("X-Selected-Node", chosen.Endpoint.NodeID)
 	c.Header("X-Selected-GPU", chosen.Endpoint.GPUModel)
-	c.Header("X-Route-Score", fmt.Sprintf("%.2f", dec.Score))
+	for _, score := range dec.Scores {
+		if score.Node == chosen.Endpoint.NodeID {
+			c.Header("X-Route-Score", fmt.Sprintf("%.2f", score.Total))
+			break
+		}
+	}
+	// 仅在独立实验环境开启，避免向普通租户暴露其他节点的负载。
+	if trace {
+		raw, err := json.Marshal(dec.Scores)
+		if err != nil {
+			log.Printf("encode routing trace: %v", err)
+		} else if len(raw) <= 6144 {
+			c.Header("X-Route-Candidates", string(raw))
+		}
+	}
 	c.Header("X-Routing-Policy", dec.Policy)
 }
 

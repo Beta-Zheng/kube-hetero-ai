@@ -36,6 +36,7 @@ type Config struct {
 	PollInterval         time.Duration
 	DefaultRoutingPolicy string
 	RoutingOmitFactor    string
+	RoutingTrace         bool
 	Backends             []BackendEndpoint
 }
 
@@ -76,6 +77,7 @@ func Load() Config {
 		PostgresDSN:          strings.TrimSpace(os.Getenv("POSTGRES_DSN")),
 		PollInterval:         time.Duration(pollMs) * time.Millisecond,
 		DefaultRoutingPolicy: policy,
+		RoutingTrace:         strings.EqualFold(getEnv("ROUTING_TRACE", "false"), "true"),
 		RoutingOmitFactor:    strings.ToLower(strings.TrimSpace(os.Getenv("ROUTING_OMIT_FACTOR"))),
 		Backends:             parseBackends(os.Getenv("BACKEND_ENDPOINTS")),
 	}
