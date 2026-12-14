@@ -2,11 +2,12 @@
 import argparse
 import json
 import math
-import subprocess
 import time
 from pathlib import Path
 
 import requests
+
+from engine_metadata import runtime
 
 BASE = "http://127.0.0.1:18003"
 OUTPUT = Path("/tmp/q4-thinking-ablation.json")
@@ -32,9 +33,9 @@ def percentile(values, p):
     return round(s[math.ceil(p * len(s) / 100) - 1], 3)
 
 
-def run_one(prompt_id, prompt, enable_thinking, max_tokens):
+def run_one(model, prompt_id, prompt, enable_thinking, max_tokens):
     body = {
-        "model": "awq",
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
         "temperature": 0,
@@ -109,28 +110,23 @@ def summarize(rows):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="awq")
     parser.add_argument("--output", default=str(OUTPUT))
     parser.add_argument("--max-tokens", type=int, default=1024)
     args = parser.parse_args()
 
-    gpu_name = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
-        text=True,
-    ).strip()
+    metadata = runtime(BASE, args.model)
 
     # Warmup one short chat request so template/KV paths are warm for both modes.
-    run_one("warmup", "Say ok.", False, 16)
+    run_one(args.model, "warmup", "Say ok.", False, 16)
 
     results = {}
     for label, flag in (("thinking_off", False), ("thinking_on", True)):
-        rows = [run_one(pid, text, flag, args.max_tokens) for pid, text in PROMPTS]
+        rows = [run_one(args.model, pid, text, flag, args.max_tokens) for pid, text in PROMPTS]
         results[label] = {"summary": summarize(rows), "rows": rows}
 
     report = {
-        "model": "Mohammed-nabulsi/Qwen4-35B-A3B-AWQ-W4A16",
-        "gpu": gpu_name,
-        "vllm": "0.35.0rc1.dev877+g47ef7350b",
-        "enforce_eager": False,
+        **metadata,
         "endpoint": "/v1/chat/completions",
         "max_tokens": args.max_tokens,
         "results": results,

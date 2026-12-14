@@ -2,6 +2,7 @@
 and Item 2 (Gemma-4-26B-A4B-it multimodal image token metering) against GCE Gateway + real A100."""
 import argparse
 import base64
+from collections import Counter
 import json
 import math
 import struct
@@ -93,12 +94,12 @@ def stream_chat(client, url, headers, body, disconnect_on=None, disconnect_after
 
 def query_redis_acct(tenant_id, namespace="kube-hetero-ai"):
     pod = subprocess.check_output(
-        ["kubectl", "-n", namespace, "get", "pods", "-o", "name"], text=True
+        ["kubectl", "-n", namespace, "get", "pods", "-o", "name"], text=True, timeout=10
     ).splitlines()
     redis_pod = next(p.split("/", 1)[1] for p in pod if p.startswith("pod/redis-"))
     raw = subprocess.check_output(
         ["kubectl", "-n", namespace, "exec", redis_pod, "--", "redis-cli", "HGETALL", f"quota:{tenant_id}:acct"],
-        text=True,
+        text=True, timeout=10,
     ).splitlines()
     acct = {}
     for i in range(0, len(raw) - 1, 2):
@@ -107,6 +108,9 @@ def query_redis_acct(tenant_id, namespace="kube-hetero-ai"):
             acct[k] = int(v)
         except ValueError:
             acct[k] = v
+    acct["pending"] = int(subprocess.check_output(
+        ["kubectl", "-n", namespace, "exec", redis_pod, "--", "redis-cli", "ZCARD", f"quota:{tenant_id}:pending"],
+        text=True, timeout=10))
     return acct
 
 
@@ -116,12 +120,13 @@ def query_pg_records(tenant_id, namespace="kube-hetero-ai"):
         "SELECT request_id, prompt_tokens, completion_tokens, total_tokens, charged_tokens, "
         "settlement_state, usage_source, upstream_prompt_tokens, upstream_completion_tokens, "
         "disconnected, status_code FROM usage_records "
-        f"WHERE tenant_id='{tenant_id}' ORDER BY id"
+        "WHERE tenant_id=:'tenant_id' ORDER BY id"
         ") t;"
     )
     out = subprocess.check_output(
-        ["kubectl", "-n", namespace, "exec", "deploy/postgres", "--", "psql", "-U", "hetero", "-d", "hetero_ai", "-t", "-A", "-c", sql],
-        text=True,
+        ["kubectl", "-n", namespace, "exec", "-i", "deploy/postgres", "--", "psql", "-U", "hetero", "-d", "hetero_ai", "-t", "-A", "-v",
+         "ON_ERROR_STOP=1", "-v", f"tenant_id={tenant_id}", "-f", "-"],
+        text=True, input=sql, timeout=10,
     ).strip()
     return json.loads(out) if out and out != "null" else []
 
@@ -144,7 +149,7 @@ def run_item1(gw_url, direct_url, api_key, model):
             "chat_template_kwargs": {"enable_thinking": False},
         }
         stream_chat(client, direct_url + "/v1/chat/completions", direct_headers, warm_body)
-        stream_chat(client, gw_url + "/v1/chat/completions", headers, warm_body)
+        warm = stream_chat(client, gw_url + "/v1/chat/completions", headers, warm_body)
 
         # 1a. Truly alternating pairs with unique non-shared prompts (no prefix-cache bias)
         gw_ttfts, dir_ttfts, pair_rows = [], [], []
@@ -180,7 +185,7 @@ def run_item1(gw_url, direct_url, api_key, model):
             if "ttft_first_ms" in r_gw:
                 gw_ttfts.append(r_gw["ttft_first_ms"])
             pair_rows.append({
-                "pair": i,
+                "pair": i, "gateway": r_gw, "direct": r_dir,
                 "order": order,
                 "direct_ttft_ms": r_dir.get("ttft_first_ms"),
                 "gateway_ttft_ms": r_gw.get("ttft_first_ms"),
@@ -209,9 +214,10 @@ def run_item1(gw_url, direct_url, api_key, model):
                 row["case"] = kind
                 audit_rows.append(row)
 
-        backends = client.get(gw_url + "/admin/backends").json()
+        backends = client.get(gw_url + "/admin/backends").raise_for_status().json()
 
     return {
+        "warmup": warm,
         "overhead": {
             "pairs": len(gw_ttfts),
             "alternating_order": True,
@@ -260,6 +266,48 @@ def run_item2(gw_url, api_key, model):
     return rows
 
 
+def reconcile(rows, pg, acct, initial):
+    issues = []
+    expected = Counter(r.get("request_id") for r in rows)
+    actual = Counter(r.get("request_id") for r in pg)
+    if not rows or any(not key or n != 1 for key, n in expected.items()) or actual != expected:
+        issues.append({"missing": list((expected - actual).elements()), "extra": list((actual - expected).elements()),
+                       "invalid_ids": [k for k, n in expected.items() if not k or n != 1]})
+    records = {r.get("request_id"): r for r in pg}
+    keys = ("prompt_tokens", "completion_tokens", "total_tokens")
+    for row in rows:
+        key = row.get("request_id")
+        record = records.get(key, {})
+        abort = row.get("case") in ("reasoning_disconnect", "content_disconnect")
+        if (row.get("status") != 200 or row.get("error") or row.get("done") is not (not abort)
+                or row.get("aborted_by_client") is not abort):
+            issues.append([key, "client_stream"])
+        if (record.get("status_code") != (499 if abort else 200)
+                or record.get("disconnected") is not abort or record.get("settlement_state") != "SETTLED"):
+            issues.append([key, "server_outcome"])
+        if (any(type(record.get(k)) is not int or record[k] < 0 for k in (*keys, "charged_tokens"))
+                or record["prompt_tokens"] + record["completion_tokens"] != record["total_tokens"]
+                or record["total_tokens"] != record["charged_tokens"] or not record["total_tokens"]):
+            issues.append([key, "invalid_charge"])
+        usage = row.get("usage") or {}
+        if (usage or not abort) and any(usage.get(k) != record.get(k) for k in keys):
+            issues.append([key, "usage_mismatch"])
+
+    def total(k):
+        if all(type(r.get(k)) is int for r in pg):
+            return sum(r[k] for r in pg)
+        return None
+
+    charged = total("charged_tokens")
+    if (acct.get("frozen") != 0 or acct.get("pending") != 0 or charged is None
+            or charged != acct.get("used") or acct.get("balance") != initial - charged):
+        issues.append("redis_mismatch")
+    return dict(initial_balance=initial, redis_acct=acct, pg_row_count=len(pg), pg_rows=pg,
+                pg_sum_total_tokens=total("total_tokens"), pg_sum_charged_tokens=charged,
+                pg_disconnected_rows=sum(r.get("disconnected") is True for r in pg),
+                zero_diff_ok=not issues, issues=issues)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gw-url", required=True)
@@ -271,49 +319,39 @@ def main():
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
-    item1 = run_item1(args.gw_url, args.direct_url, args.api_key, args.model)
-    item2 = run_item2(args.gw_url, args.api_key, args.model)
-
-    # Wait for async ledger flush, then query Redis + PostgreSQL directly and embed reconciliation in JSON.
-    time.sleep(4.5)
-    redis_acct = query_redis_acct(args.tenant_id)
-    pg_rows = query_pg_records(args.tenant_id)
-    pg_sum_total = sum(r["total_tokens"] for r in pg_rows)
-    pg_sum_charged = sum((r["charged_tokens"] or 0) for r in pg_rows)
-    pg_disc_rows = sum(1 for r in pg_rows if r["disconnected"])
-    redis_used = redis_acct.get("used", -1)
-    redis_bal = redis_acct.get("balance", -1)
-    redis_frozen = redis_acct.get("frozen", -1)
-    reconciliation = {
-        "tenant_id": args.tenant_id,
-        "initial_balance": args.initial_balance,
-        "redis_acct": redis_acct,
-        "pg_row_count": len(pg_rows),
-        "pg_sum_total_tokens": pg_sum_total,
-        "pg_sum_charged_tokens": pg_sum_charged,
-        "pg_disconnected_rows": pg_disc_rows,
-        "zero_diff_ok": (
-            redis_frozen == 0
-            and redis_bal + redis_used == args.initial_balance
-            and redis_used == pg_sum_charged
-            and pg_sum_total == pg_sum_charged
-            and len(pg_rows) > 0
-        ),
-        "pg_rows": pg_rows,
-    }
-
-    out = {
-        "model": args.model,
-        "item1_gateway_audit": item1,
-        "item2_multimodal": item2,
-        "ledger_reconciliation": reconciliation,
-    }
-    Path(args.output).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
-    print("OVERHEAD:", json.dumps({k: v for k, v in item1["overhead"].items() if k != "pair_rows"}))
-    print("RECONCILE:", json.dumps({k: v for k, v in reconciliation.items() if k != "pg_rows"}))
-    for r in item2:
-        pt = (r.get("usage") or {}).get("prompt_tokens")
-        print(f"MM {r['case']:14s} | status={r.get('status')} prompt_tokens={pt} gw_img_est={r['gateway_fixed_img_est']} ttft={r.get('ttft_first_ms')}ms")
+    out = {"model": args.model, "valid": False}
+    try:
+        initial = query_redis_acct(args.tenant_id)
+        if (query_pg_records(args.tenant_id) or initial.get("balance") != args.initial_balance
+                or any(initial.get(k) != 0 for k in ("used", "pending", "frozen"))):
+            raise RuntimeError("Use a freshly initialized, dedicated tenant")
+        item1 = out["item1_gateway_audit"] = run_item1(args.gw_url, args.direct_url, args.api_key, args.model)
+        item2 = out["item2_multimodal"] = run_item2(args.gw_url, args.api_key, args.model)
+        pairs = item1["overhead"]["pair_rows"]
+        rows = [item1["warmup"], *(p["gateway"] for p in pairs), *item1["audit_rows"], *item2]
+        deadline = time.monotonic() + 30
+        while True:
+            acct = query_redis_acct(args.tenant_id)
+            pg = query_pg_records(args.tenant_id)
+            audit = out["ledger_reconciliation"] = reconcile(rows, pg, acct, args.initial_balance)
+            audit["tenant_id"] = args.tenant_id
+            if audit["zero_diff_ok"] or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        phases = Counter(r["case"] for r in item1["audit_rows"])
+        out["valid"] = (audit["zero_diff_ok"] and len(pairs) == 10 and len(item2) == 5
+                        and phases == {"normal": 5, "reasoning_disconnect": 5, "content_disconnect": 5}
+                        and all(p["direct"].get("done") and p["direct"].get("usage")
+                                and p["direct_ttft_ms"] is not None and p["gateway_ttft_ms"] is not None
+                                for p in pairs))
+        if not out["valid"]:
+            raise RuntimeError("Incomplete benchmark or inconsistent ledger")
+    except Exception as exc:
+        out["error"] = type(exc).__name__
+        raise
+    finally:
+        Path(args.output).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+        print("valid", out["valid"])
 
 
 if __name__ == "__main__":

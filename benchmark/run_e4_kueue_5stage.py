@@ -1,8 +1,4 @@
-"""REQUIRES_CLUSTER: E4 real Kueue + SlotLease Controller + real remote GPU Agent 5-stage switch benchmark.
-
-Uses `kubectl --watch` event streams (not subprocess polling loops) plus fast HTTP checks
-so every stage transition is timestamped within milliseconds in true causal order.
-"""
+"""REQUIRES_CLUSTER: E4 Kueue switch. Times are observations after scale invocation."""
 import argparse
 import asyncio
 import json
@@ -13,177 +9,147 @@ from pathlib import Path
 import httpx
 
 
-async def watch_k8s(namespace, args, predicate, mark_name, marks, t0):
-    proc = await asyncio.create_subprocess_exec(
-        "kubectl", "-n", namespace, *args, "--watch", "-o", "json",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+async def kubectl(ns, *args):
+    output = ["-o", "json"] if args[0] == "get" else []
+    raw = await asyncio.to_thread(
+        subprocess.check_output, ["kubectl", "-n", ns, *args, *output], timeout=10, text=True
     )
-    buf = []
-    depth = 0
-    try:
+    return json.loads(raw) if output else None
+
+
+def active_pods(pods, uid):
+    # A deletion timestamp can precede GPU release by the entire termination grace period.
+    return [p for p in pods if any(o["uid"] == uid for o in p["metadata"].get("ownerReferences", []))
+            and p.get("status", {}).get("phase") not in ("Succeeded", "Failed")]
+
+
+def ready_ids(pods):
+    return [p["metadata"]["uid"] for p in pods if not p["metadata"].get("deletionTimestamp")
+            and p.get("status", {}).get("phase") == "Running"
+            and any(c["type"] == "Ready" and c["status"] == "True" for c in p["status"].get("conditions", []))]
+
+
+async def switch(args, client, report):
+    ns = args.namespace
+    dep = "deploy/" + args.lease_deployment
+    lease = await kubectl(ns, "get", "slotlease", args.slotlease)
+    spec = lease["spec"]
+    initial = (await kubectl(ns, "get", dep))["spec"]["replicas"]
+    if (spec["leaseDeployment"] != args.lease_deployment or lease["status"]["phase"] != "Offline"
+            or not initial < spec.get("surgeReplicas", 2) <= args.surge_replicas
+            or spec["node"]["registration"]["node_id"] != args.node_id):
+        raise RuntimeError("Check lease identity, phase and deployment replica threshold")
+
+    async def offline():
+        jobs = (await kubectl(ns, "get", "jobs", "-l", spec["offlineJobLabel"]))["items"]
+        if len(jobs) != 1 or jobs[0]["metadata"]["name"] != args.offline_job:
+            raise RuntimeError("E4 requires one isolated offline Job matching the lease")
+        job = jobs[0]
+        uid = job["metadata"]["uid"]
+        if uid != report.setdefault("offline_job_uid", uid):
+            raise RuntimeError("Offline Job replaced during measurement")
+        pods = await kubectl(ns, "get", "pods", "-l", "job-name=" + args.offline_job)
+        return job["spec"].get("suspend", False), active_pods(pods["items"], uid)
+
+    async def routing():
+        agent, gateway = await asyncio.gather(client.get(args.agent_url + "/health", timeout=3),
+                                              client.get(args.gw_url + "/admin/backends", timeout=3))
+        health = agent.raise_for_status().json()
+        if health["node_id"] != args.node_id:
+            raise RuntimeError("Wrong agent")
+        ready = any(b["endpoint"]["node_id"] == args.node_id and b["healthy"] and b["ready"]
+                    for b in gateway.raise_for_status().json()["backends"])
+        return health, ready
+
+    suspended, pods = await offline()
+    health, ready = await routing()
+    original = ready_ids(pods)
+    if suspended or not original or ready or health["slot_mode"] != "offline" or health["ready"]:
+        raise RuntimeError("Expected running offline work and an unroutable slot")
+    report.update(initial_replicas=initial, original_pods=original)
+    marks = report["cumulative_ms_from_trigger"]
+    start = time.perf_counter()
+
+    def mark(key):
+        marks.setdefault(key, round((time.perf_counter() - start) * 1000, 2))
+
+    async def observe():
         while True:
-            line = await proc.stdout.readline()
-            if not line:
-                break
-            s = line.decode("utf-8", "ignore")
-            buf.append(s)
-            depth += s.count("{") - s.count("}")
-            if depth == 0 and buf:
-                raw = "".join(buf).strip()
-                buf.clear()
-                if not raw:
-                    continue
-                obj = json.loads(raw)
-                if predicate(obj):
-                    marks[mark_name] = time.perf_counter()
-                    print(f"{mark_name}: {(marks[mark_name]-t0)*1000:.1f} ms", flush=True)
+            suspended, pods = await offline()
+            if suspended:
+                mark("t1_offline_suspended")
+            if not pods:
+                mark("t2_offline_pod_exited")
+            status = (await kubectl(ns, "get", "slotlease", args.slotlease))["status"]
+            if status["phase"] == "Online":
+                mark("t3b_slotlease_online")
+                report["surge_job_uid"] = status["surgeJobUID"]
+            health, ready = await routing()
+            online = health["slot_mode"] == "online" and health["ready"]
+            if online:
+                mark("t3a_agent_online")
+            if ready:
+                mark("t4_gateway_ready")
+            if suspended and not pods and online and ready and status["phase"] == "Online":
+                return
+            await asyncio.sleep(0.1)
+
+    async def restore():
+        down = time.perf_counter()
+        count = (await kubectl(ns, "get", dep))["spec"]["replicas"]
+        if count == args.surge_replicas:
+            await kubectl(ns, "scale", dep, f"--replicas={initial}", f"--current-replicas={count}")
+        elif count != initial:
+            raise RuntimeError("Replica count changed outside the experiment")
+        while True:
+            suspended, pods = await offline()
+            status = (await kubectl(ns, "get", "slotlease", args.slotlease))["status"]
+            health, ready = await routing()
+            current = ready_ids(pods)
+            resumed = set(current) - set(original)
+            if (not suspended and current and (resumed or "t2_offline_pod_exited" not in marks)
+                    and status["phase"] == "Offline" and health["slot_mode"] == "offline" and not health["ready"] and not ready):
+                if "surge_job_uid" in report:
+                    selector = "kueue.x-k8s.io/job-uid=" + report["surge_job_uid"]
+                    if (await kubectl(ns, "get", "workloads.kueue.x-k8s.io", "-l", selector))["items"]:
+                        await asyncio.sleep(0.2)
+                        continue
+                if (await kubectl(ns, "get", dep))["spec"]["replicas"] == initial:
+                    report.update(restored=True, restored_pods=current,
+                                  scale_down_to_offline_resumed_ms=round((time.perf_counter() - down) * 1000, 2))
                     return
+            await asyncio.sleep(0.2)
+
+    try:
+        await kubectl(ns, "scale", dep, f"--replicas={args.surge_replicas}", f"--current-replicas={initial}")
+        await asyncio.wait_for(observe(), 90)
+        resp = await client.post(
+            args.gw_url + "/v1/chat/completions", headers={"Authorization": f"Bearer {args.api_key}"},
+            json={"model": args.model, "messages": [{"role": "user", "content": "Reply with OK."}],
+                  "max_tokens": 16, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}})
+        body = resp.raise_for_status().json()
+        report.update(first_inference_node=resp.headers.get("X-Selected-Node"), first_inference_usage=body.get("usage"))
+        if report["first_inference_node"] != args.node_id or not body.get("choices"):
+            raise RuntimeError("No inference response from the target node")
+        mark("t5_first_inference_ok")
     finally:
-        proc.kill()
-        await proc.wait()
+        await asyncio.wait_for(restore(), 90)
 
 
 async def measure_5stage(args):
-    ns = args.namespace
-    marks = {}
-    t0 = time.perf_counter()
-
-    # Start k8s --watch streams BEFORE scaling so zero events are missed
-    w_suspend = asyncio.create_task(
-        watch_k8s(
-            ns, ["get", "job", args.offline_job],
-            lambda j: j.get("spec", {}).get("suspend") is True,
-            "t1_offline_suspended", marks, t0,
-        )
-    )
-    w_pod_exit = asyncio.create_task(
-        watch_k8s(
-            ns, ["get", "pods", "-l", f"job-name={args.offline_job}"],
-            lambda p: p.get("status", {}).get("phase") in ("Succeeded", "Failed")
-                      or (p.get("metadata", {}).get("deletionTimestamp") is not None
-                          and all(cs.get("state", {}).get("terminated") for cs in p.get("status", {}).get("containerStatuses", []) or [{}])),
-            "t2_offline_pod_exited", marks, t0,
-        )
-    )
-    w_slot_online = asyncio.create_task(
-        watch_k8s(
-            ns, ["get", "slotlease", args.slotlease],
-            lambda s: s.get("status", {}).get("phase") == "Online",
-            "t3b_slotlease_online", marks, t0,
-        )
-    )
-
-    async def watch_agent_online():
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            while time.perf_counter() < t0 + 90:
-                try:
-                    d = (await client.get(args.agent_url + "/health")).json()
-                    if d.get("slot_mode") == "online" and d.get("ready") is True:
-                        marks["t3a_agent_online"] = time.perf_counter()
-                        print(f"t3a_agent_online: {(marks['t3a_agent_online']-t0)*1000:.1f} ms", flush=True)
-                        return
-                except Exception:
-                    pass
-                await asyncio.sleep(0.04)
-
-    async def watch_gateway_ready():
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            while time.perf_counter() < t0 + 90:
-                try:
-                    d = (await client.get(args.gw_url + "/admin/backends")).json()
-                    if any(b["endpoint"]["node_id"] == args.node_id and b["healthy"] and b["ready"] for b in d.get("backends", [])):
-                        marks["t4_gateway_ready"] = time.perf_counter()
-                        print(f"t4_gateway_ready: {(marks['t4_gateway_ready']-t0)*1000:.1f} ms", flush=True)
-                        return
-                except Exception:
-                    pass
-                await asyncio.sleep(0.04)
-
-    w_agent = asyncio.create_task(watch_agent_online())
-    w_gw = asyncio.create_task(watch_gateway_ready())
-
-    # Give watch streams 300ms to attach, then reset t0 and trigger scale
-    await asyncio.sleep(0.3)
-    t0 = time.perf_counter()
-    # Re-baseline printed deltas accurately at the end using true t0
-    subprocess.run(
-        ["kubectl", "-n", ns, "scale", f"deploy/{args.lease_deployment}", f"--replicas={args.surge_replicas}"],
-        check=True,
-    )
-
+    report = dict(model=args.model, node_id=args.node_id, valid=False, restored=False,
+                  measurement_method="sequential snapshots, 100ms pause plus kubectl and HTTP latency",
+                  cumulative_ms_from_trigger={})
     try:
-        await asyncio.wait_for(asyncio.gather(w_suspend, w_pod_exit, w_agent, w_slot_online, w_gw), timeout=60.0)
-    except asyncio.TimeoutError:
-        for t in (w_suspend, w_pod_exit, w_agent, w_slot_online, w_gw):
-            t.cancel()
-
-    if "t4_gateway_ready" not in marks:
-        raise RuntimeError(f"Timed out waiting for Gateway ready; marks={list(marks)}")
-
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        resp = await client.post(
-            args.gw_url + "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {args.api_key}", "X-Routing-Policy": "auto"},
-            json={
-                "model": args.model,
-                "messages": [{"role": "user", "content": "Reply with OK."}],
-                "max_tokens": 16,
-                "temperature": 0,
-                "chat_template_kwargs": {"enable_thinking": False},
-            },
-        )
-        resp.raise_for_status()
-        marks["t5_first_inference_ok"] = time.perf_counter()
-
-    # Scale down and watch offline job resume
-    t_down = time.perf_counter()
-    down_marks = {}
-    w_resumed = asyncio.create_task(
-        watch_k8s(
-            ns, ["get", "job", args.offline_job],
-            lambda j: j.get("spec", {}).get("suspend") is False,
-            "resumed", down_marks, t_down,
-        )
-    )
-    await asyncio.sleep(0.2)
-    t_down = time.perf_counter()
-    subprocess.run(["kubectl", "-n", ns, "scale", f"deploy/{args.lease_deployment}", "--replicas=1"], check=True)
-    try:
-        await asyncio.wait_for(w_resumed, timeout=45.0)
-    except asyncio.TimeoutError:
-        w_resumed.cancel()
-
-    def rel(k):
-        return round((marks[k] - t0) * 1000, 1) if k in marks else None
-
-    def diff(a, b):
-        return round((marks[b] - marks[a]) * 1000, 1) if (a in marks and b in marks) else None
-
-    report = {
-        "model": args.model,
-        "node_id": args.node_id,
-        "measurement_method": "kubectl_watch_streams_plus_40ms_http",
-        "cumulative_ms_from_trigger": {
-            "t1_offline_suspended": rel("t1_offline_suspended"),
-            "t2_offline_pod_exited": rel("t2_offline_pod_exited"),
-            "t3a_agent_online": rel("t3a_agent_online"),
-            "t3b_slotlease_online": rel("t3b_slotlease_online"),
-            "t4_gateway_ready": rel("t4_gateway_ready"),
-            "t5_first_inference_ok": rel("t5_first_inference_ok"),
-        },
-        "stage_deltas_ms": {
-            "s1_trigger_to_offline_suspend": rel("t1_offline_suspended"),
-            "s2_suspend_to_pod_exit": diff("t1_offline_suspended", "t2_offline_pod_exited"),
-            "s3_pod_exit_to_agent_online": diff("t2_offline_pod_exited", "t3a_agent_online"),
-            "s4_agent_online_to_gateway_ready": diff("t3a_agent_online", "t4_gateway_ready"),
-            "s5_gateway_ready_to_first_inference": diff("t4_gateway_ready", "t5_first_inference_ok"),
-            "scale_down_to_offline_resumed": round((down_marks["resumed"] - t_down) * 1000, 1) if "resumed" in down_marks else None,
-        },
-        "first_inference_node": resp.headers.get("X-Selected-Node"),
-        "first_inference_usage": resp.json().get("usage"),
-    }
-    Path(args.output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(report, indent=2))
+        async with httpx.AsyncClient(timeout=60) as client:
+            await switch(args, client, report)
+        report["valid"] = True
+    except Exception as exc:
+        report["error"] = type(exc).__name__
+        raise
+    finally:
+        Path(args.output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, indent=2))
 
 
 def main():

@@ -1,13 +1,14 @@
 """REQUIRES_CLUSTER: run on an isolated Qwen4 AWQ vLLM host."""
 import argparse
 import json
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
 import requests
+
+from engine_metadata import runtime
 
 BASE = "http://127.0.0.1:18003"
 OUTPUT = Path("/tmp/q4-capacity.json")
@@ -21,8 +22,8 @@ def counters():
             if line.startswith(("vllm:prefix_cache_hits_total{", "vllm:prefix_cache_queries_total{"))}
 
 
-def sample(prompt, tokens, barrier):
-    body = dict(model="awq", prompt=prompt, max_tokens=tokens, min_tokens=tokens,
+def sample(model, prompt, tokens, barrier):
+    body = dict(model=model, prompt=prompt, max_tokens=tokens, min_tokens=tokens,
                 ignore_eos=True, temperature=0, stream=True, stream_options={"include_usage": True})
     row = {"done": False}
     barrier.wait(timeout=30)
@@ -50,7 +51,7 @@ def sample(prompt, tokens, barrier):
     return row
 
 
-def capacity(output_path=OUTPUT, enforce_eager=False):
+def capacity(output_path=OUTPUT, enforce_eager=False, model="awq"):
     output_path = Path(output_path)
     if output_path.exists():
         raise FileExistsError(output_path)
@@ -63,13 +64,10 @@ def capacity(output_path=OUTPUT, enforce_eager=False):
         time.sleep(4)
     else:
         raise TimeoutError("engine startup")
-    gpu_name = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total,driver_version",
-                                        "--format=csv,noheader"], text=True).strip()
-    report = dict(model="Mohammed-nabulsi/Qwen4-35B-A3B-AWQ-W4A16", gpu=gpu_name,
-                  revision="b1b8a6f06c929b5c54a3ff3054a72bfb04b782ef", vllm="0.35.0rc1.dev877+g47ef7350b",
-                  endpoint="/v1/completions", max_model_len=32768, max_num_seqs=16,
-                  max_num_batched_tokens=4096, gpu_memory_utilization=0.85,
-                  engram_cpu_offload=True, enforce_eager=enforce_eager, language_model_only=True, batches=[])
+    report = runtime(BASE, model)
+    report.update(endpoint="/v1/completions", requested_enforce_eager=enforce_eager, batches=[])
+    if enforce_eager and report["enforce_eager"] is not True:
+        raise ValueError("Set KHA_ENGINE_PID to verify --enforce-eager")
     grid = [(256, 1, 16, 1)] + [(n, c, 128, 3) for n in (256, 1024, 4096, 8192, 16384, 30208)
                                 for c in (1, 4, 8, 16) if n * c <= 65536]
     for n, concurrency, output, trials in grid:
@@ -85,7 +83,7 @@ def capacity(output_path=OUTPUT, enforce_eager=False):
                 barrier = Barrier(concurrency)
                 with ThreadPoolExecutor(max_workers=concurrency) as pool:
                     start = time.perf_counter()
-                    batch["rows"] = list(pool.map(lambda p: sample(p, output, barrier), prompts))
+                    batch["rows"] = list(pool.map(lambda p: sample(model, p, output, barrier), prompts))
                     batch["elapsed_s"] = time.perf_counter() - start
                 batch["after"] = counters()
                 report["batches"].append(batch)
@@ -98,7 +96,8 @@ def capacity(output_path=OUTPUT, enforce_eager=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="awq")
     parser.add_argument("--output", default=str(OUTPUT))
     parser.add_argument("--enforce-eager", action="store_true")
     args = parser.parse_args()
-    capacity(output_path=args.output, enforce_eager=args.enforce_eager)
+    capacity(output_path=args.output, enforce_eager=args.enforce_eager, model=args.model)

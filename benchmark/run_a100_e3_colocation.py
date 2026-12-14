@@ -104,34 +104,38 @@ async def run_group(args):
     mon = GpuMonitor(interval=0.5)
     stop_offline = asyncio.Event()
     offline_rows = []
+    if min(args.online_rps, args.duration_s) <= 0 or (args.group != "A" and args.offline_concurrency < 1):
+        raise ValueError("Invalid load")
+    if args.group == "C" and (not args.offline_url or args.offline_url == args.online_url):
+        raise ValueError("Group C requires a separate offline endpoint")
+
+    async def measured(*params):
+        start = time.perf_counter()
+        row = await send_completion(*params)
+        row.update(start_s=start - t0, end_s=time.perf_counter() - t0)
+        return row
 
     async def offline_worker(wid, client):
         idx = 0
         while not stop_offline.is_set():
             prompt = f"Offline-{args.group}-W{wid}-{idx}." + " orange" * (args.offline_prompt - 32) + "\nSummarize:"
-            r = await send_completion(client, args.offline_model, prompt, args.offline_tokens)
+            r = await measured(client, args.offline_model, prompt, args.offline_tokens)
             offline_rows.append(r)
+            if not r.get("done") or not r.get("usage"):
+                return
             idx += 1
 
     async with (
         httpx.AsyncClient(base_url=args.online_url, timeout=180.0) as online_client,
         httpx.AsyncClient(base_url=args.offline_url or args.online_url, timeout=180.0) as offline_client,
     ):
-        # Warmup
-        await send_completion(online_client, args.model, "Warmup." + " blue" * 64, 16)
-        if args.offline_url and args.offline_url != args.online_url:
-            await send_completion(offline_client, args.offline_model, "Warmup." + " orange" * 64, 16)
+        warm = [await send_completion(online_client, args.model, "Warmup." + " blue" * 64, 16)]
+        if args.group != "A":
+            warm.append(await send_completion(offline_client, args.offline_model, "Warmup." + " orange" * 64, 16))
+        if not all(r.get("done") and r.get("usage") for r in warm):
+            raise RuntimeError(f"Warmup failed {warm}")
 
-        mon.start()
-        offline_tasks = []
-        if args.group in ("B", "C"):
-            for wid in range(args.offline_concurrency):
-                offline_tasks.append(asyncio.create_task(offline_worker(wid, offline_client)))
-            # Let offline batch enter prefill/decode before measuring online traffic
-            await asyncio.sleep(1.5)
-
-        t0 = time.perf_counter()
-        n_online = max(10, int(round(args.online_rps * args.duration_s)))
+        n_online = max(1, round(args.online_rps * args.duration_s))
 
         async def send_online(i):
             due = i / args.online_rps
@@ -139,18 +143,25 @@ async def run_group(args):
             if wait > 0:
                 await asyncio.sleep(wait)
             prompt = f"Online-{args.group}-{i}." + " blue" * (args.online_prompt - 32) + "\nAnswer:"
-            return await send_completion(online_client, args.model, prompt, args.online_tokens)
+            return await measured(online_client, args.model, prompt, args.online_tokens)
 
-        online_rows = await asyncio.gather(*(send_online(i) for i in range(n_online)))
-        elapsed = time.perf_counter() - t0
+        mon.start()
+        t0 = time.perf_counter()
+        workers = args.offline_concurrency if args.group != "A" else 0
+        tasks = [asyncio.create_task(offline_worker(i, offline_client)) for i in range(workers)]
+        try:
+            online_rows = await asyncio.gather(*(send_online(i) for i in range(n_online)))
+        finally:
+            online_end = time.perf_counter() - t0
+            stop_offline.set()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            # Include drain time whenever the numerator includes the final offline batch.
+            elapsed = time.perf_counter() - t0
+            gpu_stats = mon.stop()
+        errors = [type(exc).__name__ for exc in results if isinstance(exc, BaseException)]
 
-        stop_offline.set()
-        if offline_tasks:
-            await asyncio.gather(*offline_tasks, return_exceptions=True)
-        gpu_stats = mon.stop()
-
-    ok_on = [r for r in online_rows if r.get("done") and "usage" in r]
-    ok_off = [r for r in offline_rows if r.get("done") and "usage" in r]
+    ok_on = [r for r in online_rows if r.get("done") and (r.get("usage") or {}).get("completion_tokens", 0) > 0 and "ttft_ms" in r]
+    ok_off = [r for r in offline_rows if r.get("done") and (r.get("usage") or {}).get("completion_tokens", 0) > 0 and "ttft_ms" in r]
     ttfts = [r["ttft_ms"] for r in ok_on if "ttft_ms" in r]
     e2es = [r["elapsed_ms"] for r in ok_on]
     on_tok = sum(r["usage"]["completion_tokens"] for r in ok_on)
@@ -162,7 +173,13 @@ async def run_group(args):
         "offline_model": args.offline_model,
         "online_url": args.online_url,
         "offline_url": args.offline_url or args.online_url,
-        "duration_s": round(elapsed, 3),
+        "valid": not errors and len(ok_on) == n_online and len(ok_off) == len(offline_rows) >= workers,
+        "worker_errors": errors,
+        "duration_s": elapsed,
+        "online_end_s": online_end,
+        "drain_s": elapsed - online_end,
+        "online_rows": online_rows,
+        "offline_rows": offline_rows,
         "online": {
             "n": len(online_rows),
             "ok": len(ok_on),
@@ -179,7 +196,10 @@ async def run_group(args):
         "gpu": gpu_stats,
     }
     Path(args.output).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(result, indent=2))
+    print(json.dumps({k: v for k, v in result.items() if not k.endswith("_rows")}, indent=2))
+    if not result["valid"]:
+        raise RuntimeError("Incomplete E3 run")
+    return result
 
 
 def main():

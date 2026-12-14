@@ -7,7 +7,7 @@ PYTEST ?= pytest
 help:
 	@echo "KubeHetero-AI Test, Cluster E2E & Docs Pipeline"
 	@echo "  make lint         - Go vet + Python syntax/compile checks"
-	@echo "  make test-unit    - Agent pytest + Gateway/Controller unit tests"
+	@echo "  make test-unit    - Agent and benchmark pytest + Gateway/Controller unit tests"
 	@echo "  make test-race    - Gateway & Controller go test -race -count=1 -v ./..."
 	@echo "  make verify-mock  - End-to-end mock verification (REQUIRES_CLUSTER)"
 	@echo "  make test-chaos   - Circuit-breaker & switchover race probes (REQUIRES_CLUSTER)"
@@ -18,10 +18,10 @@ lint:
 	cd gateway && $(GO) vet ./...
 	cd controller && $(GO) vet ./...
 	$(PYTHON) -m py_compile agent/hetero_node_agent.py agent/test_hetero_node_agent.py \
-		benchmark/test_gateway_e2e.py benchmark/plot_charts.py benchmark/plot_qwen4.py
+		benchmark/*.py
 
 test-unit:
-	$(PYTEST) -v agent/test_hetero_node_agent.py
+	$(PYTEST) -v agent/test_hetero_node_agent.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py
 	cd gateway && $(GO) test -count=1 -v ./...
 	cd controller && $(GO) test -count=1 -v ./...
 

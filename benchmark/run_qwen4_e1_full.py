@@ -13,6 +13,8 @@ from threading import Barrier
 import httpx
 import requests
 
+from engine_metadata import runtime
+
 BASE = "http://127.0.0.1:18003"
 OUTPUT = Path("/tmp/q4-e1-full.json")
 
@@ -106,9 +108,9 @@ class TelemetrySampler:
         }
 
 
-def run_sync_req(prompt, out_tokens, barrier):
+def run_sync_req(model, prompt, out_tokens, barrier):
     body = {
-        "model": "awq",
+        "model": model,
         "prompt": prompt,
         "max_tokens": out_tokens,
         "min_tokens": out_tokens,
@@ -168,7 +170,7 @@ def summarize_rows(rows, elapsed_s):
     }
 
 
-async def run_qps_level(rate_rps, duration_s, prompt_tokens=1024, out_tokens=128):
+async def run_qps_level(model, rate_rps, duration_s, prompt_tokens=1024, out_tokens=128):
     n_reqs = max(4, int(round(rate_rps * duration_s)))
     sampler = TelemetrySampler(interval=0.5)
     sampler.start()
@@ -182,7 +184,7 @@ async def run_qps_level(rate_rps, duration_s, prompt_tokens=1024, out_tokens=128
                 await asyncio.sleep(wait)
             prompt = f"QPS-{rate_rps}-{idx}." + " blue" * (prompt_tokens - 32) + "\nList integers from 1 to 500:"
             body = {
-                "model": "awq",
+                "model": model,
                 "prompt": prompt,
                 "max_tokens": out_tokens,
                 "min_tokens": out_tokens,
@@ -222,7 +224,8 @@ async def run_qps_level(rate_rps, duration_s, prompt_tokens=1024, out_tokens=128
     return {
         "rate_rps": rate_rps,
         "duration_s": duration_s,
-        "prompt_tokens": prompt_tokens,
+        "target_prompt_tokens": prompt_tokens,
+        "rows": rows,
         "output_tokens": out_tokens,
         "summary": summarize_rows(rows, elapsed),
         "telemetry": tel,
@@ -237,28 +240,22 @@ def save(path, report):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="awq")
     parser.add_argument("--output", default=str(OUTPUT))
     args = parser.parse_args()
     out_path = Path(args.output)
 
-    gpu_name = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
-        text=True,
-    ).strip()
+    metadata = runtime(BASE, args.model)
     report = {
-        "model": "Mohammed-nabulsi/Qwen4-35B-A3B-AWQ-W4A16",
-        "gpu": gpu_name,
-        "vllm": "0.35.0rc1.dev877+g47ef7350b",
-        "enforce_eager": False,
-        "rust_frontend": True,
+        **metadata,
         "output_length_sweep": [],
         "qps_sweep": [],
     }
 
     # Warmup
-    run_sync_req("Warmup prompt." + " blue" * 200, 16, None)
+    run_sync_req(args.model, "Warmup prompt." + " blue" * 200, 16, None)
 
-    # Part 1: Output length matrix (128, 512, 2048) x concurrency (1, 4, 8, 16) at input=1024
+    # Part 1: Output length matrix (128, 512, 2048) x concurrency (1, 4, 8, 16) at target input=1024
     for out_tok in (128, 512, 2048):
         for conc in (1, 4, 8, 16):
             # Unique prompts per request to avoid prefix-cache skew
@@ -271,11 +268,12 @@ def main():
             barrier = Barrier(conc)
             t0 = time.perf_counter()
             with ThreadPoolExecutor(max_workers=conc) as pool:
-                rows = list(pool.map(lambda p: run_sync_req(p, out_tok, barrier), prompts))
+                rows = list(pool.map(lambda p: run_sync_req(args.model, p, out_tok, barrier), prompts))
             elapsed = time.perf_counter() - t0
             tel = sampler.stop()
             entry = {
-                "prompt_tokens": 1024,
+                "target_prompt_tokens": 1024,
+                "rows": rows,
                 "output_tokens": out_tok,
                 "concurrency": conc,
                 "summary": summarize_rows(rows, elapsed),
@@ -294,9 +292,9 @@ def main():
                 flush=True,
             )
 
-    # Part 2: Steady-state arrival rate (QPS) sweep at input=1024, output=128
+    # Part 2: Steady-state arrival rate (QPS) sweep at target input=1024, output=128
     for rps in (1, 2, 4, 8, 12):
-        entry = asyncio.run(run_qps_level(rps, duration_s=20, prompt_tokens=1024, out_tokens=128))
+        entry = asyncio.run(run_qps_level(args.model, rps, duration_s=20, prompt_tokens=1024, out_tokens=128))
         report["qps_sweep"].append(entry)
         save(out_path, report)
         s = entry["summary"]

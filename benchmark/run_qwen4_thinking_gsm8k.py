@@ -3,12 +3,13 @@ import argparse
 import json
 import math
 import re
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
+
+from engine_metadata import runtime
 
 BASE = "http://127.0.0.1:18003"
 
@@ -80,6 +81,8 @@ def eval_one(item, enable_thinking, model, max_tokens):
                 if ev.get("usage"):
                     row["usage"] = ev["usage"]
                 for ch in ev.get("choices") or []:
+                    if ch.get("finish_reason"):
+                        row["finish"] = ch["finish_reason"]
                     d = ch.get("delta") or {}
                     rtxt = d.get("reasoning") or d.get("reasoning_content") or ""
                     ctxt = d.get("content") or ""
@@ -96,8 +99,9 @@ def eval_one(item, enable_thinking, model, max_tokens):
         row["error"] = f"{type(exc).__name__}: {exc}"
     row["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 3)
     full_content = "".join(content_parts)
+    row["last_line"] = full_content.strip().splitlines()[-1][:256] if full_content.strip() else ""
     row["pred_final"] = parse_number(full_content)
-    row["correct"] = bool(row["done"] and is_correct(full_content, item["ground_truth"]))
+    row["correct"] = bool(row["done"] and row.get("finish") == "stop" and is_correct(row["last_line"], item["ground_truth"]))
     return row
 
 
@@ -107,6 +111,7 @@ def summarize(rows):
     tot_out = sum(r["usage"]["completion_tokens"] for r in ok)
     return {
         "n": len(rows),
+        "truncated": sum(r.get("finish") == "length" for r in rows),
         "ok": len(ok),
         "correct": correct,
         "accuracy_pct": round(100.0 * correct / len(rows), 2) if rows else 0.0,
@@ -129,10 +134,7 @@ def main():
     args = parser.parse_args()
 
     items = [json.loads(line) for line in Path(args.dataset).read_text(encoding="utf-8").splitlines() if line.strip()]
-    gpu_name = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
-        text=True,
-    ).strip()
+    metadata = runtime(BASE, args.model)
 
     results = {}
     for label, flag in (("thinking_off", False), ("thinking_on", True)):
@@ -152,8 +154,7 @@ def main():
     }
 
     report = {
-        "model": args.model,
-        "gpu": gpu_name,
+        **metadata,
         "concurrency": args.concurrency,
         "max_tokens": args.max_tokens,
         "paired": paired,

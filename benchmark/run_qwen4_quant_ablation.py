@@ -11,6 +11,8 @@ from threading import Barrier
 
 import requests
 
+from engine_metadata import runtime
+
 BASE = "http://127.0.0.1:18003"
 
 
@@ -142,30 +144,23 @@ def summarize(rows, elapsed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="fp8")
-    parser.add_argument("--repo", default="Qwen/Qwen4-35B-A3B-FP8")
+    parser.add_argument("--repo", default=None)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
-    gpu_name = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
-        text=True,
-    ).strip()
+    metadata = runtime(BASE, args.model)
 
     # Warmup
     req_one(args.model, "Warmup." + " blue" * 100, 16, None)
 
     report = {
-        "model": args.model,
-        "repo": args.repo,
-        "gpu": gpu_name,
-        "vllm": "0.35.0rc1.dev877+g47ef7350b",
-        "enforce_eager": False,
-        "rust_frontend": True,
+        **metadata,
+        "declared_repo": args.repo,
         "throughput_grid": [],
         "long_context_cache": [],
     }
 
-    # 1. Throughput grid matching E1 (input=1024, output=128 & 512, c=1,4,8,16)
+    # 1. Throughput grid matching E1 (target input=1024, output=128 & 512, c=1,4,8,16)
     for out_tok in (128, 512):
         for conc in (1, 4, 8, 16):
             prompts = [f"FP8-{out_tok}-C{conc}-{i}." + " green" * 992 + "\nList integers:" for i in range(conc)]
@@ -178,7 +173,7 @@ def main():
             elapsed = time.perf_counter() - t0
             tel = s.stop()
             summ = summarize(rows, elapsed)
-            report["throughput_grid"].append(dict(prompt_tokens=1024, output_tokens=out_tok, concurrency=conc, summary=summ, telemetry=tel))
+            report["throughput_grid"].append(dict(target_prompt_tokens=1024, rows=rows, output_tokens=out_tok, concurrency=conc, summary=summ, telemetry=tel))
             print(f"OUT={out_tok:3d} C={conc:2d} | ok={summ['ok']}/{conc} TTFT={summ['ttft_p50_ms']}ms Dec={summ['per_req_dec_tok_s']}/s Agg={summ['agg_output_tok_s']}/s VRAM={tel.get('vram_used_mib',{}).get('max')}MiB Pwr={tel.get('power_w',{}).get('avg')}W", flush=True)
 
     # 2. Long context cold vs warm Prefix Cache (n=4096, 8192, 16384, 30208, c=1, output=128)
@@ -187,7 +182,7 @@ def main():
         cold = req_one(args.model, prompt, 128, None)
         warm = req_one(args.model, prompt, 128, None)
         entry = {
-            "length_class": n,
+            "length_class": n, "first": cold, "repeat": warm,
             "cold_ttft_ms": cold.get("ttft_ms"),
             "warm_ttft_ms": warm.get("ttft_ms"),
             "cold_ok": cold.get("done"),
