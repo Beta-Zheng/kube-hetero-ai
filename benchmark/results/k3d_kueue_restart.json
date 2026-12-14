@@ -1,0 +1,155 @@
+{
+  "k3s": "v1.31.5+k3s1",
+  "kueue": "v0.10.2",
+  "controller": "0979380",
+  "mock": [
+    "remote agent",
+    "gateway",
+    "batch and placeholder container commands"
+  ],
+  "trigger": "manual deployment scale 1 -> 2 -> 1",
+  "restart_after": "Surging",
+  "states": [
+    {
+      "agentReady": false,
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-14T00:13:58Z",
+          "message": "no surge requested",
+          "reason": "Offline",
+          "status": "True",
+          "type": "SurgeReady"
+        }
+      ],
+      "observedGeneration": 1,
+      "observedSlotMode": "offline",
+      "offlinePodsActive": 0,
+      "phase": "Offline"
+    },
+    {
+      "agentReady": false,
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-14T00:13:59Z",
+          "message": "waiting for 1 offline pod(s) to exit the slot",
+          "reason": "Preempting",
+          "status": "False",
+          "type": "SurgeReady"
+        }
+      ],
+      "observedGeneration": 1,
+      "observedSlotMode": "offline",
+      "offlineJobsSuspended": [
+        "offline-batch-infer-8bv4j"
+      ],
+      "offlinePodsActive": 1,
+      "phase": "Surging",
+      "surgeJobName": "c500-slot-1-surge",
+      "surgeJobUID": "3feb8e2c-6f19-49db-a0d1-31b5992532ea",
+      "surgeRequestedAt": "2026-12-14T00:13:59Z"
+    },
+    {
+      "agentReady": true,
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-14T00:14:30Z",
+          "message": "surge slot is registered in the gateway",
+          "reason": "Online",
+          "status": "True",
+          "type": "SurgeReady"
+        }
+      ],
+      "lastReadyMs": 31766,
+      "lastSwitchoverMs": 31757,
+      "observedGeneration": 1,
+      "observedSlotMode": "online",
+      "offlineJobsSuspended": [
+        "offline-batch-infer-8bv4j"
+      ],
+      "offlinePodsActive": 0,
+      "phase": "Online",
+      "preemptions": 1,
+      "readyObservedAt": "2026-12-14T00:14:30Z",
+      "surgeJobName": "c500-slot-1-surge",
+      "surgeJobUID": "3feb8e2c-6f19-49db-a0d1-31b5992532ea",
+      "surgeRequestedAt": "2026-12-14T00:13:59Z"
+    },
+    {
+      "agentReady": true,
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-14T00:14:30Z",
+          "message": "surge slot is registered in the gateway",
+          "reason": "Online",
+          "status": "True",
+          "type": "SurgeReady"
+        }
+      ],
+      "lastReadyMs": 31766,
+      "lastSwitchoverMs": 31757,
+      "observedGeneration": 1,
+      "observedSlotMode": "online",
+      "offlineJobsSuspended": [
+        "offline-batch-infer-8bv4j"
+      ],
+      "offlinePodsActive": 0,
+      "phase": "Online",
+      "preemptions": 1,
+      "readyObservedAt": "2026-12-14T00:14:30Z",
+      "surgeJobName": "c500-slot-1-surge",
+      "surgeJobUID": "3feb8e2c-6f19-49db-a0d1-31b5992532ea",
+      "surgeRequestedAt": "2026-12-14T00:13:59Z"
+    },
+    {
+      "agentReady": false,
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-14T00:14:30Z",
+          "message": "no surge requested",
+          "reason": "Offline",
+          "status": "True",
+          "type": "SurgeReady"
+        }
+      ],
+      "lastReadyMs": 31766,
+      "lastSwitchoverMs": 31757,
+      "observedGeneration": 1,
+      "observedSlotMode": "offline",
+      "offlinePodsActive": 0,
+      "phase": "Offline",
+      "preemptions": 1,
+      "readyObservedAt": "2026-12-14T00:14:30Z",
+      "surgeRequestedAt": "2026-12-14T00:13:59Z"
+    }
+  ],
+  "final": [
+    {
+      "kind": "Pod",
+      "name": "offline-batch-infer-8bv4j-l4bgg",
+      "phase": "Running",
+      "active": null,
+      "admitted": false
+    },
+    {
+      "kind": "Pod",
+      "name": "online-slot-lease-5f479b6dbc-lw697",
+      "phase": "Running",
+      "active": null,
+      "admitted": false
+    },
+    {
+      "kind": "Workload",
+      "name": "job-offline-batch-infer-8bv4j-d93e5",
+      "phase": null,
+      "active": null,
+      "admitted": true
+    },
+    {
+      "kind": "Job",
+      "name": "offline-batch-infer-8bv4j",
+      "phase": null,
+      "active": 1,
+      "admitted": false
+    }
+  ]
+}

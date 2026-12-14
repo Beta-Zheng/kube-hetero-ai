@@ -52,11 +52,11 @@
 1. 优先使用上游返回的完整 `usage`。已支持逐事件累计统计和多个候选回复。[A100 四并发测试](../../benchmark/README.md)发现长输入按字符估算为 11096 Token，模型实际报告 4200 或 4204。启用模型分词服务后，两类输入的预扣输入量与上游一致。输出可按事件中的 Token ID 计数。慢读对照中，8 笔断连请求比客户端最后读到的累计用量多 9 到 13 个 Token。网关按推理和正文分别记录首字延迟，已覆盖同一事件包含多个字段和空工具参数。网关写成功不能证明客户端已收到。
 2. 已支持按模型配置图片预扣量，未配置时每张预扣 1024 Token。已覆盖远程 URL、Base64、多图和未知内容类型。[Qwen2.5-VL 实测](../../benchmark/README.md#A100-图片用量和前缀缓存)中，固定额度对 1344×1344 单图少估 1285 Token，分词服务在六组输入上与模型报告一致。含图请求不再仅凭文本相同就优先选择上次的节点，避免同文异图被误判。禁止将图片、提示词或密钥写入日志。
 3. Agent 已通过 `MODEL_DEPLOYMENTS` 按服务别名上报量化、卸载方式和所需显存。网关优先采用节点声明，旧节点按模型名中的完整规格匹配。单测覆盖 35B-A3B、3B、13B、32B、INT8、FP8、Q4 与显存未知。保留模型、健康状态和在线状态检查。`Snapshot()` 必须深拷贝 `ServedModels`，读写前缀表时必须持锁。
-4. [路由对照脚本](../../benchmark/run_routing_comparison.py) 已通过 Mock 测试。`REQUIRES_CLUSTER` 在至少两个可比后端上用同一请求轨迹比较 auto、round-robin、least-conn。固定模型、引擎、输入输出长度、到达率、并发与缓存冷热，记录 TTFT 分位数、输出吞吐、失败率、每百万输出 Token 成本和样本量。分别统计同前缀请求被分配到同一节点的次数和推理引擎实际命中缓存的次数。缺少同条件对照时保留原权重。
+4. [路由对照脚本](../../benchmark/run_routing_comparison.py) 已通过 Mock 测试。另用[单卡双进程](../../benchmark/results/real_a100_routing_fixed.json)核对策略、账单和引擎缓存计数。`REQUIRES_CLUSTER` 在至少两个独立 GPU 后端上用同一请求轨迹比较 auto、round-robin、least-conn。固定模型、引擎、输入输出长度、到达率、并发与缓存冷热，记录 TTFT 分位数、输出吞吐、失败率、每百万输出 Token 成本和样本量。分别统计同前缀请求被分配到同一节点的次数和推理引擎实际命中缓存的次数。缺少同条件对照时保留原权重。
 
 ## P1 调度与故障恢复
 
-[SlotLease 控制器](../../controller/internal/controller/slotlease_controller.go) 是同步 K8s 调度与远端节点状态的 External Resource Reconciler。[本地测试](../../controller/internal/controller/slotlease_controller_test.go) 用新控制器读取保留的 API 对象和远端状态，覆盖以下重试场景。真实控制器进程重启和 Kueue 回收仍需集群验证。
+[SlotLease 控制器](../../controller/internal/controller/slotlease_controller.go) 是同步 K8s 调度与远端节点状态的 External Resource Reconciler。[本地测试](../../controller/internal/controller/slotlease_controller_test.go) 用新控制器读取保留的 API 对象和远端状态，覆盖以下重试场景。[k3d 实测](../../benchmark/results/k3d_kueue_restart.json)已覆盖控制器进程重启、Kueue 抢占和回收。远端接口使用 Mock，扩缩容由手动修改副本数触发。
 
 - Job 已暂停但 Pod 尚未退出时继续等待。远端上线后若状态写回冲突，下一次调谐可能重复调用远端接口，但只累计一次抢占。线上槽位数在状态写入成功后更新。只有离线 Job 全部暂停且活跃 Pod 为零才允许上线。对同一状态多次执行 Reconcile 时，只应有一个高优先级占位任务。
 - 撤销扩容时按 `status.surgeJobUID` 区分同名任务，后台删除本轮占位 Job 并清理对应 Workload。旧状态缺少扩容时间时不计算切换和就绪耗时，记录为 0。状态使用 `client.MergeFrom(orig)` 写回。
@@ -75,7 +75,7 @@
 
 ## A100 实验还缺哪些数据
 
-[实验 6 的汇总文件](../../benchmark/results/real_a100_qwen4_v2_ablation.json)来自提交 `d1677de`。[Qwen3-4B 单卡复测](../../benchmark/README.md#A100-图片用量和前缀缓存)已保留 18 对冷、热请求和逐笔断连账单。Qwen4 AWQ 仍需单独复测并保留以下数据。
+[实验 6 的汇总文件](../../benchmark/results/real_a100_qwen4_v2_ablation.json)来自提交 `d1677de`。[Qwen3-4B 单卡复测](../../benchmark/README.md#A100-图片用量和前缀缓存)已保留 18 对冷、热请求和逐笔断连账单。[Qwen4 AWQ 复测](../../benchmark/results/real_a100_awq_context.json)已单独保存输入长度、返回码、耗时和错误信息。后续复测沿用以下记录方式。
 
 - 长上下文测试逐次记录输入长度、耗时、返回状态和异常原因。AWQ 29.5K 组有 3 次失败，现有记录无法判断失败原因。
 - 前缀缓存测试保存每对冷、热请求的 TTFT。分别计算每组降幅的中位数和两组中位数的相对差，注明图表使用哪一种。

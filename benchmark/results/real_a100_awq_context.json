@@ -1,0 +1,135 @@
+{
+  "endpoint": "/v1/completions",
+  "input_format": "manual ChatML, empty think block",
+  "model": "Mohammed-nabulsi/Qwen4-35B-A3B-AWQ-W4A16",
+  "revision": "b1b8a6f06c929b5c54a3ff3054a72bfb04b782ef",
+  "gpu": "NVIDIA A100-SXM4-80GB, 81920 MiB, 580.82.07",
+  "vllm": "0.35.0rc1.dev877+g47ef7350b",
+  "max_model_len": 32768,
+  "max_tokens": 64,
+  "rows": [
+    {
+      "target": 29500,
+      "attempt": 0,
+      "count": 29500,
+      "repeats": 29463,
+      "status": 200,
+      "elapsed_s": 5.005,
+      "usage": {
+        "prompt_tokens": 29500,
+        "total_tokens": 29506,
+        "completion_tokens": 6,
+        "completion_tokens_details": null
+      },
+      "hit": true,
+      "finish": "stop"
+    },
+    {
+      "target": 29500,
+      "attempt": 1,
+      "count": 29500,
+      "repeats": 29463,
+      "status": 200,
+      "elapsed_s": 4.639,
+      "usage": {
+        "prompt_tokens": 29500,
+        "total_tokens": 29506,
+        "completion_tokens": 6,
+        "completion_tokens_details": null
+      },
+      "hit": true,
+      "finish": "stop"
+    },
+    {
+      "target": 29500,
+      "attempt": 2,
+      "count": 29500,
+      "repeats": 29463,
+      "status": 200,
+      "elapsed_s": 2.777,
+      "usage": {
+        "prompt_tokens": 29500,
+        "total_tokens": 29506,
+        "completion_tokens": 6,
+        "completion_tokens_details": null
+      },
+      "hit": true,
+      "finish": "stop"
+    },
+    {
+      "target": 30208,
+      "attempt": 0,
+      "count": 30208,
+      "repeats": 30171,
+      "status": 200,
+      "elapsed_s": 2.845,
+      "usage": {
+        "prompt_tokens": 30208,
+        "total_tokens": 30214,
+        "completion_tokens": 6,
+        "completion_tokens_details": null
+      },
+      "hit": true,
+      "finish": "stop"
+    },
+    {
+      "target": 30208,
+      "attempt": 1,
+      "count": 30208,
+      "repeats": 30171,
+      "status": 200,
+      "elapsed_s": 2.83,
+      "usage": {
+        "prompt_tokens": 30208,
+        "total_tokens": 30214,
+        "completion_tokens": 6,
+        "completion_tokens_details": null
+      },
+      "hit": true,
+      "finish": "stop"
+    },
+    {
+      "target": 30208,
+      "attempt": 2,
+      "count": 30208,
+      "repeats": 30171,
+      "status": 200,
+      "elapsed_s": 2.79,
+      "usage": {
+        "prompt_tokens": 30208,
+        "total_tokens": 30214,
+        "completion_tokens": 6,
+        "completion_tokens_details": null
+      },
+      "hit": true,
+      "finish": "stop"
+    },
+    {
+      "target": 56000,
+      "attempt": 0,
+      "count": 56000,
+      "repeats": 55963,
+      "status": 400,
+      "elapsed_s": 0.159,
+      "error": "This model's maximum context length is 32768 tokens. However, your prompt contains at least 32769 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=32769)"
+    },
+    {
+      "target": 56000,
+      "attempt": 1,
+      "count": 56000,
+      "repeats": 55963,
+      "status": 400,
+      "elapsed_s": 0.159,
+      "error": "This model's maximum context length is 32768 tokens. However, your prompt contains at least 32769 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=32769)"
+    },
+    {
+      "target": 56000,
+      "attempt": 2,
+      "count": 56000,
+      "repeats": 55963,
+      "status": 400,
+      "elapsed_s": 0.163,
+      "error": "This model's maximum context length is 32768 tokens. However, your prompt contains at least 32769 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=32769)"
+    }
+  ]
+}

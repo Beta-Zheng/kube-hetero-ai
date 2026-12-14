@@ -129,6 +129,14 @@ kube-hetero-ai/
 
 ![Grafana C500+A100 Dual Real GPU](docs/grafana/c500-a100-dual-real-2026-12-02.png)
 
+### 补充验证：前缀路由与控制器恢复
+
+![A100 上的首字延迟与图片 Token 估算偏差](docs/charts/a100_prompt_accounting.png)
+
+[数据与方法](benchmark/README.md#A100-图片用量和前缀缓存)覆盖三组输入长度和六组图片输入。路由器按可复用的首条消息限制前缀奖励。单卡双进程测试仅验证策略行为，不能推算两张独立显卡的吞吐。
+
+[控制器重启测试](benchmark/results/k3d_kueue_restart.json)使用 k3s 1.31.5 和 Kueue 0.10.2。手动扩容触发抢占，在离线 Pod 尚未退出时终止并重启控制器。控制器沿用原占位 Job，等离线 Pod 退出后才切换上线，抢占次数为 1。缩容后，占位 Job 和 Workload 均已清理，离线 Pod 重新运行。远端 Agent 和网关接口使用 Mock，容器只执行等待命令。该测试未覆盖 KEDA 触发和真实 GPU 释放。
+
 ### 实验 6：Qwen4-35B-A3B 在 A100 上的推理性能和 SSE 断连计费
 
 - **测试对象与数据**（[real_a100_qwen4_v2_ablation.json](benchmark/results/real_a100_qwen4_v2_ablation.json)、[real_a100_qwen4_v2_ablation.csv](benchmark/results/real_a100_qwen4_v2_ablation.csv)）：在单张 `NVIDIA A100-SXM4-40GB`（`83 GiB` 宿主机内存）上对比 `vLLM AWQ-W4A16`（`35.5 GiB` 显存，Engram CPU 卸载）、`llama.cpp Q4_K_M`（`24.3 GiB` 显存）与 `llama.cpp BF16`（`31.5 GiB` 显存，`--n-cpu-moe 25` 将部分专家计算卸载到 CPU）。
@@ -154,6 +162,7 @@ vLLM AWQ 输入 1024、输出 256，关闭前缀缓存。表中 TTFT 为首 Toke
 #### 长上下文与故障注入
 
 - vLLM AWQ 的 4K 和 16K 档实测平均输入分别为 7774.7 和 30594.3 Token，各命中 3/3。29.5K 档命中 0/3，输入、耗时和吞吐均记为零。汇总文件没有逐次错误原因，该档无法用于性能比较。
+- [A100 80GB 独立复测](benchmark/results/real_a100_awq_context.json)按分词结果调整输入。29500 和 30208 Token 各命中 3/3，56000 Token 的 3 次请求均超过 32768 的上下文上限。复测使用文本补全接口，旧实验失败原因仍未知。
 - llama.cpp BF16 的 4K 档命中 2/3，最长一档平均输入 44668 Token，命中 2/2。最长一档只有两次试验，无法估计长期失败率。
 - 故障注入排错任务中，两种部署各通过 5/5，平均耗时分别为 8.83 s 和 226.59 s，平均生成量分别为 7917.6 和 11015 Token。
 
