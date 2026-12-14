@@ -28,9 +28,26 @@ def candidates(backends, model):
     return nodes
 
 
-def payload(args, prefix):
+FACTORS = ("rtt", "queue", "kv", "price", "prefix")
+
+
+def trace_for(args):
+    # Each ten arrivals contain seven short and three long requests.
+    if args.short_repeats is None:
+        return [("fixed", i % args.prefixes) for i in range(args.requests)]
+    counts = {"short": 0, "long": 0}
+    trace = []
+    for i in range(args.requests):
+        kind = "long" if i % 10 in (2, 5, 9) else "short"
+        trace.append((kind, counts[kind] % args.prefixes))
+        counts[kind] += 1
+    return trace
+
+
+def payload(args, prefix, kind="fixed"):
     # Keep the first message identical for each repeated document.
-    text = f"Document {prefix:04d}. " + "The scheduler assigns each task to a GPU. " * args.repeats
+    repeats = args.short_repeats if kind == "short" else args.repeats
+    text = f"Document {prefix:04d}. " + "The scheduler assigns each task to a GPU. " * repeats
     return {
         "model": args.model, "temperature": 0, "stream": True,
         "messages": [{"role": "system", "content": text},
@@ -116,12 +133,16 @@ async def run(args):
         async def snapshot():
             response = await client.get("/admin/backends")
             response.raise_for_status()
-            return candidates(response.json()["backends"], args.model)
+            data = response.json()
+            if data.get("omitted_factor", "") != args.omit:
+                raise ValueError("gateway omitted_factor differs from --omit")
+            return candidates(data["backends"], args.model)
 
         nodes = await snapshot()
-        bodies = [payload(args, i) for i in range(args.prefixes)]
+        trace = trace_for(args)
+        bodies = {key: payload(args, key[1], key[0]) for key in dict.fromkeys(trace)}
         if args.cache == "warm":
-            for i, body in enumerate(bodies):
+            for i, body in bodies.items():
                 warm = await request(client, body, i, args.policy)
                 if warm["error"] or warm["output_tokens"] != args.tokens:
                     raise RuntimeError(f"warmup failed at prefix {i}")
@@ -133,14 +154,23 @@ async def run(args):
             await asyncio.sleep(max(0, start + due - time.perf_counter()))
             async with limit:
                 sent = time.perf_counter() - start
-                prefix = i % args.prefixes
-                row = await request(client, bodies[prefix], prefix, args.policy)
+                kind, prefix = trace[i]
+                row = await request(client, bodies[trace[i]], f"{kind}-{prefix}", args.policy)
+                row["kind"] = kind
                 row.update(index=i, due_ms=due * 1000, sent_ms=sent * 1000)
                 return row
 
         rows = await asyncio.gather(*(send(i) for i in range(args.requests)))
         elapsed = time.perf_counter() - start
         summary = summarize(rows, elapsed, args.hourly)
+        if args.short_repeats is not None:
+            summary["by_length"] = {}
+            for kind in ("short", "long"):
+                subset = [r for r in rows if r["kind"] == kind]
+                stats = summarize(subset, elapsed, args.hourly)
+                # Both classes share one pool, so the full hourly cost cannot be assigned to each.
+                del stats["usd_per_million_output_tokens"]
+                summary["by_length"][kind] = stats
         try:
             stable = nodes == await snapshot()
         except (httpx.HTTPError, ValueError, KeyError):
@@ -157,6 +187,13 @@ def compare(reports):
     for report in reports:
         settings = report["settings"].copy()
         policy = settings.pop("policy")
+        omitted = settings.pop("omit", "")
+        if omitted:
+            if policy != "auto" or omitted not in FACTORS:
+                raise ValueError("invalid ablation")
+            policy += "-" + omitted
+        if policy in summary:
+            raise ValueError("duplicate policy")
         rows = report["rows"]
         if not report["checks_passed"] or len(rows) != settings["requests"]:
             raise ValueError(f"incomplete run: {policy}")
@@ -167,8 +204,10 @@ def compare(reports):
             raise ValueError("settings, backends or token counts differ")
         baseline = signature
         summary[policy] = report["summary"]
-    if len(reports) != 3 or set(summary) != {"auto", "round-robin", "least-conn"}:
-        raise ValueError("need one run per policy")
+    if set(summary) != {"auto", "round-robin", "least-conn"} and not (
+            "auto" in summary and len(summary) > 1 and set(summary) <= {"auto", *("auto-" + f for f in FACTORS)}
+    ):
+        raise ValueError("need three policies or auto with at least one ablation")
     return summary
 
 
@@ -176,7 +215,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     if sys.argv[1:2] == ["compare"]:
         parser.add_argument("command", choices=["compare"])
-        parser.add_argument("reports", type=Path, nargs=3)
+        parser.add_argument("reports", type=Path, nargs="+")
         reports = [json.loads(p.read_text(encoding="utf-8")) for p in parser.parse_args().reports]
         print(json.dumps(compare(reports), indent=2))
         return
@@ -189,11 +228,18 @@ def main():
     parser.add_argument("--requests", type=int, default=32)
     parser.add_argument("--prefixes", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=128)
+    parser.add_argument("--short-repeats", type=int, help="enable the 70/30 mixed trace")
+    parser.add_argument("--omit", choices=FACTORS, default="", help="expected gateway ROUTING_OMIT_FACTOR")
     parser.add_argument("--tokens", type=int, default=64)
     parser.add_argument("--rate", type=float, default=4)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.omit and args.policy != "auto":
+        parser.error("--omit requires auto")
+    if args.short_repeats is not None and (
+            not 0 < args.short_repeats < args.repeats or args.requests % 10 or args.requests * 3 < args.prefixes * 10):
+        parser.error("mixed trace requires full groups of ten, enough long requests and shorter inputs")
     if args.out.exists() or args.requests <= args.prefixes:
         parser.error("use a new output file and more requests than prefixes")
     if any(not math.isfinite(x) or x <= 0 for x in (

@@ -1,10 +1,9 @@
-"""Generate publication-quality benchmark and simulation charts in docs/charts/."""
+"""Generate benchmark and simulation charts in docs/charts/."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, Tuple
 
 import matplotlib
 
@@ -21,110 +20,72 @@ def load_json(path: Path) -> dict:
 
 
 def plot_exp1_c500_vs_a100() -> Path:
-    c500_data = load_json(ROOT / "sim" / "results" / "c500_calibration.json")
-    a100_9b = load_json(ROOT / "benchmark" / "results" / "real_a100_exp1.json")
-    a100_4b = load_json(ROOT / "benchmark" / "results" / "real_a100_qwen35_4b.json")
+    def cases(name):
+        report = load_json(ROOT / "benchmark" / "results" / f"real_{name}_exp1.json")
+        if report["model"] != "Qwen3.5-9B":
+            raise ValueError("expected the shared Qwen3.5-9B baseline")
+        return {(r["avg_prompt_tokens"], r["concurrency"]): r for r in report["cases"]}
 
-    c500_map: Dict[Tuple[int, int], dict] = {
-        (int(c["prompt"]), int(c["concurrency"])): c for c in c500_data["cases"]
-    }
-    a9b_map: Dict[Tuple[int, int], dict] = {
-        (int(c["avg_prompt_tokens"]), int(c["concurrency"])): c for c in a100_9b["cases"]
-    }
-    a4b_map: Dict[Tuple[int, int], dict] = {
-        (int(c["avg_prompt_tokens"]), int(c["concurrency"])): c for c in a100_4b["cases"]
-    }
-
-    shared_points = [
-        (181, 1, "p=256\nc=1"),
-        (181, 4, "p=256\nc=4"),
-        (181, 8, "p=256\nc=8"),
-        (181, 16, "p=256\nc=16"),
-        (1225, 1, "p=2K\nc=1"),
-        (3637, 1, "p=6K\nc=1"),
-        (3637, 4, "p=6K\nc=4"),
-    ]
-    labels = [pt[2] for pt in shared_points]
-    xs = list(range(len(shared_points)))
-
-    c500_tps = [c500_map[(p, c)]["real_out_tps"] for p, c, _ in shared_points]
-    a9b_tps = [a9b_map[(p, c)]["output_throughput_tps"] for p, c, _ in shared_points]
-    a4b_tps = [a4b_map[(p, c)]["output_throughput_tps"] if (p, c) in a4b_map else 0.0 for p, c, _ in shared_points]
-
-    c500_ttft = [c500_map[(p, c)]["real_ttft_p50_ms"] for p, c, _ in shared_points]
-    a9b_ttft = [a9b_map[(p, c)]["ttft_p50_ms"] for p, c, _ in shared_points]
-    a4b_ttft = [a4b_map[(p, c)]["ttft_p50_ms"] if (p, c) in a4b_map else 0.0 for p, c, _ in shared_points]
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.2), dpi=150)
-    w = 0.26
-
-    b1 = ax1.bar([x - w for x in xs], c500_tps, width=w, label="MetaX C500 (Qwen3.5-9B)", color="#3b82f6")
-    b2 = ax1.bar(xs, a9b_tps, width=w, label="A100-40G (Qwen3.5-9B)", color="#10b981")
-    b3 = ax1.bar([x + w for x in xs], a4b_tps, width=w, label="A100-40G (Qwen3.5-4B)", color="#f59e0b")
-    ax1.set_title("Output Throughput (tok/s) - Real Hardware", fontsize=12, fontweight="bold")
-    ax1.set_ylabel("Tokens / sec")
-    ax1.set_xticks(xs)
-    ax1.set_xticklabels(labels, fontsize=9)
-    ax1.grid(axis="y", linestyle="--", alpha=0.35)
-    ax1.legend(fontsize=8.5)
-    for bars in (b1, b2, b3):
-        for bar in bars:
-            h = bar.get_height()
-            if h > 0:
-                ax1.text(bar.get_x() + bar.get_width() / 2, h + 12, f"{h:.0f}", ha="center", va="bottom", fontsize=7.5)
-
-    t1 = ax2.bar([x - w for x in xs], c500_ttft, width=w, label="MetaX C500 (Qwen3.5-9B)", color="#3b82f6")
-    t2 = ax2.bar(xs, a9b_ttft, width=w, label="A100-40G (Qwen3.5-9B)", color="#10b981")
-    t3 = ax2.bar([x + w for x in xs], a4b_ttft, width=w, label="A100-40G (Qwen3.5-4B)", color="#f59e0b")
-    ax2.set_title("TTFT P50 (ms) - Real Hardware (Lower is Better)", fontsize=12, fontweight="bold")
-    ax2.set_ylabel("TTFT P50 (ms)")
-    ax2.set_xticks(xs)
-    ax2.set_xticklabels(labels, fontsize=9)
-    ax2.grid(axis="y", linestyle="--", alpha=0.35)
-    ax2.legend(fontsize=8.5)
-    for bars in (t1, t2, t3):
-        for bar in bars:
-            h = bar.get_height()
-            if h > 0:
-                ax2.text(bar.get_x() + bar.get_width() / 2, h + 4, f"{h:.0f}", ha="center", va="bottom", fontsize=7.5)
-
-    fig.suptitle("KubeHetero-AI Exp 1: MetaX C500 64G vs NVIDIA A100 40G", fontsize=13.5, fontweight="bold")
-    fig.tight_layout()
-    out_path = CHARTS_DIR / "exp1_c500_vs_a100.png"
-    fig.savefig(out_path, dpi=150)
+    c500, a100 = cases("c500"), cases("a100")
+    if c500.keys() != a100.keys():
+        raise ValueError("input lengths and concurrency differ between GPUs")
+    points = sorted(c500)
+    labels = [f"{p:,} / {c}" for p, c in points]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.8), sharey=True)
+    for ax, (metric, title) in zip(axes, [
+        ("output_throughput_tps", "Output tokens per second"),
+        ("ttft_p50_ms", "Median time to first token (ms)"),
+    ]):
+        for name, data, offset, color in [
+            ("C500 64 GB", c500, -.18, "#244d76"), ("A100 40 GB", a100, .18, "#008576")
+        ]:
+            bars = ax.barh([i + offset for i in range(len(points))],
+                           [data[k][metric] for k in points], .33, label=name, color=color)
+            ax.bar_label(bars, fmt="%.1f", padding=3, fontsize=8)
+        ax.margins(x=.17, y=.03)
+        ax.spines[:].set_visible(False)
+        ax.set_title(title, loc="left", fontsize=11)
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", color="#dde5ec")
+        ax.tick_params(length=0)
+    axes[0].set_yticks(range(len(points)), labels)
+    axes[0].invert_yaxis()
+    axes[0].set_ylabel("Mean input tokens / concurrency", labelpad=10)
+    fig.suptitle("Qwen3.5-9B   /   Single-GPU baseline", x=.12, ha="left", weight="bold")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper right", ncol=2, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, .96))
+    path = CHARTS_DIR / "exp1_c500_vs_a100.png"
+    fig.savefig(path, dpi=150)
     plt.close(fig)
-    return out_path
+    return path
 
 
 def plot_exp2_prefill_prefix_cache() -> Path:
-    data = load_json(ROOT / "benchmark" / "results" / "real_a100_prefill_agent.json")
-    curve = data["prefill_curve"]
-    tokens = [row["prompt_tokens"] for row in curve]
-    cold = [row["cold_ttft_ms"] for row in curve]
-    warm = [row["warm_ttft_ms"] for row in curve]
-    drops = [row["ttft_reduction_pct"] for row in curve]
-
-    fig, ax = plt.subplots(figsize=(8.8, 5.0), dpi=150)
-    ax.plot(tokens, cold, marker="o", linewidth=2.4, color="#ef4444", label="Cold Prefill (Uncached)")
-    ax.plot(tokens, warm, marker="s", linewidth=2.4, color="#10b981", label="Warm Prefill (Prefix Cache Hit)")
-    ax.fill_between(tokens, warm, cold, color="#10b981", alpha=0.10)
-
-    for x, c_ms, w_ms, d in zip(tokens, cold, warm, drops):
-        ax.annotate(f"{c_ms:.1f}ms\n(-{d:.1f}%)", (x, c_ms), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8.5, color="#b91c1c")
-        ax.annotate(f"{w_ms:.1f}ms", (x, w_ms), textcoords="offset points", xytext=(0, -15), ha="center", fontsize=8.5, color="#047857")
-
-    ax.set_title("A100-40G Prefill Curve via hetero-node-agent: Cold vs Prefix Cache Hit", fontsize=12.5, fontweight="bold")
-    ax.set_xlabel("Actual Prompt Tokens")
-    ax.set_ylabel("TTFT (ms)")
-    ax.set_ylim(0, max(cold) * 1.22)
-    ax.grid(True, linestyle="--", alpha=0.35)
-    ax.legend(loc="upper left", fontsize=9.5)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4), sharey=True)
+    for ax, (gpu, filename, key) in zip(axes, [
+        ("C500 64 GB", "real_c500_prefill_prefix", "prefill_cache_curve"),
+        ("A100 40 GB", "real_a100_prefill_agent", "prefill_curve"),
+    ]):
+        curve = load_json(ROOT / "benchmark" / "results" / f"{filename}.json")[key]
+        tokens = [r["prompt_tokens"] for r in curve]
+        for mode, label, color in [("cold", "First request", "#244d76"), ("warm", "Repeat", "#008576")]:
+            values = [r[f"{mode}_ttft_ms"] for r in curve]
+            ax.plot(tokens, values, "o-", color=color, label=label, linewidth=2)
+        ax.set_xticks(tokens)
+        ax.tick_params(length=0, labelsize=9)
+        ax.grid(axis="y", color="#dde5ec")
+        ax.spines[:].set_visible(False)
+        ax.set_title(gpu, loc="left")
+        ax.set_xlabel("Reported input tokens")
+        ax.set_ylim(bottom=0)
+    axes[0].set_ylabel("Time to first token (ms)")
+    axes[0].legend(frameon=False)
+    fig.suptitle("Qwen3.5-9B   /   Repeated prompts", x=.07, ha="left", weight="bold")
     fig.tight_layout()
-
-    out_path = CHARTS_DIR / "exp2_prefill_prefix_cache.png"
-    fig.savefig(out_path, dpi=150)
+    path = CHARTS_DIR / "exp2_prefill_prefix_cache.png"
+    fig.savefig(path, dpi=150)
     plt.close(fig)
-    return out_path
+    return path
 
 
 def plot_sim_128gpu_national() -> Path:
@@ -312,12 +273,8 @@ def plot_exp4_finops_and_failover() -> Path:
 
 
 def main() -> None:
-    generated = []
-    if (ROOT / "sim" / "results" / "c500_calibration.json").exists():
-        generated.append(plot_exp1_c500_vs_a100())
-    if (ROOT / "sim" / "results" / "c500_prefill_prefix.json").exists():
-        generated.append(plot_exp2_prefill_prefix_cache())
-    if (ROOT / "sim" / "results" / "sim_128gpu_national.json").exists():
+    generated = [plot_exp1_c500_vs_a100(), plot_exp2_prefill_prefix_cache()]
+    if (ROOT / "sim" / "results" / "national_128gpu_comparison.json").exists():
         generated.append(plot_sim_128gpu_national())
     generated.append(plot_exp3_colocation())
     generated.append(plot_exp4_finops_and_failover())

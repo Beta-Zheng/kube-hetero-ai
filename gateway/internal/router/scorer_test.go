@@ -253,3 +253,31 @@ func TestRoundRobinIgnoresSnapshotOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestOmitOneRoutingFactor(t *testing.T) {
+	b := sampleBackends()[1]
+	b.RTTMs = 10
+	b.Waiting, b.Running = 2, 1
+	b.KVCacheUsagePerc = 0.85
+	b.Endpoint.GPUModel = "NVIDIA-A100-80G"
+	req := RouteRequest{PromptTokens: 1000, PrefixTokens: 500}
+	base := NewScorer().computeCost(b, req, true)
+	for factor, want := range map[string]float64{"": 0, "rtt": 12, "queue": 54, "kv": 25, "price": 18, "prefix": -25} {
+		s, err := NewScorerWithout(factor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delta := base - s.computeCost(b, req, true)
+		if delta-want > 1e-6 || want-delta > 1e-6 {
+			t.Errorf("%s: got %f want %f", factor, delta, want)
+		}
+		blocked := b
+		blocked.Healthy = false
+		if _, err := s.Select([]BackendState{blocked}, req); err != ErrNoEligibleBackend {
+			t.Fatalf("%s bypassed health check", factor)
+		}
+	}
+	if _, err := NewScorerWithout("invalid"); err == nil {
+		t.Fatal("invalid factor accepted")
+	}
+}

@@ -38,11 +38,26 @@ type RouteDecision struct {
 
 // rrCounter 用原子自增实现轮询。读写 prefixMap 时必须持有 prefixMu。
 type Scorer struct {
+	omitted    string
 	rrCounter  atomic.Uint64
 	prefixMu   sync.RWMutex
 	prefixMap  map[string]string
 	unitPrices map[string]float64
 }
+
+// 每次对照只移除一个评分项，健康、模型和显存筛选始终执行。
+func NewScorerWithout(factor string) (*Scorer, error) {
+	s := NewScorer()
+	switch factor {
+	case "", "rtt", "queue", "kv", "price", "prefix":
+		s.omitted = factor
+	default:
+		return nil, fmt.Errorf("invalid ROUTING_OMIT_FACTOR %q", factor)
+	}
+	return s, nil
+}
+
+func (s *Scorer) OmittedFactor() string { return s.omitted }
 
 // 未列出的 GPU 型号在 computeCost 中回退到单价 1.0。
 func NewScorer() *Scorer {
@@ -179,7 +194,21 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 		prefillMsPerTok = 0.05
 	}
 
-	queueDelay := float64(b.Waiting+b.Running)*estTPOT + float64(req.PromptTokens)*prefillMsPerTok
+	queueDelay := float64(b.Waiting+b.Running) * estTPOT
+	// 排队等待与当前请求的预填充分开，关闭队列项时保留异构硬件的预填充差异。
+	switch s.omitted {
+	case "rtt":
+		w1 = 0
+	case "queue":
+		queueDelay = 0
+	case "kv":
+		w3 = 0
+	case "price":
+		w4 = 0
+	case "prefix":
+		w5 = 0
+	}
+	queueDelay += float64(req.PromptTokens) * prefillMsPerTok
 	// KV 缓存超过 75% 才计入惩罚，且用平方放大拥堵节点的代价。
 	kvExcess := math.Max(0, b.KVCacheUsagePerc-0.75)
 	unitCost := s.unitPrices[b.Endpoint.GPUModel]

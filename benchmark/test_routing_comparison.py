@@ -72,3 +72,26 @@ def test_reject_mismatched_comparisons():
     reports[1]["checks_passed"] = False
     with pytest.raises(ValueError, match="incomplete run"):
         compare(reports)
+
+
+def test_mixed_trace():
+    from run_routing_comparison import trace_for
+
+    args = SimpleNamespace(requests=100, prefixes=3, repeats=300, short_repeats=10, tokens=16, model="demo")
+    trace = trace_for(args)
+    assert trace == trace_for(args)
+    assert sum(k == "short" for k, _ in trace) == 70
+    assert [i for k, i in trace if k == "long"] == [0, 1, 2] * 10
+    assert len(payload(args, 0, "short")["messages"][0]["content"]) < len(
+        payload(args, 0, "long")["messages"][0]["content"])
+
+
+def test_ablation_requires_baseline_and_unique_factor():
+    reports = [dict(settings=dict(policy="auto", omit=factor, requests=1), nodes={}, checks_passed=True,
+                    rows=[dict(index=0, due_ms=0, prefix=0, prompt_tokens=20, output_tokens=10)], summary={})
+               for factor in ("", "prefix", "queue")]
+    assert set(compare(reports)) == {"auto", "auto-prefix", "auto-queue"}
+    with pytest.raises(ValueError):
+        compare(reports[1:])
+    with pytest.raises(ValueError):
+        compare(reports + reports[:1])

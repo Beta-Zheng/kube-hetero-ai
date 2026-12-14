@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -20,6 +21,13 @@ import (
 
 func main() {
 	cfg := config.Load()
+	scorer, err := router.NewScorerWithout(os.Getenv("ROUTING_OMIT_FACTOR"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if scorer.OmittedFactor() != "" {
+		log.Printf("auto routing experiment: omitted factor %s", scorer.OmittedFactor())
+	}
 	if cfg.PostgresDSN == "" {
 		log.Fatal("POSTGRES_DSN environment variable is required")
 	}
@@ -55,7 +63,6 @@ func main() {
 	// 预先为已配置后端初始化零值计数器序列，使 Grafana 在首条请求前呈现 0 基线而非 "No data"。
 	proxy.PrimeMetrics(cfg.Backends)
 
-	scorer := router.NewScorer()
 	handler := proxy.NewHandler(cfg, registry, scorer, redisMeter, ledger)
 
 	gin.SetMode(gin.ReleaseMode)
