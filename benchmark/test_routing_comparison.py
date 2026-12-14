@@ -22,6 +22,7 @@ def test_eligible_nodes_and_prefix_trace():
 def test_cache_reporting_is_independent_of_routing():
     rows = [dict(node="a", prefix=1, sent_ms=i, output_tokens=20, ttft_ms=i,
                  cached_tokens=None, error=None) for i in range(2)]
+    assert summarize(rows, 2, None)["usd_per_million_output_tokens"] is None
     missing = summarize(rows, 2, 3.6)
     assert missing["same_node"] == 1
     assert missing["requests_with_cached_tokens"] is None

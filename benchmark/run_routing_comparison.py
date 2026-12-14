@@ -125,7 +125,7 @@ def summarize(rows, elapsed, hourly):
         "ttft_ms": {f"p{p}": samples[math.ceil(p * len(samples) / 100) - 1] if samples else None
                     for p in (50, 95, 99)},
         "elapsed_s": elapsed, "output_tokens_per_s": output / elapsed,
-        "usd_per_million_output_tokens": hourly * elapsed / 3600 * 1e6 / output if output else None,
+        "usd_per_million_output_tokens": hourly * elapsed / 3600 * 1e6 / output if output and hourly is not None else None,
         "repeated_prefixes": repeats, "same_node": same,
         "cache_samples": len(cached), "requests_with_cached_tokens": sum(n > 0 for n in cached) if cached else None,
         "reported_cached_tokens": sum(cached) if cached else None,
@@ -260,7 +260,7 @@ def main():
     parser.add_argument("--engine", required=True)
     parser.add_argument("--policy", required=True, choices=("auto", "round-robin", "least-conn"))
     parser.add_argument("--cache", required=True, choices=("cold", "warm"))
-    parser.add_argument("--hourly", required=True, type=float, help="USD/hour for all allocated nodes")
+    parser.add_argument("--hourly", type=float, help="USD/hour for all allocated nodes")
     parser.add_argument("--requests", type=int, default=32)
     parser.add_argument("--prefixes", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=128)
@@ -279,7 +279,7 @@ def main():
     if args.out.exists() or args.requests <= args.prefixes:
         parser.error("use a new output file and more requests than prefixes")
     if any(not math.isfinite(x) or x <= 0 for x in (
-            args.hourly, args.prefixes, args.repeats, args.tokens, args.rate, args.concurrency)):
+            args.hourly if args.hourly is not None else 1, args.prefixes, args.repeats, args.tokens, args.rate, args.concurrency)):
         parser.error("all numeric parameters must be positive and finite")
     result = asyncio.run(run(args))
     with args.out.open("x", encoding="utf-8") as out:
