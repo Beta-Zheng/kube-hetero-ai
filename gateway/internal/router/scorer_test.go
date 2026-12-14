@@ -281,3 +281,14 @@ func TestOmitOneRoutingFactor(t *testing.T) {
 		t.Fatal("invalid factor accepted")
 	}
 }
+
+func TestScorerUsesCalibratedQwen4A100Profile(t *testing.T) {
+	tpot, prefill := estimateLatencies("nvidia", "Qwen4-35B-A3B-AWQ")
+	if tpot != 11.0 || prefill != 0.062 {
+		t.Fatalf("got (%v, %v), want (11.0, 0.062)", tpot, prefill)
+	}
+	tpotDef, prefillDef := estimateLatencies("nvidia", "Qwen3.5-9B")
+	if tpotDef != 18.0 || prefillDef != 0.05 {
+		t.Fatalf("got (%v, %v), want (18.0, 0.05)", tpotDef, prefillDef)
+	}
+}

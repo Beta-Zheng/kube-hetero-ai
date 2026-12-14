@@ -186,13 +186,7 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 		w1, w2, w3, w4, w5 = 0.12, 1.2, 2000.0, 8.0, 120.0
 	}
 
-	// 按厂商使用不同的 TPOT/prefill 经验值，使异构硬件的队列时延估计更贴近实际。
-	estTPOT := 26.0
-	prefillMsPerTok := 0.09
-	if strings.EqualFold(b.Endpoint.Vendor, "nvidia") {
-		estTPOT = 18.0
-		prefillMsPerTok = 0.05
-	}
+	estTPOT, prefillMsPerTok := estimateLatencies(b.Endpoint.Vendor, req.Model)
 
 	queueDelay := float64(b.Waiting+b.Running) * estTPOT
 	// 排队等待与当前请求的预填充分开，关闭队列项时保留异构硬件的预填充差异。
@@ -223,6 +217,18 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 	}
 
 	return w1*b.RTTMs + w2*queueDelay + w3*(kvExcess*kvExcess) + w4*unitCost - hitBonus
+}
+
+// estimateLatencies 返回节点估算的单步解码耗时（ms/tok）与预填充斜率（ms/tok）。
+// NVIDIA Qwen4-35B-A3B 取自 A100-80GB CUDA Graphs 实测（c=16 TPOT ~11.0ms，4K-30K Prefill 斜率 0.062ms/tok）。
+func estimateLatencies(vendor, model string) (tpotMs, prefillMsPerTok float64) {
+	if strings.EqualFold(vendor, "nvidia") {
+		if strings.Contains(strings.ToLower(model), "35b") {
+			return 11.0, 0.062
+		}
+		return 18.0, 0.05
+	}
+	return 26.0, 0.09
 }
 
 // FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。
