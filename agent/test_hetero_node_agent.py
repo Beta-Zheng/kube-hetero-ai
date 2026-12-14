@@ -18,7 +18,7 @@ from pathlib import Path
 AGENT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(AGENT_DIR))
 
-_BASE_ENV = {"AGENT_MODE": "mock", "NODE_ID": "test-slot", "DEFAULT_SLOT_MODE": "online"}
+_BASE_ENV = {"AGENT_MODE": "mock", "NODE_ID": "test-slot", "DEFAULT_SLOT_MODE": "online", "UPSTREAM_VLLM_URL": ""}
 
 
 def _load_agent(**env_overrides):
@@ -240,3 +240,56 @@ def test_sync_upstream_vllm_metrics_supports_v1_kv_cache_name():
     ])
     mod._sync_upstream_vllm_metrics(prom_mixed)
     assert mod.VLLM_KV_USAGE.labels(*labels)._value.get() == 0.64
+
+
+def test_proxy_metrics_do_not_mix_hardware_and_engine_samples(monkeypatch):
+    import httpx
+    import math
+
+    mod = _load_agent(SERVED_MODELS="qwen", UPSTREAM_VLLM_URL="http://engine")
+    labels = (mod.cfg.node_id, mod.cfg.gpu_model, "qwen")
+    calls = []
+
+    def upstream(req):
+        calls.append(req.url.path)
+        if req.url.path == "/metrics":
+            if calls.count("/metrics") > 1:
+                return httpx.Response(503)
+            return httpx.Response(200, text='vllm:kv_cache_usage_perc{model="test model"} 0.84 123456\\n')
+        return httpx.Response(200, json={})
+
+    with _client(mod) as client:
+        async def fetch(url, **kwargs):
+            req = httpx.Request("GET", url)
+            response = upstream(req)
+            response.request = req
+            return response
+
+        monkeypatch.setattr(mod.upstream_client, "get", fetch)
+        assert client.get("/health").json()["proxy_enabled"]
+        assert "/metrics" not in calls
+        assert client.get("/metrics").status_code == 200
+        assert calls.count("/metrics") == 1
+        mod.refresh_metrics()
+        kv = mod.VLLM_KV_USAGE.labels(*labels)
+        assert kv._value.get() == 0.84
+        for invalid in ("", "NaN", "+Inf", "-1", "1.1"):
+            mod._sync_upstream_vllm_metrics("vllm:kv_cache_usage_perc " + invalid)
+            assert math.isnan(kv._value.get())
+        mod._sync_upstream_vllm_metrics("vllm:kv_cache_usage_perc 0")
+        assert kv._value.get() == 0
+        assert client.get("/metrics").status_code == 503
+        health = client.get("/health")
+        assert health.status_code == 200 and health.json()["ready"]
+
+
+def test_hardware_fallback_is_marked_as_simulated(monkeypatch):
+    mod = _load_agent(AGENT_MODE="metax", UPSTREAM_VLLM_URL="")
+
+    def unavailable(*args, **kwargs):
+        raise OSError("mx-smi unavailable")
+
+    monkeypatch.setattr(mod.subprocess, "check_output", unavailable)
+    assert mod.refresh_metrics().simulated
+    labels = (mod.cfg.node_id, mod.cfg.gpu_model, mod.cfg.vendor, mod.cfg.mode)
+    assert mod.HETERO_GPU_REAL.labels(*labels)._value.get() == 0

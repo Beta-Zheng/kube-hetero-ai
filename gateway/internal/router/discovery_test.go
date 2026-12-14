@@ -234,16 +234,31 @@ vllm:kv_cache_usage_perc{model_name="bad"} NaN
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
-			fmt.Fprint(w, `{"slot_mode":"online","ready":true,"served_models":["qwen"]}`)
+			fmt.Fprint(w, `{"mode":"metax","proxy_enabled":true,"slot_mode":"online","ready":true,"served_models":["qwen"]}`)
 			return
 		}
-		fmt.Fprint(w, "vllm:kv_cache_usage_perc{model_name=\"qwen\"} 0.85\n")
+		fmt.Fprint(w, "hetero_gpu_sample_real 1\nvllm:kv_cache_usage_perc{model_name=\"qwen\"} 0.85\n")
 	}))
 	defer srv.Close()
 
 	reg := NewDiscoveryRegistry([]config.BackendEndpoint{{NodeID: "n1", URL: srv.URL}}, time.Hour)
 	reg.PollAll(context.Background())
-	if got := reg.Snapshot()[0].KVCacheUsagePerc; got != 0.85 {
+	if got := reg.Snapshot()[0]; got.KVCacheUsagePerc != 0.85 || !got.KVObserved || !got.RealGPU {
 		t.Fatalf("KVCacheUsagePerc = %v, want 0.85", got)
+	}
+}
+
+func TestTelemetryDistinguishesZeroFromMissing(t *testing.T) {
+	for _, name := range []string{"vllm:kv_cache_usage_perc", "vllm_kv_cache_usage_perc", "vllm:gpu_cache_usage_perc", "vllm_gpu_cache_usage_perc"} {
+		m := parsePrometheusMetrics(name + "{model=\"test model\"} 0 123456789\nhetero_gpu_sample_real 1")
+		if !m.kvObserved || !m.realGPU || m.kvUsage != 0 {
+			t.Fatalf("%s: %+v", name, m)
+		}
+	}
+	for _, bad := range []string{"NaN", "-1", "1.5", "+Inf", "bad"} {
+		m := parsePrometheusMetrics("vllm:kv_cache_usage_perc " + bad)
+		if m.kvObserved || m.realGPU {
+			t.Fatal(m)
+		}
 	}
 }

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import logging
 import os
 import re
@@ -198,6 +199,7 @@ class HardwareSample:
     mem_used_bytes: float
     mem_total_bytes: float
     power_watts: float
+    simulated: bool = False
 
 
 class BaseHardwareCollector:
@@ -230,9 +232,9 @@ class MockCollector(BaseHardwareCollector):
         # 离线时完全不占用算力，仅保留总量信息；休眠时保留极低利用率与
         # 固定的基础显存（模拟常驻权重），避免指标出现突变式的零值。
         if state.slot_mode == "offline":
-            return HardwareSample(0.0, 0.0, total_bytes, 35.0)
+            return HardwareSample(0.0, 0.0, total_bytes, 35.0, simulated=True)
         if state.slot_mode == "sleeping":
-            return HardwareSample(0.02, 1.5 * GIB, total_bytes, 45.0)
+            return HardwareSample(0.02, 1.5 * GIB, total_bytes, 45.0, simulated=True)
 
         # 权重占用按显存的 35% 估算，但封顶 20GB，防止大显存卡失真。
         base_weights_gb = min(cfg.vram_total_gb * 0.35, 20.0)
@@ -252,7 +254,7 @@ class MockCollector(BaseHardwareCollector):
         # 利用率线性增长（210W 为满载增量）。
         util = min(0.99, 0.08 + state.active_requests * 0.14 + state.injected_waiting * 0.03)
         power = cfg.base_power_watts + util * 210.0
-        return HardwareSample(util, mem_used, total_bytes, power)
+        return HardwareSample(util, mem_used, total_bytes, power, simulated=True)
 
 
 class NvidiaCollector(BaseHardwareCollector):
@@ -402,6 +404,7 @@ HETERO_GPU_UTIL = Gauge("hetero_gpu_util_ratio", "Normalized GPU utilization [0-
 HETERO_MEM_USED = Gauge("hetero_gpu_mem_used_bytes", "Used GPU memory in bytes", NODE_LABELS)
 HETERO_MEM_TOTAL = Gauge("hetero_gpu_mem_total_bytes", "Total GPU memory in bytes", NODE_LABELS)
 HETERO_POWER_WATTS = Gauge("hetero_gpu_power_watts", "GPU power draw in watts", NODE_LABELS)
+HETERO_GPU_REAL = Gauge("hetero_gpu_sample_real", "Hardware sample from a device collector", NODE_LABELS)
 HETERO_NODE_RTT_MS = Gauge("hetero_node_rtt_ms", "Configured mock RTT in ms", NODE_LABELS)
 STAGE_DOWNLOAD_SECONDS = Gauge("stage_download_seconds", "Drive to NVMe warm-up duration", NODE_LABELS)
 ENGINE_LOAD_SECONDS = Gauge("engine_load_seconds", "Inference engine startup duration", NODE_LABELS)
@@ -442,6 +445,7 @@ _sample_lock: Optional[asyncio.Lock] = None
 def _apply_hardware_sample(sample: HardwareSample) -> HardwareSample:
     """将硬件采样快照写入节点级 Prometheus 仪表。"""
     n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
+    HETERO_GPU_REAL.labels(*n_labels).set(int(not sample.simulated and cfg.mode != "mock"))
     HETERO_GPU_UTIL.labels(*n_labels).set(sample.util_ratio)
     HETERO_MEM_USED.labels(*n_labels).set(sample.mem_used_bytes)
     HETERO_MEM_TOTAL.labels(*n_labels).set(sample.mem_total_bytes)
@@ -456,6 +460,10 @@ def _apply_state_metrics() -> None:
     n_labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
     if cfg.mode == "mock":
         HETERO_NODE_RTT_MS.labels(*n_labels).set(state.sim_rtt_ms)
+
+    # 代理模式只使用上游样本，后台硬件轮询不得覆盖正在上报的负载。
+    if cfg.upstream_vllm_url:
+        return
 
     # KV 比例与 MockCollector 使用同一套估算规则，确保指标之间自洽。
     kv_ratio = (
@@ -537,19 +545,22 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
     """
     running_total = 0.0
     waiting_max = 0.0
-    kv_max = 0.0
+    kv_max = None
     for line in prom_text.splitlines():
         line = line.strip()
         # 跳过空行与 "# HELP / # TYPE" 注释行。
         if not line or line.startswith("#"):
             continue
-        parts = line.split()
-        if len(parts) < 2:
+        # 样本值后可能附带时间戳，标签值中也可能包含空格。
+        parts = line.rsplit("}", 1)[-1].split() if "{" in line else line.split()[1:]
+        if not parts:
             continue
         # 去掉标签部分（"{...}"），只保留指标名用于匹配。
-        metric_name = parts[0].split("{", 1)[0]
+        metric_name = line.split()[0].split("{", 1)[0]
         try:
-            val = float(parts[-1])
+            val = float(parts[0])
+            if not math.isfinite(val) or val < 0:
+                continue
         except ValueError:
             continue
         # running 取求和：多行累加得到节点总并发数；waiting 与 KV 比例取
@@ -565,25 +576,19 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
             "vllm:kv_cache_usage_perc",
             "vllm_kv_cache_usage_perc",
         ):
-            kv_max = max(kv_max, val)
+            if val <= 1:
+                kv_max = max(kv_max or 0.0, val)
 
     # 与 refresh_metrics 一致，把节点级聚合值写到每个模型标签上。
     for model in cfg.served_models:
         m_labels = (cfg.node_id, cfg.gpu_model, model)
         VLLM_RUNNING.labels(*m_labels).set(running_total)
         VLLM_WAITING.labels(*m_labels).set(waiting_max)
-        VLLM_KV_USAGE.labels(*m_labels).set(kv_max)
+        VLLM_KV_USAGE.labels(*m_labels).set(kv_max if kv_max is not None else math.nan)
 
 
 async def _refresh_upstream_state() -> bool:
-    """在代理模式下探测上游 vLLM 的健康状态、模型列表与指标。
-
-    :return: ``True`` 表示未配置代理或上游可用；``False`` 表示探测失败，
-        调用方（如 ``/health``）应据此返回 503。
-
-    副作用：成功时用上游模型列表覆盖 ``cfg.served_models``，并用上游指标
-    刷新 vLLM Gauge；每一步都设短超时，避免拖慢健康检查。
-    """
+    """探测失败只影响就绪状态，存活探针仍返回 200。"""
     if not cfg.upstream_vllm_url or upstream_client is None:
         return True
     try:
@@ -597,13 +602,10 @@ async def _refresh_upstream_state() -> bool:
             # 仅在上游确实返回模型时才覆盖，避免空列表误清空本地服务列表。
             if models:
                 cfg.served_models = models
-        met_resp = await upstream_client.get(f"{cfg.upstream_vllm_url}/metrics", timeout=2.5)
-        if met_resp.status_code == 200:
-            _sync_upstream_vllm_metrics(met_resp.text)
         return True
     except Exception as exc:
         # 网络抖动等异常一律视为上游不可用，并记录告警便于排查。
-        logger.warning("upstream vLLM health/metrics probe failed: %s", exc)
+        logger.warning("upstream vLLM health probe failed: %s", exc)
         return False
 
 
@@ -751,6 +753,7 @@ async def health() -> JSONResponse:
         "status": "ok",
         "node_id": cfg.node_id,
         "mode": cfg.mode,
+        "proxy_enabled": bool(cfg.upstream_vllm_url),
         "slot_mode": state.slot_mode,
         "ready": ready,
         "gpu_model": cfg.gpu_model,
@@ -789,7 +792,16 @@ async def metrics() -> Response:
     """
     await refresh_metrics_async()
     if cfg.upstream_vllm_url:
-        await _refresh_upstream_state()
+        # 网关并行请求 /health 和 /metrics，只有后者触发上游指标抓取。
+        if upstream_client is None:
+            raise HTTPException(status_code=503, detail="upstream client unavailable")
+        try:
+            resp = await upstream_client.get(f"{cfg.upstream_vllm_url}/metrics", timeout=2.5)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.warning("upstream metrics unavailable: %s", exc)
+            raise HTTPException(status_code=503, detail="upstream metrics unavailable") from exc
+        _sync_upstream_vllm_metrics(resp.text)
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

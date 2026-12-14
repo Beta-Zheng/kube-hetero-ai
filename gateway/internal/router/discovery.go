@@ -64,6 +64,8 @@ type BackendState struct {
 	TCPRTTMs            float64                    `json:"tcp_rtt_ms,omitempty"`
 	Running             int                        `json:"running"`
 	Waiting             int                        `json:"waiting"`
+	RealGPU             bool                       `json:"real_gpu"`
+	KVObserved          bool                       `json:"kv_observed"`
 	KVCacheUsagePerc    float64                    `json:"kv_cache_usage_perc"`
 	Ready               bool                       `json:"ready"`
 	ServedModels        []string                   `json:"served_models"`
@@ -120,6 +122,7 @@ func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) {
 	defer r.mu.Unlock()
 	if existing, ok := r.backends[ep.NodeID]; ok {
 		if existing.Endpoint.URL != ep.URL {
+			existing.RealGPU, existing.KVObserved = false, false
 			existing.RTTSource, existing.RTTMs, existing.ProbeMs, existing.TCPRTTMs = "", 100, 0, 0
 		}
 		existing.Endpoint = ep
@@ -196,6 +199,7 @@ func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 	}
 	b.Healthy = false
 	b.ConsecutiveFailures++
+	b.RealGPU, b.KVObserved = false, false
 	b.LastError = reason
 	b.LastUpdated = time.Now()
 	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(0)
@@ -203,11 +207,12 @@ func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
 
 // healthPayload 是节点 agent /health 端点的响应结构。
 type healthPayload struct {
-	Mode        string                     `json:"mode"`
-	Deployments map[string]ModelDeployment `json:"model_deployments"`
-	Status      string                     `json:"status"`
-	NodeID      string                     `json:"node_id"`
-	SlotMode    string                     `json:"slot_mode"`
+	ProxyEnabled bool                       `json:"proxy_enabled"`
+	Mode         string                     `json:"mode"`
+	Deployments  map[string]ModelDeployment `json:"model_deployments"`
+	Status       string                     `json:"status"`
+	NodeID       string                     `json:"node_id"`
+	SlotMode     string                     `json:"slot_mode"`
 	// Ready is the agent's own verdict on "can serve now" (slot online and upstream vLLM ready).
 	// /health is liveness and returns 200 regardless, so routability must come from the body.
 	// A pointer keeps agents that predate the field routable.
@@ -260,7 +265,6 @@ func (r *DiscoveryRegistry) observeUnavailable(ep config.BackendEndpoint, h heal
 }
 
 // 远端节点的两次 HTTP 往返可以重叠。返回前必须回收本轮指标请求。
-
 func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
 	ctx, cancel := context.WithCancel(ctx)
 	var mBody []byte
@@ -337,6 +341,8 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	b.Running = int(parsed.running)
 	b.Waiting = int(parsed.waiting)
 	b.KVCacheUsagePerc = parsed.kvUsage
+	b.KVObserved = hp.ProxyEnabled && parsed.kvObserved
+	b.RealGPU = parsed.realGPU && (hp.Mode == "nvidia" || hp.Mode == "metax")
 	b.ServedModels = hp.ServedModels
 	b.Deployments = hp.Deployments
 	// 只有 online 且 ready 为 true 的槽位才可承接在线推理；探测成功即清零连续失败计数。
@@ -382,6 +388,7 @@ func (r *DiscoveryRegistry) recordFailure(ep config.BackendEndpoint, reason stri
 		return
 	}
 	b.ConsecutiveFailures++
+	b.RealGPU, b.KVObserved = false, false
 	b.LastError = reason
 	b.LastUpdated = time.Now()
 	if b.ConsecutiveFailures >= 2 {
@@ -399,6 +406,8 @@ type scrapedMetrics struct {
 	running       float64
 	waiting       float64
 	kvUsage       float64
+	kvObserved    bool
+	realGPU       bool
 }
 
 // parsePrometheusMetrics 手工解析 Prometheus 文本格式，只提取已知指标名。
@@ -419,11 +428,22 @@ func parsePrometheusMetrics(text string) scrapedMetrics {
 		if idx := strings.IndexByte(metricName, '{'); idx != -1 {
 			metricName = metricName[:idx]
 		}
-		val, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		// Prometheus 样本值后可带时间戳，标签内也可能有空格。
+		value := fields[1]
+		if end := strings.LastIndexByte(line, '}'); end >= 0 {
+			tail := strings.Fields(line[end+1:])
+			if len(tail) == 0 {
+				continue
+			}
+			value = tail[0]
+		}
+		val, err := strconv.ParseFloat(value, 64)
 		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 			continue
 		}
 		switch metricName {
+		case "hetero_gpu_sample_real":
+			out.realGPU = val == 1
 		case "hetero_gpu_util_ratio":
 			out.gpuUtil = val
 		case "hetero_gpu_mem_used_bytes":
@@ -439,7 +459,11 @@ func parsePrometheusMetrics(text string) scrapedMetrics {
 				out.waiting = val
 			}
 		// vLLM V1 将 KV 缓存使用率改名为 kv_cache_usage_perc，需同时兼容旧名。
-		case "vllm:gpu_cache_usage_perc", "vllm:kv_cache_usage_perc":
+		case "vllm:gpu_cache_usage_perc", "vllm:kv_cache_usage_perc", "vllm_gpu_cache_usage_perc", "vllm_kv_cache_usage_perc":
+			if val < 0 || val > 1 {
+				continue
+			}
+			out.kvObserved = true
 			if val > out.kvUsage {
 				out.kvUsage = val
 			}

@@ -34,6 +34,8 @@ type RouteScore struct {
 	RTTMs          float64 `json:"rtt_ms"`
 	Running        int     `json:"running"`
 	Waiting        int     `json:"waiting"`
+	RealGPU        bool    `json:"real_gpu"`
+	KVObserved     bool    `json:"kv_observed"`
 	KVUsage        float64 `json:"kv_usage"`
 	RTT            float64 `json:"rtt"`
 	Queue          float64 `json:"queue"`
@@ -45,7 +47,8 @@ type RouteScore struct {
 }
 
 func telemetry(b BackendState) RouteScore {
-	return RouteScore{Node: b.Endpoint.NodeID, Source: b.RTTSource, RTTMs: b.RTTMs, Running: b.Running, Waiting: b.Waiting, KVUsage: b.KVCacheUsagePerc}
+	return RouteScore{Node: b.Endpoint.NodeID, Source: b.RTTSource, RTTMs: b.RTTMs, Running: b.Running, Waiting: b.Waiting,
+		RealGPU: b.RealGPU, KVObserved: b.KVObserved, KVUsage: b.KVCacheUsagePerc}
 }
 
 func baselineDecision(nodes []BackendState, policy string) RouteDecision {
