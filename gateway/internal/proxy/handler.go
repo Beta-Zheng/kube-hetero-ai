@@ -154,7 +154,11 @@ func (h *Handler) ListModels(c *gin.Context) {
 
 // AdminBackends 输出注册中心的实时后端状态与遥测数据，供运维排查。
 func (h *Handler) AdminBackends(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"backends": h.registry.Snapshot(), "omitted_factor": h.scorer.OmittedFactor()})
+	body := gin.H{"backends": h.registry.Snapshot()}
+	if factor := h.scorer.OmittedFactor(); factor != "" {
+		body["omitted_factor"] = factor
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 // AdminRegisterNode 注册或更新一个远端异构节点 agent 的地址。

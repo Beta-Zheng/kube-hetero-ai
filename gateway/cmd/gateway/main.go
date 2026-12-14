@@ -5,7 +5,6 @@ import (
 	"context"
 	"log"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -21,7 +20,7 @@ import (
 
 func main() {
 	cfg := config.Load()
-	scorer, err := router.NewScorerWithout(os.Getenv("ROUTING_OMIT_FACTOR"))
+	scorer, err := router.NewScorerWithout(cfg.RoutingOmitFactor)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -68,11 +68,19 @@ def _load_deployments() -> Dict[str, Dict[str, Any]]:
                 or not all(isinstance(spec.get(k, ""), str) for k in ("quantization", "offload"))):
             logger.warning("Invalid model deployment fields")
             continue
-        deployments[alias] = {
+        entry: Dict[str, Any] = {
             "required_vram_gb": size,
             "quantization": spec.get("quantization", ""),
             "offload": spec.get("offload", ""),
         }
+        for key in ("tpot_ms", "prefill_ms_per_tok"):
+            val = spec.get(key)
+            if val is not None:
+                if type(val) in (int, float) and 0 < val <= sys.float_info.max:
+                    entry[key] = float(val)
+                else:
+                    logger.warning("Invalid %s in MODEL_DEPLOYMENTS for %s", key, alias)
+        deployments[alias] = entry
     return deployments
 
 

@@ -255,26 +255,108 @@ func TestRoundRobinIgnoresSnapshotOrder(t *testing.T) {
 }
 
 func TestOmitOneRoutingFactor(t *testing.T) {
-	b := sampleBackends()[1]
-	b.RTTMs = 10
-	b.Waiting, b.Running = 2, 1
-	b.KVCacheUsagePerc = 0.85
-	b.Endpoint.GPUModel = "NVIDIA-A100-80G"
-	req := RouteRequest{PromptTokens: 1000, PrefixTokens: 500}
-	base := NewScorer().computeCost(b, req, true)
-	for factor, want := range map[string]float64{"": 0, "rtt": 12, "queue": 54, "kv": 25, "price": 18, "prefix": -25} {
-		s, err := NewScorerWithout(factor)
+	// 构造双节点对照，使每个待消融因子单独决定选路，验证关闭该因子后 Select 实际切向另一节点，
+	// 避免把测试耦合到具体权重常量。
+	baseNode := func(id string) BackendState {
+		return BackendState{
+			Endpoint:     config.BackendEndpoint{NodeID: id, Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
+			Healthy:      true,
+			SlotMode:     "online",
+			VRAMTotalGB:  80,
+			RTTMs:        20,
+			ServedModels: []string{"m"},
+		}
+	}
+
+	cases := []struct {
+		factor    string
+		setup     func() ([]BackendState, RouteRequest, string)
+		wantFull  string
+		wantOmit  string
+	}{
+		{
+			factor: "rtt",
+			setup: func() ([]BackendState, RouteRequest, string) {
+				a, b := baseNode("low-rtt"), baseNode("high-rtt-cheaper")
+				a.RTTMs, b.RTTMs = 10, 120
+				a.Endpoint.GPUModel, b.Endpoint.GPUModel = "NVIDIA-A100-80G", "NVIDIA-A100-40G"
+				return []BackendState{a, b}, RouteRequest{Model: "m", PromptTokens: 128}, ""
+			},
+			wantFull: "low-rtt",
+			wantOmit: "high-rtt-cheaper",
+		},
+		{
+			factor: "queue",
+			setup: func() ([]BackendState, RouteRequest, string) {
+				a, b := baseNode("idle"), baseNode("queued-low-rtt")
+				a.RTTMs, b.RTTMs = 30, 20
+				b.Waiting = 5
+				return []BackendState{a, b}, RouteRequest{Model: "m", PromptTokens: 128}, ""
+			},
+			wantFull: "idle",
+			wantOmit: "queued-low-rtt",
+		},
+		{
+			factor: "kv",
+			setup: func() ([]BackendState, RouteRequest, string) {
+				a, b := baseNode("low-kv"), baseNode("high-kv-low-rtt")
+				a.RTTMs, b.RTTMs = 30, 20
+				b.KVCacheUsagePerc = 0.95
+				return []BackendState{a, b}, RouteRequest{Model: "m", PromptTokens: 128}, ""
+			},
+			wantFull: "low-kv",
+			wantOmit: "high-kv-low-rtt",
+		},
+		{
+			factor: "price",
+			setup: func() ([]BackendState, RouteRequest, string) {
+				a, b := baseNode("cheap"), baseNode("expensive-low-rtt")
+				a.Endpoint.GPUModel, b.Endpoint.GPUModel = "NVIDIA-A100-40G", "NVIDIA-A100-80G"
+				a.RTTMs, b.RTTMs = 22, 20
+				return []BackendState{a, b}, RouteRequest{Model: "m", PromptTokens: 128}, ""
+			},
+			wantFull: "cheap",
+			wantOmit: "expensive-low-rtt",
+		},
+		{
+			factor: "prefix",
+			setup: func() ([]BackendState, RouteRequest, string) {
+				a, b := baseNode("cached-owner"), baseNode("fresh-low-rtt")
+				a.RTTMs, b.RTTMs = 30, 20
+				return []BackendState{a, b}, RouteRequest{Model: "m", PromptTokens: 2000, PrefixTokens: 1500, PrefixKey: "k1"}, "cached-owner"
+			},
+			wantFull: "cached-owner",
+			wantOmit: "fresh-low-rtt",
+		},
+	}
+
+	for _, tc := range cases {
+		full := NewScorer()
+		omitted, err := NewScorerWithout("  " + strings.ToUpper(tc.factor) + " ")
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", tc.factor, err)
 		}
-		delta := base - s.computeCost(b, req, true)
-		if delta-want > 1e-6 || want-delta > 1e-6 {
-			t.Errorf("%s: got %f want %f", factor, delta, want)
+		if omitted.OmittedFactor() != tc.factor {
+			t.Fatalf("got normalized factor %q, want %q", omitted.OmittedFactor(), tc.factor)
 		}
-		blocked := b
+		backends, req, owner := tc.setup()
+		if owner != "" {
+			full.RecordPrefixAffinity(req.PrefixKey, owner)
+			omitted.RecordPrefixAffinity(req.PrefixKey, owner)
+		}
+		dFull, err := full.Select(backends, req)
+		if err != nil || dFull.Selected.Endpoint.NodeID != tc.wantFull {
+			t.Fatalf("%s full: got %s (err=%v), want %s", tc.factor, dFull.Selected.Endpoint.NodeID, err, tc.wantFull)
+		}
+		dOmit, err := omitted.Select(backends, req)
+		if err != nil || dOmit.Selected.Endpoint.NodeID != tc.wantOmit {
+			t.Fatalf("%s omitted: got %s (err=%v), want %s", tc.factor, dOmit.Selected.Endpoint.NodeID, err, tc.wantOmit)
+		}
+		// 关闭任意评分项都不允许绕过健康检查。
+		blocked := backends[0]
 		blocked.Healthy = false
-		if _, err := s.Select([]BackendState{blocked}, req); err != ErrNoEligibleBackend {
-			t.Fatalf("%s bypassed health check", factor)
+		if _, err := omitted.Select([]BackendState{blocked}, req); err != ErrNoEligibleBackend {
+			t.Fatalf("%s bypassed health check", tc.factor)
 		}
 	}
 	if _, err := NewScorerWithout("invalid"); err == nil {
@@ -282,13 +364,51 @@ func TestOmitOneRoutingFactor(t *testing.T) {
 	}
 }
 
-func TestScorerUsesCalibratedQwen4A100Profile(t *testing.T) {
-	tpot, prefill := estimateLatencies("nvidia", "Qwen4-35B-A3B-AWQ")
-	if tpot != 11.0 || prefill != 0.062 {
-		t.Fatalf("got (%v, %v), want (11.0, 0.062)", tpot, prefill)
+func TestScorerUsesDeploymentLatencyOverrides(t *testing.T) {
+	// 未声明实测时延时，即使模型名含 35B 也不走 MoE 特判，避免误估稠密 35B 或不同卡型。
+	plainNVIDIA := BackendState{
+		Endpoint: config.BackendEndpoint{NodeID: "n1", Vendor: "NVIDIA", GPUModel: "NVIDIA-L4-24G"},
 	}
-	tpotDef, prefillDef := estimateLatencies("nvidia", "Qwen3.5-9B")
-	if tpotDef != 18.0 || prefillDef != 0.05 {
-		t.Fatalf("got (%v, %v), want (18.0, 0.05)", tpotDef, prefillDef)
+	if tpot, prefill := estimateLatencies(plainNVIDIA, "Dense-35B-BF16"); tpot != 18.0 || prefill != 0.05 {
+		t.Fatalf("undeclared 35B on NVIDIA got (%v, %v), want fallback (18.0, 0.05)", tpot, prefill)
+	}
+	plainMetaX := BackendState{
+		Endpoint: config.BackendEndpoint{NodeID: "m1", Vendor: "MetaX", GPUModel: "MetaX-C500-64G"},
+	}
+	if tpot, prefill := estimateLatencies(plainMetaX, "Qwen4-35B-A3B"); tpot != 26.0 || prefill != 0.09 {
+		t.Fatalf("undeclared 35B on MetaX got (%v, %v), want fallback (26.0, 0.09)", tpot, prefill)
+	}
+
+	// 同厂商、同模型名、不同卡型通过 MODEL_DEPLOYMENTS 上报各自实测 TPOT 后，Select 应优先选实测更快的卡。
+	fastA100 := BackendState{
+		Endpoint:     config.BackendEndpoint{NodeID: "a100-cudagraph", Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
+		Healthy:      true,
+		SlotMode:     "online",
+		VRAMTotalGB:  80,
+		RTTMs:        20,
+		Waiting:      4,
+		ServedModels: []string{"Qwen4-35B-A3B-AWQ"},
+		Deployments:  map[string]ModelDeployment{"Qwen4-35B-A3B-AWQ": {RequiredVRAMGB: 36, TPOTMs: 11.0, PrefillMsPerTok: 0.062}},
+	}
+	slowEager := BackendState{
+		Endpoint:     config.BackendEndpoint{NodeID: "a100-eager", Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
+		Healthy:      true,
+		SlotMode:     "online",
+		VRAMTotalGB:  80,
+		RTTMs:        20,
+		Waiting:      4,
+		ServedModels: []string{"Qwen4-35B-A3B-AWQ"},
+		Deployments:  map[string]ModelDeployment{"Qwen4-35B-A3B-AWQ": {RequiredVRAMGB: 36, TPOTMs: 115.0, PrefillMsPerTok: 0.062}},
+	}
+	dec, err := NewScorer().Select([]BackendState{slowEager, fastA100}, RouteRequest{Model: "Qwen4-35B-A3B-AWQ", PromptTokens: 512})
+	if err != nil || dec.Selected.Endpoint.NodeID != "a100-cudagraph" {
+		t.Fatalf("expected faster calibrated deployment, got %s (err=%v)", dec.Selected.Endpoint.NodeID, err)
+	}
+
+	// 非法/非正值覆盖必须安全回退。
+	bad := plainNVIDIA
+	bad.Deployments = map[string]ModelDeployment{"m": {RequiredVRAMGB: 16, TPOTMs: -1, PrefillMsPerTok: 0}}
+	if tpot, prefill := estimateLatencies(bad, "m"); tpot != 18.0 || prefill != 0.05 {
+		t.Fatalf("invalid override got (%v, %v), want fallback (18.0, 0.05)", tpot, prefill)
 	}
 }

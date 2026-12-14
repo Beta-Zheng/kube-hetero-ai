@@ -48,9 +48,10 @@ type Scorer struct {
 // 每次对照只移除一个评分项，健康、模型和显存筛选始终执行。
 func NewScorerWithout(factor string) (*Scorer, error) {
 	s := NewScorer()
-	switch factor {
+	norm := strings.ToLower(strings.TrimSpace(factor))
+	switch norm {
 	case "", "rtt", "queue", "kv", "price", "prefix":
-		s.omitted = factor
+		s.omitted = norm
 	default:
 		return nil, fmt.Errorf("invalid ROUTING_OMIT_FACTOR %q", factor)
 	}
@@ -186,15 +187,16 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 		w1, w2, w3, w4, w5 = 0.12, 1.2, 2000.0, 8.0, 120.0
 	}
 
-	estTPOT, prefillMsPerTok := estimateLatencies(b.Endpoint.Vendor, req.Model)
+	estTPOT, prefillMsPerTok := estimateLatencies(b, req.Model)
 
-	queueDelay := float64(b.Waiting+b.Running) * estTPOT
-	// 排队等待与当前请求的预填充分开，关闭队列项时保留异构硬件的预填充差异。
+	waitDelay := float64(b.Waiting+b.Running) * estTPOT
+	prefillDelay := float64(req.PromptTokens) * prefillMsPerTok
+	// 排队等待与当前请求的预填充拆开；关闭 queue 仅忽略排队等待，保留异构硬件本身的预填充耗时差异。
 	switch s.omitted {
 	case "rtt":
 		w1 = 0
 	case "queue":
-		queueDelay = 0
+		waitDelay = 0
 	case "kv":
 		w3 = 0
 	case "price":
@@ -202,7 +204,6 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 	case "prefix":
 		w5 = 0
 	}
-	queueDelay += float64(req.PromptTokens) * prefillMsPerTok
 	// KV 缓存超过 75% 才计入惩罚，且用平方放大拥堵节点的代价。
 	kvExcess := math.Max(0, b.KVCacheUsagePerc-0.75)
 	unitCost := s.unitPrices[b.Endpoint.GPUModel]
@@ -216,19 +217,26 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 		hitBonus = math.Min(w5, w2*float64(shared)*prefillMsPerTok)
 	}
 
-	return w1*b.RTTMs + w2*queueDelay + w3*(kvExcess*kvExcess) + w4*unitCost - hitBonus
+	return w1*b.RTTMs + w2*(waitDelay+prefillDelay) + w3*(kvExcess*kvExcess) + w4*unitCost - hitBonus
 }
 
 // estimateLatencies 返回节点估算的单步解码耗时（ms/tok）与预填充斜率（ms/tok）。
-// NVIDIA Qwen4-35B-A3B 取自 A100-80GB CUDA Graphs 实测（c=16 TPOT ~11.0ms，4K-30K Prefill 斜率 0.062ms/tok）。
-func estimateLatencies(vendor, model string) (tpotMs, prefillMsPerTok float64) {
-	if strings.EqualFold(vendor, "nvidia") {
-		if strings.Contains(strings.ToLower(model), "35b") {
-			return 11.0, 0.062
-		}
-		return 18.0, 0.05
+// 优先采用节点在 MODEL_DEPLOYMENTS 中上报的实测标定值，避免按模型名硬编码误判稠密/MoE 或不同卡型；
+// 未上报时回落到保守的厂商默认经验值。
+func estimateLatencies(b BackendState, model string) (tpotMs, prefillMsPerTok float64) {
+	tpotMs, prefillMsPerTok = 26.0, 0.09
+	if strings.EqualFold(b.Endpoint.Vendor, "nvidia") {
+		tpotMs, prefillMsPerTok = 18.0, 0.05
 	}
-	return 26.0, 0.09
+	if spec, ok := b.Deployments[model]; ok {
+		if spec.TPOTMs > 0 && !math.IsNaN(spec.TPOTMs) && !math.IsInf(spec.TPOTMs, 0) {
+			tpotMs = spec.TPOTMs
+		}
+		if spec.PrefillMsPerTok > 0 && !math.IsNaN(spec.PrefillMsPerTok) && !math.IsInf(spec.PrefillMsPerTok, 0) {
+			prefillMsPerTok = spec.PrefillMsPerTok
+		}
+	}
+	return tpotMs, prefillMsPerTok
 }
 
 // FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。

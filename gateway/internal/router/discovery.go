@@ -32,11 +32,14 @@ func init() {
 	prometheus.MustRegister(backendHealthyGauge)
 }
 
-// ModelDeployment 的显存要求包含量化和卸载的影响，网关不再据此重复折算。
+// ModelDeployment 描述节点上单个已加载模型的实测部署规格（显存、量化、卸载与可选实测时延）。
+// 网关优先采用节点声明值，未声明时才回落到硬件默认估算。
 type ModelDeployment struct {
-	RequiredVRAMGB float64 `json:"required_vram_gb"`
-	Quantization   string  `json:"quantization,omitempty"`
-	Offload        string  `json:"offload,omitempty"`
+	RequiredVRAMGB  float64 `json:"required_vram_gb"`
+	Quantization    string  `json:"quantization,omitempty"`
+	Offload         string  `json:"offload,omitempty"`
+	TPOTMs          float64 `json:"tpot_ms,omitempty"`
+	PrefillMsPerTok float64 `json:"prefill_ms_per_tok,omitempty"`
 }
 
 // BackendState 保存单个后端槽位的实时遥测与健康状态。
