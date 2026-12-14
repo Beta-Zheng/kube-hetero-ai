@@ -406,6 +406,9 @@ HETERO_MEM_TOTAL = Gauge("hetero_gpu_mem_total_bytes", "Total GPU memory in byte
 HETERO_POWER_WATTS = Gauge("hetero_gpu_power_watts", "GPU power draw in watts", NODE_LABELS)
 HETERO_GPU_REAL = Gauge("hetero_gpu_sample_real", "Hardware sample from a device collector", NODE_LABELS)
 HETERO_NODE_RTT_MS = Gauge("hetero_node_rtt_ms", "Configured mock RTT in ms", NODE_LABELS)
+NODE_RUNNING = Gauge("hetero_node_requests_running", "Running requests across engines", NODE_LABELS)
+NODE_WAITING = Gauge("hetero_node_requests_waiting", "Largest engine queue", NODE_LABELS)
+NODE_KV = Gauge("hetero_node_kv_cache_usage_ratio", "Maximum engine KV usage", NODE_LABELS)
 STAGE_DOWNLOAD_SECONDS = Gauge("stage_download_seconds", "Drive to NVMe warm-up duration", NODE_LABELS)
 ENGINE_LOAD_SECONDS = Gauge("engine_load_seconds", "Inference engine startup duration", NODE_LABELS)
 
@@ -471,6 +474,9 @@ def _apply_state_metrics() -> None:
         if state.injected_kv_cache_ratio is not None
         else min(0.95, state.active_requests * 0.08)
     )
+    NODE_RUNNING.labels(*n_labels).set(sum(state.model_running.values()))
+    NODE_WAITING.labels(*n_labels).set(state.injected_waiting)
+    NODE_KV.labels(*n_labels).set(kv_ratio)
     # 同一等待数 / KV 比例会写到每个模型上：单模型节点语义等价，
     # 多模型场景下表示各模型共享节点级拥塞信号。
     for model in cfg.served_models:
@@ -539,12 +545,12 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
     """解析上游 vLLM 的 ``/metrics`` 文本并更新归一化后的 vLLM 仪表。
 
     :param prom_text: 上游返回的 Prometheus 文本（含 ``# HELP`` 等注释行）。
-    :return: 无返回值；副作用是更新三个全局 Gauge。
+    :return: 更新节点总量和兼容旧面板的模型序列。
 
     同时兼容带冒号与不带冒号（``vllm:xxx`` / ``vllm_xxx``）两种指标名。
     """
-    running_total = 0.0
-    waiting_max = 0.0
+    running_total = None
+    waiting_max = None
     kv_max = None
     for line in prom_text.splitlines():
         line = line.strip()
@@ -566,9 +572,9 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
         # running 取求和：多行累加得到节点总并发数；waiting 与 KV 比例取
         # 最大值，反映最拥塞实例而不被平均值稀释。
         if metric_name in ("vllm:num_requests_running", "vllm_num_requests_running"):
-            running_total += val
+            running_total = (running_total or 0.0) + val
         elif metric_name in ("vllm:num_requests_waiting", "vllm_num_requests_waiting"):
-            waiting_max = max(waiting_max, val)
+            waiting_max = max(waiting_max or 0.0, val)
         # vLLM V1 将 KV 缓存使用率改名为 kv_cache_usage_perc，需同时兼容旧名。
         elif metric_name in (
             "vllm:gpu_cache_usage_perc",
@@ -579,7 +585,14 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
             if val <= 1:
                 kv_max = max(kv_max or 0.0, val)
 
-    # 与 refresh_metrics 一致，把节点级聚合值写到每个模型标签上。
+    # 多个模型别名可能指向同一引擎，网关优先使用无模型标签的节点总量。
+    labels = (cfg.node_id, cfg.gpu_model, cfg.vendor, cfg.mode)
+    running_total = running_total if running_total is not None else math.nan
+    waiting_max = waiting_max if waiting_max is not None else math.nan
+    NODE_RUNNING.labels(*labels).set(running_total)
+    NODE_WAITING.labels(*labels).set(waiting_max)
+    NODE_KV.labels(*labels).set(kv_max if kv_max is not None else math.nan)
+    # 保留旧面板使用的模型标签。
     for model in cfg.served_models:
         m_labels = (cfg.node_id, cfg.gpu_model, model)
         VLLM_RUNNING.labels(*m_labels).set(running_total)

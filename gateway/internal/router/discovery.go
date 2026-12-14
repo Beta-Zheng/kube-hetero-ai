@@ -50,6 +50,23 @@ type ModelDeployment struct {
 // BackendState 保存单个后端槽位的实时遥测与健康状态。
 // Healthy 由主动探测结果与被动熔断共同决定；ConsecutiveFailures 达到阈值后被摘流。
 type BackendState struct {
+	StateVersion        uint64    `json:"state_version"`
+	EndpointGeneration  uint64    `json:"endpoint_generation"`
+	ProbeHealthy        bool      `json:"probe_healthy"`
+	CircuitOpen         bool      `json:"circuit_open"`
+	OpenedAt            time.Time `json:"opened_at,omitempty"`
+	HalfOpen            bool      `json:"half_open"`
+	trialBusy           bool
+	ignoreLocal         bool
+	circuitEpoch        uint64
+	LocalInflight       int       `json:"local_inflight"`
+	LastProbeAt         time.Time `json:"last_probe_at"`
+	LastMetricsAt       time.Time `json:"last_metrics_at"`
+	metricsDeadline     time.Time
+	MetricsValid        bool                       `json:"metrics_valid"`
+	LoadObserved        bool                       `json:"load_observed"`
+	MetricsError        string                     `json:"metrics_error,omitempty"`
+	CircuitError        string                     `json:"circuit_error,omitempty"`
 	Deployments         map[string]ModelDeployment `json:"model_deployments,omitempty"`
 	Endpoint            config.BackendEndpoint     `json:"endpoint"`
 	Healthy             bool                       `json:"healthy"`
@@ -94,6 +111,7 @@ type DiscoveryRegistry struct {
 	backends map[string]*BackendState
 	client   *http.Client
 	interval time.Duration
+	policy   RecoveryPolicy
 }
 
 // NewDiscoveryRegistry 用配置的后端列表创建注册中心，并逐个 Register。
@@ -110,30 +128,28 @@ func NewDiscoveryRegistry(endpoints []config.BackendEndpoint, interval time.Dura
 	return reg
 }
 
-// Register 新增或更新一个后端端点。
-// 已存在的节点只覆盖 Endpoint，保留健康状态与遥测，避免动态注册时把在线节点误置为初始状态。
-func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) {
+// 同地址注册保留已验证状态。更换地址时隔离旧请求、探测和所有模型信息。
+func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) config.BackendEndpoint {
 	ep.URL = strings.TrimRight(strings.TrimSpace(ep.URL), "/")
-	// 未指定 NodeID 时使用 URL 作为节点标识。
 	if ep.NodeID == "" {
 		ep.NodeID = ep.URL
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if existing, ok := r.backends[ep.NodeID]; ok {
-		if existing.Endpoint.URL != ep.URL {
-			existing.RealGPU, existing.KVObserved = false, false
-			existing.RTTSource, existing.RTTMs, existing.ProbeMs, existing.TCPRTTMs = "", 100, 0, 0
+	b := &BackendState{Endpoint: ep, SlotMode: "unknown", RTTMs: 100, EndpointGeneration: 1}
+	if old := r.backends[ep.NodeID]; old != nil {
+		old.clearGauge()
+		if old.Endpoint.URL == ep.URL {
+			old.Endpoint = ep
+			old.publish()
+			return ep
 		}
-		existing.Endpoint = ep
-		return
+		b.EndpointGeneration = old.EndpointGeneration + 1
+		b.StateVersion = old.StateVersion + 1
 	}
-	r.backends[ep.NodeID] = &BackendState{
-		Endpoint: ep,
-		Healthy:  false,
-		SlotMode: "unknown",
-		RTTMs:    100,
-	}
+	r.backends[ep.NodeID] = b
+	b.publish()
+	return ep
 }
 
 // Start 启动后台轮询，先立即探测一轮，再按 interval 周期执行，直到 ctx 被取消。
@@ -152,20 +168,40 @@ func (r *DiscoveryRegistry) Start(ctx context.Context) {
 	}
 }
 
+func (r *DiscoveryRegistry) PollNode(ctx context.Context, nodeID string) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	b := r.backends[nodeID]
+	if b == nil {
+		r.mu.Unlock()
+		return
+	}
+	b.StateVersion++
+	target := probeTarget{b.Endpoint, b.StateVersion}
+	r.mu.Unlock()
+	r.pollOne(ctx, target)
+}
+
 // PollAll 并发探测所有已注册后端，用 WaitGroup 等待整轮完成。
 // 并发而非串行：慢节点不会阻塞其他节点的探测与状态更新。
 func (r *DiscoveryRegistry) PollAll(ctx context.Context) {
-	r.mu.RLock()
-	nodes := make([]config.BackendEndpoint, 0, len(r.backends))
-	for _, b := range r.backends {
-		nodes = append(nodes, b.Endpoint)
+	if ctx.Err() != nil {
+		return
 	}
-	r.mu.RUnlock()
+	r.mu.Lock()
+	nodes := make([]probeTarget, 0, len(r.backends))
+	for _, b := range r.backends {
+		b.StateVersion++
+		nodes = append(nodes, probeTarget{b.Endpoint, b.StateVersion})
+	}
+	r.mu.Unlock()
 
 	var wg sync.WaitGroup
 	for _, ep := range nodes {
 		wg.Add(1)
-		go func(endpoint config.BackendEndpoint) {
+		go func(endpoint probeTarget) {
 			defer wg.Done()
 			r.pollOne(ctx, endpoint)
 		}(ep)
@@ -178,31 +214,41 @@ func (r *DiscoveryRegistry) PollAll(ctx context.Context) {
 func (r *DiscoveryRegistry) Snapshot() []BackendState {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.snapshotLocked()
+}
+
+func (r *DiscoveryRegistry) snapshotLocked() []BackendState {
 	out := make([]BackendState, 0, len(r.backends))
 	for _, b := range r.backends {
-		cp := *b
-		cp.Deployments = maps.Clone(b.Deployments)
-		cp.ServedModels = append([]string(nil), b.ServedModels...)
+		cp := b.clone()
 		out = append(out, cp)
 	}
 	return out
 }
 
-// MarkUnhealthy 在转发观察到传输错误或 5xx 时立即触发熔断，无需等待下个探测周期。
-// 会把节点标记为不健康并更新健康度指标，使后续请求尽快绕开它。
-func (r *DiscoveryRegistry) MarkUnhealthy(nodeID, reason string) {
+func (b BackendState) clone() BackendState {
+	b.Healthy = b.Routable()
+	b.Deployments = maps.Clone(b.Deployments)
+	b.ServedModels = append([]string(nil), b.ServedModels...)
+	return b
+}
+
+// 只校验后端实例。推理期间经过多轮健康探测也不能丢掉真实故障。
+func (r *DiscoveryRegistry) MarkUnhealthy(nodeID string, generation uint64, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, ok := r.backends[nodeID]
-	if !ok {
+	b := r.backends[nodeID]
+	if b == nil || b.EndpointGeneration != generation {
+		discarded.WithLabelValues("upstream").Inc()
 		return
 	}
-	b.Healthy = false
-	b.ConsecutiveFailures++
-	b.RealGPU, b.KVObserved = false, false
-	b.LastError = reason
-	b.LastUpdated = time.Now()
-	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(0)
+	b.StateVersion++
+	b.circuitEpoch++
+	b.CircuitOpen, b.HalfOpen, b.trialBusy = true, false, false
+	b.OpenedAt = time.Now()
+	b.LastUpdated = b.OpenedAt
+	b.LastError, b.CircuitError = reason, reason
+	b.publish()
 }
 
 // healthPayload 是节点 agent /health 端点的响应结构。
@@ -247,25 +293,41 @@ func (r *DiscoveryRegistry) probe(ctx context.Context, url string, limit int64) 
 	return data, nil
 }
 
+type probeTarget struct {
+	config.BackendEndpoint
+	version uint64
+}
+
+// 调用方须持有 mu 写锁，直到写回完成。版本也能识别地址改回原值的情况。
+func (r *DiscoveryRegistry) currentBackend(ep probeTarget) *BackendState {
+	b := r.backends[ep.NodeID]
+	if b == nil || b.StateVersion != ep.version || b.Endpoint.URL != ep.URL {
+		discarded.WithLabelValues("probe").Inc()
+		return nil
+	}
+	return b
+}
+
 // 上线需要两次探测成功。明确的下线信号不等待指标返回。
-func (r *DiscoveryRegistry) observeUnavailable(ep config.BackendEndpoint, h healthPayload) {
+func (r *DiscoveryRegistry) observeUnavailable(ep probeTarget, h healthPayload) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b := r.backends[ep.NodeID]
-	if b == nil || b.Endpoint.URL != ep.URL {
+	b := r.currentBackend(ep)
+	if b == nil {
 		return
 	}
-	b.Healthy = false
+	b.ProbeHealthy = false
+	b.HalfOpen = false
 	b.Ready = h.Ready != nil && *h.Ready
 	if h.SlotMode != "" {
 		b.SlotMode = h.SlotMode
 	}
 	b.LastUpdated = time.Now()
-	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(0)
+	b.publish()
 }
 
 // 远端节点的两次 HTTP 往返可以重叠。返回前必须回收本轮指标请求。
-func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoint) {
+func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep probeTarget) {
 	ctx, cancel := context.WithCancel(ctx)
 	var mBody []byte
 	var metricsErr error
@@ -289,6 +351,9 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	start := time.Now()
 	hBody, err := r.probe(httptrace.WithClientTrace(ctx, trace), ep.URL+"/health", 1<<20)
 	probeMs := float64(time.Since(start)) / float64(time.Millisecond)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		r.recordFailure(ep, "health "+err.Error())
 		return
@@ -302,8 +367,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 		r.observeUnavailable(ep, hp)
 	}
 	<-done
-	if metricsErr != nil {
-		r.recordFailure(ep, "metrics "+metricsErr.Error())
+	if ctx.Err() != nil {
 		return
 	}
 	parsed := parsePrometheusMetrics(string(mBody))
@@ -311,9 +375,12 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	// 持锁更新两次探测的结果，避免 Snapshot 读到不同轮次的数据。
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, ok := r.backends[ep.NodeID]
-	if !ok || b.Endpoint.URL != ep.URL {
+	b := r.currentBackend(ep)
+	if b == nil {
 		return
+	}
+	if (hp.GPUModel != "" && hp.GPUModel != b.Endpoint.GPUModel) || (hp.Vendor != "" && hp.Vendor != b.Endpoint.Vendor) {
+		b.clearGauge()
 	}
 	if hp.GPUModel != "" {
 		b.Endpoint.GPUModel = hp.GPUModel
@@ -329,6 +396,42 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 	if hp.VRAMTotalGB > 0 {
 		b.VRAMTotalGB = hp.VRAMTotalGB
 	}
+	b.ServedModels = hp.ServedModels
+	b.Deployments = hp.Deployments
+	b.Ready = hp.Ready == nil || *hp.Ready
+	b.ProbeHealthy = true
+	b.ConsecutiveFailures = 0
+	now := time.Now()
+	b.LastProbeAt, b.LastUpdated = now, now
+	b.ProbeMs, b.TCPRTTMs = probeMs, float64(tcpUS.Load())/1000
+	b.updateRTT(hp, parsed.rttMs)
+	b.LoadObserved = parsed.runningObserved && parsed.waitingObserved
+	if metricsErr == nil && hp.ProxyEnabled && !b.LoadObserved {
+		// 已有负载样本不能被缺失值清零，也不能刷新旧样本的有效期。
+		metricsErr = fmt.Errorf("missing engine load sample")
+	}
+	if metricsErr == nil && r.policy.StrictMetrics && (!b.LoadObserved || !parsed.kvObserved) {
+		metricsErr = fmt.Errorf("missing running, waiting or KV sample")
+	}
+	b.MetricsValid = metricsErr == nil
+	b.MetricsError = ""
+	if metricsErr != nil {
+		b.MetricsError = "metrics " + metricsErr.Error()
+		// 仅允许仍在线的节点复用旧样本。离线、换址或摘流后，恢复需要一次完整探测。
+		if r.policy.StrictMetrics || !b.Healthy {
+			b.metricsDeadline = now
+		}
+		b.LastError = b.MetricsError
+		b.RealGPU, b.KVObserved = false, false
+		b.HalfOpen = false
+		b.publish()
+		return
+	}
+	b.LastMetricsAt = now
+	b.metricsDeadline = time.Time{}
+	if r.policy.MaxMetricsAge > 0 {
+		b.metricsDeadline = now.Add(r.policy.MaxMetricsAge)
+	}
 	if parsed.memTotalBytes > 0 {
 		b.VRAMTotalGB = parsed.memTotalBytes / (1024 * 1024 * 1024)
 	}
@@ -336,29 +439,20 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep config.BackendEndpoi
 		b.VRAMUsedGB = parsed.memUsedBytes / (1024 * 1024 * 1024)
 	}
 	b.GPUUtilRatio = parsed.gpuUtil
-	b.ProbeMs, b.TCPRTTMs = probeMs, float64(tcpUS.Load())/1000
-	b.updateRTT(hp, parsed.rttMs)
 	b.Running = int(parsed.running)
 	b.Waiting = int(parsed.waiting)
 	b.KVCacheUsagePerc = parsed.kvUsage
 	b.KVObserved = hp.ProxyEnabled && parsed.kvObserved
 	b.RealGPU = parsed.realGPU && (hp.Mode == "nvidia" || hp.Mode == "metax")
-	b.ServedModels = hp.ServedModels
-	b.Deployments = hp.Deployments
-	// 只有 online 且 ready 为 true 的槽位才可承接在线推理；探测成功即清零连续失败计数。
-	ready := hp.Ready == nil || *hp.Ready
-	b.Ready = ready
-	b.Healthy = (b.SlotMode == "online") && ready
-	b.ConsecutiveFailures = 0
-	b.LastError = ""
-	b.LastUpdated = time.Now()
-
-	val := 0.0
-	if b.Healthy {
-		val = 1.0
+	b.LastError = b.CircuitError
+	if b.CircuitOpen && b.Ready && b.SlotMode == "online" && now.Sub(b.OpenedAt) >= r.policy.Cooldown {
+		if r.policy.HalfOpen {
+			b.HalfOpen = true
+		} else {
+			b.closeCircuit()
+		}
 	}
-	// 主动探测与被动熔断共用同一 gauge，标签保持一致才能正确覆盖旧值。
-	backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(val)
+	b.publish()
 }
 
 // 调用方持有注册表写锁。只平滑同一来源的实测值，模拟参数即时生效。
@@ -380,34 +474,42 @@ func (b *BackendState) updateRTT(h healthPayload, simulated float64) {
 
 // recordFailure 记录一次主动探测失败；连续失败达到 2 次才摘流，
 // 避免偶发抖动导致健康节点被误踢出候选集。
-func (r *DiscoveryRegistry) recordFailure(ep config.BackendEndpoint, reason string) {
+func (r *DiscoveryRegistry) recordFailure(ep probeTarget, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, ok := r.backends[ep.NodeID]
-	if !ok || b.Endpoint.URL != ep.URL {
+	b := r.currentBackend(ep)
+	if b == nil {
 		return
 	}
 	b.ConsecutiveFailures++
-	b.RealGPU, b.KVObserved = false, false
+	b.RealGPU, b.KVObserved, b.MetricsValid = false, false, false
+	b.LoadObserved = false
 	b.LastError = reason
 	b.LastUpdated = time.Now()
-	if b.ConsecutiveFailures >= 2 {
-		b.Healthy = false
-		backendHealthyGauge.WithLabelValues(b.Endpoint.NodeID, b.Endpoint.GPUModel, b.Endpoint.Vendor).Set(0)
+	b.LastProbeAt = b.LastUpdated
+	if r.policy.StrictMetrics {
+		b.metricsDeadline = b.LastUpdated
 	}
+	if b.ConsecutiveFailures >= 2 {
+		b.ProbeHealthy = false
+		b.HalfOpen = false
+	}
+	b.publish()
 }
 
 // scrapedMetrics 汇集从节点 /metrics 文本中提取的打分所需指标。
 type scrapedMetrics struct {
-	gpuUtil       float64
-	memUsedBytes  float64
-	memTotalBytes float64
-	rttMs         float64
-	running       float64
-	waiting       float64
-	kvUsage       float64
-	kvObserved    bool
-	realGPU       bool
+	gpuUtil         float64
+	memUsedBytes    float64
+	memTotalBytes   float64
+	rttMs           float64
+	running         float64
+	runningObserved bool
+	waitingObserved bool
+	waiting         float64
+	kvUsage         float64
+	kvObserved      bool
+	realGPU         bool
 }
 
 // parsePrometheusMetrics 手工解析 Prometheus 文本格式，只提取已知指标名。
@@ -415,6 +517,7 @@ type scrapedMetrics struct {
 // vllm 多实例场景下 running 取累加、waiting 与 kvUsage 取最大值，以反映最拥堵实例。
 func parsePrometheusMetrics(text string) scrapedMetrics {
 	var out scrapedMetrics
+	var nodeRunning, nodeWaiting, nodeKV *float64
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -452,9 +555,27 @@ func parsePrometheusMetrics(text string) scrapedMetrics {
 			out.memTotalBytes = val
 		case "hetero_node_rtt_ms":
 			out.rttMs = val
-		case "vllm:num_requests_running":
-			out.running += val
-		case "vllm:num_requests_waiting":
+		case "hetero_node_requests_running":
+			if val >= 0 {
+				nodeRunning = &val
+			}
+		case "hetero_node_requests_waiting":
+			if val >= 0 {
+				nodeWaiting = &val
+			}
+		case "hetero_node_kv_cache_usage_ratio":
+			if val >= 0 && val <= 1 {
+				nodeKV = &val
+			}
+		case "vllm:num_requests_running", "vllm_num_requests_running":
+			if val >= 0 {
+				out.runningObserved = true
+				out.running += val
+			}
+		case "vllm:num_requests_waiting", "vllm_num_requests_waiting":
+			if val >= 0 {
+				out.waitingObserved = true
+			}
 			if val > out.waiting {
 				out.waiting = val
 			}
@@ -468,6 +589,18 @@ func parsePrometheusMetrics(text string) scrapedMetrics {
 				out.kvUsage = val
 			}
 		}
+	}
+	if nodeRunning != nil {
+		out.runningObserved = true
+		out.running = *nodeRunning
+	}
+	if nodeWaiting != nil {
+		out.waitingObserved = true
+		out.waiting = *nodeWaiting
+	}
+	if nodeKV != nil {
+		out.kvUsage = *nodeKV
+		out.kvObserved = true
 	}
 	return out
 }

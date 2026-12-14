@@ -25,6 +25,7 @@ import (
 )
 
 var (
+	failovers         = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "hetero_gateway_route_failover_total", Help: "Requests with a second upstream attempt."}, []string{"outcome"})
 	settlementCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "hetero_gateway_settlement_attempts_total",
 		Help: "Redis settlement attempts by result, including reservation recovery.",
@@ -65,7 +66,7 @@ var (
 
 // init 把网关自定义指标注册到默认 Prometheus registry，供 /metrics 端点抓取。
 func init() {
-	prometheus.MustRegister(settlementCounter, reqCounter, ttftHist, firstDeltaHist, tokensCounter)
+	prometheus.MustRegister(failovers, settlementCounter, reqCounter, ttftHist, firstDeltaHist, tokensCounter)
 }
 
 // statusClientClosedRequest 对齐 nginx 499：客户端在响应结束前主动断连。
@@ -115,10 +116,12 @@ func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Sco
 
 // 网关只解析路由和预扣所需的字段，转发时保留未知字段。
 type parsedChatRequest struct {
-	Model     string `json:"model"`
-	Stream    bool   `json:"stream"`
-	MaxTokens int    `json:"max_tokens"`
-	Messages  []struct {
+	Model               string `json:"model"`
+	Stream              bool   `json:"stream"`
+	MaxTokens           *int   `json:"max_tokens"`
+	MaxCompletionTokens *int   `json:"max_completion_tokens"`
+	Choices             *int   `json:"n"`
+	Messages            []struct {
 		Role    string `json:"role"`
 		Content any    `json:"content"`
 	} `json:"messages"`
@@ -136,7 +139,7 @@ func (h *Handler) ListModels(c *gin.Context) {
 	seen := make(map[string]map[string]any)
 	for _, b := range h.registry.Snapshot() {
 		// 只暴露 online 槽位，避免把离线/异常节点上的模型卖给客户端。
-		if !b.Healthy || b.SlotMode != "online" {
+		if !b.Routable() {
 			continue
 		}
 		for _, m := range b.ServedModels {
@@ -162,15 +165,15 @@ func (h *Handler) AdminBackends(c *gin.Context) {
 }
 
 // AdminRegisterNode 注册或更新一个远端异构节点 agent 的地址。
-// 注册后立即 PollAll 探测一次，使新节点能尽快进入路由候选集而非等待下个探测周期。
+// 注册请求的取消不能影响无关节点的探测。
 func (h *Handler) AdminRegisterNode(c *gin.Context) {
 	var ep config.BackendEndpoint
-	if err := c.ShouldBindJSON(&ep); err != nil || ep.URL == "" {
+	if err := c.ShouldBindJSON(&ep); err != nil || strings.TrimRight(strings.TrimSpace(ep.URL), "/") == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid backend endpoint payload"})
 		return
 	}
-	h.registry.Register(ep)
-	h.registry.PollAll(c.Request.Context())
+	ep = h.registry.Register(ep)
+	h.registry.PollNode(c.Request.Context(), ep.NodeID)
 	// 动态注册的节点同样需要初始化零值指标序列，确保其 Grafana rate() 面板立即可见。
 	PrimeMetrics([]config.BackendEndpoint{ep})
 	c.JSON(http.StatusOK, gin.H{"status": "registered", "node_id": ep.NodeID})
@@ -210,6 +213,30 @@ func (h *Handler) AdminUpsertTenantQuota(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "updated", "tenant": q})
 }
 
+// 代理和模拟引擎共用 max_tokens，保持预扣上限和转发上限一致。
+func outputLimit(req parsedChatRequest, body []byte) (int, []byte, error) {
+	if req.MaxTokens != nil && req.MaxCompletionTokens != nil {
+		return 0, nil, errors.New("specify only one output limit")
+	}
+	limit := 256
+	if req.MaxTokens != nil {
+		limit = *req.MaxTokens
+	} else if req.MaxCompletionTokens != nil {
+		limit = *req.MaxCompletionTokens
+	}
+	if limit <= 0 {
+		return 0, nil, errors.New("output limit must be positive")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return 0, nil, err
+	}
+	delete(fields, "max_completion_tokens")
+	fields["max_tokens"] = json.RawMessage(strconv.Itoa(limit))
+	out, err := json.Marshal(fields)
+	return limit, out, err
+}
+
 // 预扣成功后，即使找不到可用节点，也要结算并释放冻结额度。
 func (h *Handler) ChatCompletions(c *gin.Context) {
 	// API key 同时兼容标准 "Bearer xxx" 与裸 token 两种写法。
@@ -243,6 +270,11 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	}
 
 	// 预扣量由输入估算值和输出上限组成。未指定输出上限时按 256 Token 预扣。
+	maxOut, rawBody, err := outputLimit(parsed, rawBody)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	estPrompt, prefixSrc := estimatePromptAndPrefix(parsed, h.cfg.ImageTokens[parsed.Model])
 	tokenized := false
 	if endpoint := h.cfg.TokenizerURLs[parsed.Model]; endpoint != "" {
@@ -259,15 +291,15 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		estPrompt = n
 		tokenized = true
 	}
-	maxOut := parsed.MaxTokens
-	if maxOut <= 0 {
-		maxOut = 256
+	choices := 1
+	if parsed.Choices != nil {
+		choices = *parsed.Choices
 	}
-	if estPrompt > math.MaxInt32 || maxOut > math.MaxInt32-estPrompt {
+	if choices < 1 || estPrompt > math.MaxInt32 || maxOut > (math.MaxInt32-estPrompt)/choices {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "token estimate exceeds ledger range"})
 		return
 	}
-	reserveTokens := int64(estPrompt + maxOut)
+	reserveTokens := int64(estPrompt + maxOut*choices)
 	reqID := "req-" + uuid.New().String()
 	// 把请求 ID 回传给客户端，便于跨日志/账单追踪同一请求。
 	c.Header("X-Request-ID", reqID)
@@ -311,7 +343,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	if prefixSrc != "" && len(parsed.Messages) > 0 {
 		prefixKey = router.ComputePrefixKey(parsed.Model, parsed.Messages[0].Role, prefixSrc)
 	}
-	decision, err := h.scorer.Select(h.registry.Snapshot(), router.RouteRequest{
+	decision, err := h.registry.SelectAndAcquire(h.scorer, router.RouteRequest{
 		Model:        parsed.Model,
 		PromptTokens: estPrompt,
 		SLA:          c.GetHeader("X-SLA"),
@@ -320,6 +352,9 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		PrefixTokens: utf8.RuneCountInString(prefixSrc) / 2,
 	})
 	if err != nil {
+		if h.cfg.RoutingTrace {
+			log.Printf("route request=%s no eligible backend excluded=%v", reqID, decision.Excluded)
+		}
 		// 无可用后端时也必须结算，把预扣额度退还租户。
 		h.settleAndLog(tenant.TenantID, reqID, parsed.Model, "none", "none", upstreamResult{status: http.StatusServiceUnavailable}, 0)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
@@ -327,7 +362,8 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	}
 
 	start := time.Now()
-	resp, chosen, status := h.openUpstream(c.Request.Context(), decision.Candidates, rawBody, parsed.Stream)
+	var attempts []attemptTrace
+	resp, chosen, status := h.openUpstream(c.Request.Context(), decision.Candidates, parsed.Model, rawBody, parsed.Stream, &attempts)
 	ep := chosen.Endpoint
 	result := upstreamResult{status: status, disconnected: status == statusClientClosedRequest}
 	if resp != nil {
@@ -342,9 +378,25 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 				result.status = http.StatusBadGateway
 				log.Printf("usage reconciliation required tenant=%q request=%q node=%q: %v", tenant.TenantID, reqID, ep.NodeID, err)
 			} else {
-				result.status = h.upstreamFailure(c.Request.Context(), ep.NodeID, err)
+				result.status = h.upstreamFailure(c.Request.Context(), chosen, err)
 			}
 			result.disconnected = result.status == statusClientClosedRequest
+		}
+		h.registry.Release(chosen, result.status == http.StatusOK)
+	}
+	if len(attempts) > 1 {
+		outcome := "failed"
+		if result.status == http.StatusOK {
+			outcome = "success"
+		}
+		failovers.WithLabelValues(outcome).Inc()
+	}
+	if h.cfg.RoutingTrace {
+		trace, traceErr := json.Marshal(gin.H{"request_id": reqID, "policy": decision.Policy, "selected_node": ep.NodeID, "excluded": decision.Excluded, "attempts": attempts, "candidates": decision.Scores, "status": result.status, "ttft_ms": result.ttft})
+		if traceErr != nil {
+			log.Printf("encode decision request=%s: %v", reqID, traceErr)
+		} else {
+			log.Printf("route %s", trace)
 		}
 	}
 	if tokenized {
@@ -358,7 +410,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		}
 	}
 	if result.status == http.StatusOK {
-		h.scorer.RecordPrefixAffinity(prefixKey, ep.NodeID)
+		h.scorer.RecordPrefixAffinity(prefixKey, ep.NodeID, chosen.EndpointGeneration)
 	}
 	h.settleAndLog(tenant.TenantID, reqID, parsed.Model, ep.NodeID, ep.GPUModel, result, elapsedMs(start))
 	if !result.disconnected && !c.Writer.Written() {
@@ -470,19 +522,28 @@ func setRoutingHeaders(c *gin.Context, chosen router.BackendState, dec router.Ro
 // 上游支持该选项时，最后一个事件会包含用量统计。
 // 无法修改请求体时仍转发原始请求。
 func injectStreamIncludeUsage(rawBody []byte, continuous bool) []byte {
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(rawBody, &m); err != nil {
 		return rawBody
 	}
-	opts, _ := m["stream_options"].(map[string]any)
+	var opts map[string]json.RawMessage
+	if raw := m["stream_options"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &opts); err != nil {
+			return rawBody
+		}
+	}
 	if opts == nil {
-		opts = make(map[string]any)
+		opts = make(map[string]json.RawMessage)
 	}
-	opts["include_usage"] = true
+	opts["include_usage"] = json.RawMessage("true")
 	if continuous {
-		opts["continuous_usage_stats"] = true
+		opts["continuous_usage_stats"] = json.RawMessage("true")
 	}
-	m["stream_options"] = opts
+	encoded, err := json.Marshal(opts)
+	if err != nil {
+		return rawBody
+	}
+	m["stream_options"] = encoded
 	out, err := json.Marshal(m)
 	if err != nil {
 		return rawBody

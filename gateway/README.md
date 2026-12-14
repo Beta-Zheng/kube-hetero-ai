@@ -56,7 +56,41 @@ go run ./cmd/reconcile -tenant "$tenant" -resolve-archive "$request" -epoch "$ep
 3. 对 SSE 请求，网关设置 `stream_options.include_usage`。正常结束时优先使用上游的 `usage`。内置 Mock 节点还会逐事件报告累计用量。支持该选项的外部节点可在 `BACKEND_ENDPOINTS` JSON 或节点注册参数中设置 `"continuous_usage": true`，网关会向该节点发送 `stream_options.continuous_usage_stats=true`。
 4. [账单消费者](internal/meter/outbox.go) 读取 Redis Stream。[PostgreSQL 写入逻辑](internal/meter/ledger.go) 在同一个事务中保存账单和租户余额。
 
+## 路由状态与恢复
+
+网关在选路时预占本地在途名额，转发前重新检查地址、模型、槽位和熔断状态。等待首选节点期间失效的备用节点不占用转发次数。传输错误及 HTTP 502、503、504 可触发故障转移，其他 HTTP 错误按原状态交付。已交付的 SSE 不重放。每次尝试结束后释放名额，所有尝试共用一笔预扣和一次最终结算。
+
+同一 NodeID 换址会清空健康、模型和遥测状态。地址版本隔离旧实例的失败与释放操作，探测版本阻止迟到的成功、失败和提前摘流写回。同地址注册保留状态，注册接口只探测目标节点。地址未改变的进程重启不会自动更新地址版本。
+
+Agent 的节点级指标优先于模型标签，避免多个模型别名重复计算运行数。建议先更新 Agent。网关兼容旧指标，但旧代理模式下的重复总量无法可靠去重。代理缺失运行数或等待数时，网关将这次遥测标为无效。已在线节点可短时沿用此前样本。首次上线及摘流后恢复均要求完整探测。
+
+| 环境变量 | 默认值 | 行为 |
+| --- | --- | --- |
+| `ROUTING_MAX_METRICS_AGE` | 3 个轮询间隔加 1.2 秒 | 超期后排除节点。设为 `0` 关闭年龄限制 |
+| `ROUTING_STRICT_METRICS` | `false` | 开启后探测失败或缺失运行数、等待数、KV 样本即排除 |
+| `CIRCUIT_COOLDOWN` | `0` | 被动熔断后等待指定时长，再由成功探测触发恢复 |
+| `CIRCUIT_HALF_OPEN` | `false` | 开启后每个网关进程对每个半开节点只允许一笔在途试探。正常完成的 HTTP 200 解除熔断，客户端断连只释放名额 |
+| `ROUTING_PREFIX_TTL` | `0` | 按最近一次成功记录计时。零值关闭时间淘汰，仍校验地址版本并按 LRU 限制为 4096 条 |
+| `ROUTING_OMIT_FACTOR` | 空 | 设为 `local` 时只用 Agent 上报的运行数，保留在途计数供对照 |
+| `ROUTING_TRACE` | `false` | 仅在隔离实验环境开启。日志包含请求 ID、候选分项、排除原因、上游尝试和最终状态 |
+
+时长参数使用 Go 时长格式，如 `500ms`。默认遥测有效期是可调策略，尚未用真机负载校准。健康探测耗时包含 Agent 的上游检查，只有 `tcp_info` 表示直接连接的 TCP RTT。追踪中分别记录 `health_probe_ms`、`tcp_rtt_ms` 和评分使用的 `rtt_source`。
+
+### 本地验证
+
+在 `gateway/` 运行以下命令。突发测试固定两台同配置节点的遥测，保持全部请求在途，检查 `auto` 和 `least-conn` 是否使用 `max(observed_running, local_inflight)`。该测试只验证分配，不测推理延迟。
+
+```bash
+go test -race -count=20 -run 'Test(DiscardStaleProbe|InstanceIsolation|MetricsAndRecovery|SkipStaleFallback|DelayedFailureAfterReplacement)' ./internal/router ./internal/proxy
+go test -v -count=1 -run TestBurstAdmission ./internal/router
+go test -run '^$' -bench BenchmarkSelectAndAcquire -benchmem ./internal/router
+```
+
+`REQUIRES_CLUSTER` 按[真机路由实验](../benchmark/README.md#真机路由消融的验收条件)固定负载，先运行完整评分，再设置 `ROUTING_OMIT_FACTOR=local` 重启实验网关，脚本增加 `--omit local`。两组均使用 `--policy auto --require-trace --require-telemetry`。严格对照要求统一 RTT 来源，并要求基准组至少一次因本地在途数提高评分使用的运行数。校准前保留原始模型参数、逐请求报告和异常样本。
+
 ## 请求限制和流式响应
+
+请求可指定 `max_tokens` 或 `max_completion_tokens`，两者同时指定或上限非正时返回 400。省略时，网关向上游显式发送 `max_tokens=256`。网关将两种字段统一转为 `max_tokens`，按输入估算量加 `n × max_tokens` 预扣，默认 `n=1`。
 
 [转发代码](internal/proxy/upstream.go) 最多尝试两个候选节点。构造请求失败时记录节点 ID 和错误，继续尝试下一个候选。收到可转发的上游响应后，不再换节点重试。
 

@@ -220,6 +220,23 @@ def test_deployments_only_describe_served_models(monkeypatch):
     }
 
 
+def test_node_load_is_independent_of_model_alias_count():
+    import math
+
+    mod = _load_agent(SERVED_MODELS="a,b,c", UPSTREAM_VLLM_URL="http://engine")
+    labels = (mod.cfg.node_id, mod.cfg.gpu_model, mod.cfg.vendor, mod.cfg.mode)
+    mod._sync_upstream_vllm_metrics("vllm:num_requests_running 4\nvllm:num_requests_waiting 2")
+    assert mod.NODE_RUNNING.labels(*labels)._value.get() == 4
+    assert mod.NODE_WAITING.labels(*labels)._value.get() == 2
+    mod._sync_upstream_vllm_metrics("vllm:num_requests_running 0")
+    assert mod.NODE_RUNNING.labels(*labels)._value.get() == 0
+    assert math.isnan(mod.NODE_WAITING.labels(*labels)._value.get())
+    mod.cfg.upstream_vllm_url = ""
+    mod.state.model_running = {"a": 1, "b": 3, "c": 2}
+    mod._apply_state_metrics()
+    assert mod.NODE_RUNNING.labels(*labels)._value.get() == 6
+
+
 def test_sync_upstream_vllm_metrics_supports_v1_kv_cache_name():
     mod = _load_agent(SERVED_MODELS="qwen", UPSTREAM_VLLM_URL="")
     prom_v1 = "\n".join([

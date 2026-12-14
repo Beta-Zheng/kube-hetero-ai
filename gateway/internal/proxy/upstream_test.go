@@ -68,11 +68,16 @@ func TestInvalidEndpointFallback(t *testing.T) {
 	good := reg.Snapshot()[0]
 	bad := good
 	bad.Endpoint.URL = "http://[invalid"
-	resp, chosen, status := h.openUpstream(context.Background(), []router.BackendState{bad, good}, []byte(chatBody), true)
+	if _, err := reg.SelectAndAcquire(h.scorer, router.RouteRequest{Model: testModel}); err != nil {
+		t.Fatal(err)
+	}
+	var attempts []attemptTrace
+	resp, chosen, status := h.openUpstream(context.Background(), []router.BackendState{bad, good}, testModel, []byte(chatBody), true, &attempts)
 	if resp == nil {
 		t.Fatalf("fallback failed: %d", status)
 	}
 	resp.Body.Close()
+	reg.Release(chosen, false)
 	if chosen.Endpoint.URL != good.Endpoint.URL || !reg.Snapshot()[0].Healthy {
 		t.Fatal("bad candidate affected fallback")
 	}
@@ -80,7 +85,7 @@ func TestInvalidEndpointFallback(t *testing.T) {
 	r := gin.New()
 	r.POST("/v1/chat/completions", h.ChatCompletions)
 	w := doChat(t, r, chatBody)
-	if w.Code != 502 || len(fm.settles) != 1 || fm.settles[0].actual != 0 || len(fl.recs) != 1 {
+	if w.Code != 503 || len(fm.settles) != 1 || fm.settles[0].actual != 0 || len(fl.recs) != 1 {
 		t.Fatalf("http=%d settlements=%v", w.Code, fm.settles)
 	}
 }

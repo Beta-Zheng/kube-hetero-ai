@@ -57,6 +57,11 @@ func main() {
 	go func() { defer close(writerDone); ledger.RunFlushLoop(writerCtx) }()
 
 	registry := router.NewDiscoveryRegistry(cfg.Backends, cfg.PollInterval)
+	registry.SetRecoveryPolicy(router.RecoveryPolicy{
+		Cooldown: cfg.CircuitCooldown, HalfOpen: cfg.HalfOpen,
+		MaxMetricsAge: cfg.MaxMetricsAge, StrictMetrics: cfg.StrictMetrics,
+	})
+	scorer.SetPrefixTTL(cfg.PrefixTTL)
 	go registry.Start(ctx)
 
 	// 预先为已配置后端初始化零值计数器序列，使 Grafana 在首条请求前呈现 0 基线而非 "No data"。

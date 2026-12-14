@@ -98,6 +98,18 @@ def test_ablation_requires_baseline_and_unique_factor():
         compare(reports + reports[:1])
 
 
+def test_local_feedback_ablation():
+    from run_routing_comparison import factor_value
+
+    score = dict(observed_running=1, local_inflight=4, running=4)
+    assert factor_value(score, "local") == 3
+    assert factor_value(dict(score, running=1), "local") == 0
+    with pytest.raises(ValueError, match="invalid local"):
+        factor_value(dict(score, running=5), "local")
+    with pytest.raises(ValueError, match="missing local"):
+        factor_value({}, "local")
+
+
 def test_kv_ablation_needs_measured_pressure():
     def report(omit, kv):
         score = dict(kv=kv, rtt=1, queue=0, price=1, prefill=1, prefix_discount=0, total=3 + kv,
@@ -113,7 +125,11 @@ def test_kv_ablation_needs_measured_pressure():
         compare([report("", 0), disabled])
     with pytest.raises(ValueError, match="still active"):
         compare([baseline, report("kv", 6.25)])
-    for field in ("real_gpu", "kv_observed"):
+    mixed = report("kv", 0)
+    mixed["rows"][0]["candidates"][1]["rtt_source"] = "tcp_info"
+    with pytest.raises(ValueError, match="mixed RTT"):
+        compare([baseline, mixed])
+    for field in ("real_gpu", "kv_observed", "load_observed", "metrics_valid"):
         bad = report("kv", 0)
         bad["rows"][0]["candidates"][1][field] = False
         with pytest.raises(ValueError, match="missing device"):

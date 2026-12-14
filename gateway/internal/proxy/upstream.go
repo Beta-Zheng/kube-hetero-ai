@@ -64,13 +64,32 @@ func (u *tokenUsage) valid() bool {
 	return p >= 0 && c >= 0 && p <= math.MaxInt32 && c <= math.MaxInt32-p
 }
 
-// 仅在尚未读取推理结果时切换节点，最多尝试两个候选。
-func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendState, body []byte, stream bool) (*http.Response, router.BackendState, int) {
+type attemptTrace struct {
+	Node       string `json:"node"`
+	Generation uint64 `json:"endpoint_generation"`
+	Status     int    `json:"status"`
+}
+
+// 首选由 SelectAndAcquire 占用。返回响应体时由调用方释放，失败尝试在这里释放。
+// 仅 502/503/504 和传输错误触发切换，普通应用错误按原状态交付。
+func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendState, model string, body []byte, stream bool, attempts *[]attemptTrace) (*http.Response, router.BackendState, int) {
 	var chosen router.BackendState
 	status := http.StatusBadGateway
-	for _, candidate := range candidates[:min(2, len(candidates))] {
-		chosen = candidate
+	for i, candidate := range candidates {
+		if len(*attempts) >= 2 {
+			break
+		}
+		if i == 0 {
+			chosen = candidate
+		} else {
+			fallback, ok := h.registry.AcquireFallback(candidate, model)
+			if !ok {
+				continue
+			}
+			chosen = fallback
+		}
 		if ctx.Err() != nil {
+			h.registry.Release(chosen, false)
 			return nil, chosen, statusClientClosedRequest
 		}
 		ep := chosen.Endpoint
@@ -82,18 +101,32 @@ func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendS
 		if err != nil {
 			log.Printf("build chat request node=%q: %v", ep.NodeID, err)
 			status = http.StatusBadGateway
+			h.registry.Release(chosen, false)
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if !h.registry.CanForward(chosen, model) {
+			h.registry.Release(chosen, false)
+			if len(*attempts) == 0 {
+				status = http.StatusServiceUnavailable
+			}
+			continue
+		}
 		resp, err := h.client.Do(req)
-		if err == nil && resp.StatusCode < http.StatusBadGateway {
+		attempt := attemptTrace{Node: ep.NodeID, Generation: chosen.EndpointGeneration}
+		if resp != nil {
+			attempt.Status = resp.StatusCode
+		}
+		*attempts = append(*attempts, attempt)
+		if err == nil && resp.StatusCode != 502 && resp.StatusCode != 503 && resp.StatusCode != 504 {
 			return resp, chosen, resp.StatusCode
 		}
 		if err == nil {
 			resp.Body.Close()
 			err = fmt.Errorf("upstream status %d", resp.StatusCode)
 		}
-		status = h.upstreamFailure(ctx, ep.NodeID, err)
+		status = h.upstreamFailure(ctx, chosen, err)
+		h.registry.Release(chosen, false)
 		if status == statusClientClosedRequest {
 			break
 		}
@@ -104,11 +137,11 @@ func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendS
 	return nil, chosen, status
 }
 
-func (h *Handler) upstreamFailure(ctx context.Context, node string, err error) int {
+func (h *Handler) upstreamFailure(ctx context.Context, chosen router.BackendState, err error) int {
 	if ctx.Err() != nil {
 		return statusClientClosedRequest
 	}
-	h.registry.MarkUnhealthy(node, err.Error())
+	h.registry.MarkUnhealthy(chosen.Endpoint.NodeID, chosen.EndpointGeneration, err.Error())
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		return http.StatusGatewayTimeout

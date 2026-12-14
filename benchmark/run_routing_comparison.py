@@ -30,7 +30,7 @@ def candidates(backends, model):
     return nodes
 
 
-FACTORS = ("rtt", "queue", "kv", "price", "prefix")
+FACTORS = ("rtt", "queue", "kv", "price", "prefix", "local")
 
 
 def trace_for(args):
@@ -154,6 +154,8 @@ def measured_trace(row, nodes, policy):
     if not complete_trace(row, nodes, policy):
         return False
     return all(s.get("real_gpu") is True and s.get("kv_observed") is True
+               and s.get("metrics_valid", True) is True
+               and s.get("load_observed", True) is True
                and s.get("rtt_source") in ("tcp_info", "http_health")
                and isinstance(s.get("kv_usage"), (int, float)) and 0 <= s["kv_usage"] <= 1
                for s in row["candidates"])
@@ -228,9 +230,23 @@ async def run(args):
                     settings=settings, nodes=nodes, stable_nodes=stable, checks_passed=valid, summary=summary, rows=rows)
 
 
+def factor_value(score, factor):
+    if factor == "local":
+        observed = score.get("observed_running")
+        local = score.get("local_inflight")
+        effective = score.get("running")
+        if not all(type(n) is int and n >= 0 for n in (observed, local, effective)):
+            raise ValueError("missing local load trace")
+        if effective not in (observed, max(observed, local)):
+            raise ValueError("invalid local load estimate")
+        return effective - observed
+    return score.get("prefix_discount" if factor == "prefix" else factor)
+
+
 def compare(reports):
     summary = {}
     baseline = None
+    rtt_sources = set()
     for report in reports:
         settings = report["settings"].copy()
         policy = settings.pop("policy")
@@ -247,8 +263,10 @@ def compare(reports):
         if settings.get("require_telemetry"):
             if not all(measured_trace(r, report["nodes"], report["settings"]["policy"]) for r in rows):
                 raise ValueError(f"missing device or KV samples: {policy}")
-            field = "prefix_discount" if omitted == "prefix" else omitted
-            if omitted and any(s.get(field) != 0 for r in rows for s in r["candidates"]):
+            rtt_sources.update(s["rtt_source"] for r in rows for s in r["candidates"])
+            if len(rtt_sources) > 1:
+                raise ValueError("mixed RTT sources in measured runs")
+            if omitted and any(factor_value(s, omitted) != 0 for r in rows for s in r["candidates"]):
                 raise ValueError(f"factor still active: {omitted}")
         trace = [(r["index"], r["due_ms"], r["prefix"], r["prompt_tokens"], r["output_tokens"])
                  for r in rows]
@@ -266,8 +284,7 @@ def compare(reports):
         for factor in FACTORS:
             if "auto-" + factor not in summary:
                 continue
-            field = "prefix_discount" if factor == "prefix" else factor
-            if not any(s[field] > 0 for row in control["rows"] for s in row["candidates"]):
+            if not any(factor_value(s, factor) > 0 for row in control["rows"] for s in row["candidates"]):
                 raise ValueError(f"{factor} never active in baseline; change the workload")
     return summary
 

@@ -118,7 +118,7 @@ func TestScorerLongContextAndPrefixAffinity(t *testing.T) {
 	}
 
 	prefixKey := ComputePrefixKey("Qwen3.5-9B", "system", "you are a scheduling expert")
-	s.RecordPrefixAffinity(prefixKey, "colab-a100-mock")
+	s.RecordPrefixAffinity(prefixKey, "colab-a100-mock", 0)
 	decHit, err := s.Select(backends, RouteRequest{
 		Model:        "Qwen3.5-9B",
 		PromptTokens: 4096,
@@ -220,7 +220,7 @@ func TestPrefixCannotOffsetUnrelatedQueueDelay(t *testing.T) {
 	b := a
 	b.Endpoint.NodeID = "busy"
 	b.Waiting = 1
-	s.RecordPrefixAffinity("shared", "busy")
+	s.RecordPrefixAffinity("shared", "busy", 0)
 	req := RouteRequest{Model: "Qwen3.5-9B", PromptTokens: 6000, PrefixKey: "shared", Policy: "auto"}
 	for _, tc := range []struct {
 		prefix int
@@ -269,10 +269,10 @@ func TestOmitOneRoutingFactor(t *testing.T) {
 	}
 
 	cases := []struct {
-		factor    string
-		setup     func() ([]BackendState, RouteRequest, string)
-		wantFull  string
-		wantOmit  string
+		factor   string
+		setup    func() ([]BackendState, RouteRequest, string)
+		wantFull string
+		wantOmit string
 	}{
 		{
 			factor: "rtt",
@@ -341,8 +341,8 @@ func TestOmitOneRoutingFactor(t *testing.T) {
 		}
 		backends, req, owner := tc.setup()
 		if owner != "" {
-			full.RecordPrefixAffinity(req.PrefixKey, owner)
-			omitted.RecordPrefixAffinity(req.PrefixKey, owner)
+			full.RecordPrefixAffinity(req.PrefixKey, owner, 0)
+			omitted.RecordPrefixAffinity(req.PrefixKey, owner, 0)
 		}
 		dFull, err := full.Select(backends, req)
 		if err != nil || dFull.Selected.Endpoint.NodeID != tc.wantFull {

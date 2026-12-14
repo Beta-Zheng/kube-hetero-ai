@@ -1,6 +1,7 @@
 package router
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ErrNoEligibleBackend 表示没有健康后端同时满足模型服务能力与硬件门槛，
@@ -29,25 +31,43 @@ type RouteRequest struct {
 
 // RouteScore 记录加权后的分项。轮询没有分值，least-conn 只使用在途请求数。
 type RouteScore struct {
-	Node           string  `json:"node"`
-	Source         string  `json:"rtt_source"`
-	RTTMs          float64 `json:"rtt_ms"`
-	Running        int     `json:"running"`
-	Waiting        int     `json:"waiting"`
-	RealGPU        bool    `json:"real_gpu"`
-	KVObserved     bool    `json:"kv_observed"`
-	KVUsage        float64 `json:"kv_usage"`
-	RTT            float64 `json:"rtt"`
-	Queue          float64 `json:"queue"`
-	Prefill        float64 `json:"prefill"`
-	KV             float64 `json:"kv"`
-	Price          float64 `json:"price"`
-	PrefixDiscount float64 `json:"prefix_discount"`
-	Total          float64 `json:"total"`
+	Generation      uint64  `json:"endpoint_generation"`
+	Version         uint64  `json:"state_version"`
+	AgeMs           int64   `json:"telemetry_age_ms"`
+	MetricsValid    bool    `json:"metrics_valid"`
+	LoadObserved    bool    `json:"load_observed"`
+	ProbeMs         float64 `json:"health_probe_ms"`
+	NetworkMs       float64 `json:"tcp_rtt_ms,omitempty"`
+	ObservedRunning int     `json:"observed_running"`
+	LocalInflight   int     `json:"local_inflight"`
+	Node            string  `json:"node"`
+	Source          string  `json:"rtt_source"`
+	RTTMs           float64 `json:"rtt_ms"`
+	Running         int     `json:"running"`
+	Waiting         int     `json:"waiting"`
+	RealGPU         bool    `json:"real_gpu"`
+	KVObserved      bool    `json:"kv_observed"`
+	KVUsage         float64 `json:"kv_usage"`
+	RTT             float64 `json:"rtt"`
+	Queue           float64 `json:"queue"`
+	Prefill         float64 `json:"prefill"`
+	KV              float64 `json:"kv"`
+	Price           float64 `json:"price"`
+	PrefixDiscount  float64 `json:"prefix_discount"`
+	Total           float64 `json:"total"`
 }
 
 func telemetry(b BackendState) RouteScore {
-	return RouteScore{Node: b.Endpoint.NodeID, Source: b.RTTSource, RTTMs: b.RTTMs, Running: b.Running, Waiting: b.Waiting,
+	age := int64(-1)
+	if !b.LastMetricsAt.IsZero() {
+		age = time.Since(b.LastMetricsAt).Milliseconds()
+	}
+	return RouteScore{
+		Generation: b.EndpointGeneration, Version: b.StateVersion, AgeMs: age, MetricsValid: b.MetricsValid,
+		LoadObserved: b.LoadObserved,
+		ProbeMs:      b.ProbeMs, NetworkMs: b.TCPRTTMs, Source: b.RTTSource, RTTMs: b.RTTMs,
+		ObservedRunning: b.Running, LocalInflight: b.LocalInflight,
+		Node: b.Endpoint.NodeID, Running: b.effectiveRunning(), Waiting: b.Waiting,
 		RealGPU: b.RealGPU, KVObserved: b.KVObserved, KVUsage: b.KVCacheUsagePerc}
 }
 
@@ -56,7 +76,7 @@ func baselineDecision(nodes []BackendState, policy string) RouteDecision {
 	for i, b := range nodes {
 		scores[i] = telemetry(b)
 		if policy == "least-conn" {
-			scores[i].Total = float64(b.Running + b.Waiting)
+			scores[i].Total = float64(b.effectiveRunning() + b.Waiting)
 		}
 	}
 	return RouteDecision{Selected: nodes[0], Candidates: nodes, Score: scores[0].Total, Scores: scores, Policy: policy}
@@ -64,6 +84,7 @@ func baselineDecision(nodes []BackendState, policy string) RouteDecision {
 
 // Candidates 按尝试顺序排列。PrefixHit 只表示前缀匹配，无法确认缓存是否命中。
 type RouteDecision struct {
+	Excluded   map[string]string
 	Selected   BackendState
 	Candidates []BackendState
 	Score      float64
@@ -77,7 +98,9 @@ type Scorer struct {
 	omitted    string
 	rrCounter  atomic.Uint64
 	prefixMu   sync.RWMutex
-	prefixMap  map[string]string
+	prefixMap  map[string]*list.Element
+	prefixLRU  list.List
+	prefixTTL  time.Duration
 	unitPrices map[string]float64
 }
 
@@ -86,7 +109,7 @@ func NewScorerWithout(factor string) (*Scorer, error) {
 	s := NewScorer()
 	norm := strings.ToLower(strings.TrimSpace(factor))
 	switch norm {
-	case "", "rtt", "queue", "kv", "price", "prefix":
+	case "", "rtt", "queue", "kv", "price", "prefix", "local":
 		s.omitted = norm
 	default:
 		return nil, fmt.Errorf("invalid ROUTING_OMIT_FACTOR %q", factor)
@@ -99,7 +122,7 @@ func (s *Scorer) OmittedFactor() string { return s.omitted }
 // 未列出的 GPU 型号在 computeCost 中回退到单价 1.0。
 func NewScorer() *Scorer {
 	return &Scorer{
-		prefixMap: make(map[string]string),
+		prefixMap: make(map[string]*list.Element),
 		unitPrices: map[string]float64{
 			"MetaX-C500-64G":  0.6,
 			"NVIDIA-A100-40G": 0.8,
@@ -120,24 +143,76 @@ func ComputePrefixKey(model, role, text string) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// 同一前缀可能来自不同会话，映射只记录最近一次选择的节点。
-// 映射超过 4096 条时整体清空，防止长期运行下内存无界增长。
-func (s *Scorer) RecordPrefixAffinity(prefixKey, nodeID string) {
-	if prefixKey == "" || nodeID == "" {
+type prefixEntry struct {
+	key, node  string
+	generation uint64
+	at         time.Time
+}
+
+// 仅在初始化评分器时配置。零值表示仅按容量和实例版本淘汰。
+func (s *Scorer) SetPrefixTTL(ttl time.Duration) { s.prefixTTL = ttl }
+
+func (s *Scorer) RecordPrefixAffinity(key, node string, generation uint64) {
+	if key == "" || node == "" {
 		return
 	}
 	s.prefixMu.Lock()
 	defer s.prefixMu.Unlock()
-	if len(s.prefixMap) > 4096 {
-		s.prefixMap = make(map[string]string)
+	entry := prefixEntry{key, node, generation, time.Now()}
+	if e := s.prefixMap[key]; e != nil {
+		e.Value = entry
+		s.prefixLRU.MoveToFront(e)
+		return
 	}
-	s.prefixMap[prefixKey] = nodeID
+	if s.prefixLRU.Len() >= 4096 {
+		old := s.prefixLRU.Back()
+		delete(s.prefixMap, old.Value.(prefixEntry).key)
+		s.prefixLRU.Remove(old)
+	}
+	s.prefixMap[key] = s.prefixLRU.PushFront(entry)
+}
+
+func (s *Scorer) lookupPrefixOwner(key string) prefixEntry {
+	if key == "" {
+		return prefixEntry{}
+	}
+	s.prefixMu.Lock()
+	defer s.prefixMu.Unlock()
+	e := s.prefixMap[key]
+	if e == nil {
+		return prefixEntry{}
+	}
+	entry := e.Value.(prefixEntry)
+	if s.prefixTTL > 0 && time.Since(entry.at) >= s.prefixTTL {
+		delete(s.prefixMap, key)
+		s.prefixLRU.Remove(e)
+		return prefixEntry{}
+	}
+	s.prefixLRU.MoveToFront(e)
+	return entry
+}
+
+func (b BackendState) effectiveRunning() int {
+	if b.ignoreLocal {
+		return b.Running
+	}
+	// 上报样本可能已包含网关发出的请求，直接求和会重复计数。
+	return max(b.Running, b.LocalInflight)
 }
 
 // Select 先过滤出合格后端，再按路由策略排序返回选中节点与备选列表。
 // 未指定策略或策略名无法识别时使用 auto。
 func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecision, error) {
-	eligible := FilterEligible(backends, req.Model)
+	return s.rank(FilterEligible(backends, req.Model), req)
+}
+
+// eligible 由调用方独占，按策略原地排序。
+func (s *Scorer) rank(eligible []BackendState, req RouteRequest) (RouteDecision, error) {
+	if s.omitted == "local" {
+		for i := range eligible {
+			eligible[i].ignoreLocal = true
+		}
+	}
 	if len(eligible) == 0 {
 		return RouteDecision{}, ErrNoEligibleBackend
 	}
@@ -162,8 +237,8 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 	case "least-conn":
 		// 优先选在途请求最少的节点；请求数相同时选 RTT 较低的节点。
 		sort.SliceStable(eligible, func(i, j int) bool {
-			li := eligible[i].Running + eligible[i].Waiting
-			lj := eligible[j].Running + eligible[j].Waiting
+			li := eligible[i].effectiveRunning() + eligible[i].Waiting
+			lj := eligible[j].effectiveRunning() + eligible[j].Waiting
 			if li != lj {
 				return li < lj
 			}
@@ -177,18 +252,18 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 	default:
 		// auto：先查前缀归属，再对每个候选计算综合代价（越低越优）。
 		type scoredItem struct {
-			state     BackendState
+			index     int
 			cost      RouteScore
 			prefixHit bool
 		}
 		owner := s.lookupPrefixOwner(req.PrefixKey)
 		items := make([]scoredItem, 0, len(eligible))
-		for _, b := range eligible {
-			hit := owner != "" && owner == b.Endpoint.NodeID
+		for idx, b := range eligible {
+			hit := owner.node != "" && owner.node == b.Endpoint.NodeID && owner.generation == b.EndpointGeneration
 			c := s.score(b, req, hit)
-			items = append(items, scoredItem{state: b, cost: c, prefixHit: hit})
+			items = append(items, scoredItem{index: idx, cost: c, prefixHit: hit})
 		}
-		sort.SliceStable(items, func(i, j int) bool {
+		sort.Slice(items, func(i, j int) bool {
 			if items[i].cost.Total == items[j].cost.Total {
 				return items[i].cost.Node < items[j].cost.Node
 			}
@@ -197,11 +272,11 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 		scores := make([]RouteScore, len(items))
 		ordered := make([]BackendState, len(items))
 		for i, it := range items {
-			ordered[i] = it.state
+			ordered[i] = eligible[it.index]
 			scores[i] = it.cost
 		}
 		return RouteDecision{
-			Selected:   items[0].state,
+			Selected:   ordered[0],
 			Candidates: ordered,
 			Score:      scores[0].Total,
 			Scores:     scores,
@@ -209,16 +284,6 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 			PrefixHit:  items[0].prefixHit,
 		}, nil
 	}
-}
-
-// lookupPrefixOwner 查询前缀绑定的节点 ID；未命中返回空串。
-func (s *Scorer) lookupPrefixOwner(prefixKey string) string {
-	if prefixKey == "" {
-		return ""
-	}
-	s.prefixMu.RLock()
-	defer s.prefixMu.RUnlock()
-	return s.prefixMap[prefixKey]
 }
 
 func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) float64 {
@@ -237,7 +302,7 @@ func (s *Scorer) score(b BackendState, req RouteRequest, prefixHit bool) RouteSc
 
 	estTPOT, prefillMsPerTok := estimateLatencies(b, req.Model)
 
-	waitDelay := float64(b.Waiting+b.Running) * estTPOT
+	waitDelay := float64(b.Waiting+b.effectiveRunning()) * estTPOT
 	prefillDelay := float64(req.PromptTokens) * prefillMsPerTok
 	// 排队等待与当前请求的预填充拆开；关闭 queue 仅忽略排队等待，保留异构硬件本身的预填充耗时差异。
 	switch s.omitted {
@@ -294,25 +359,41 @@ func estimateLatencies(b BackendState, model string) (tpotMs, prefillMsPerTok fl
 // FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。
 // VRAMTotalGB 为零时视为未知，跳过显存检查。
 func FilterEligible(backends []BackendState, model string) []BackendState {
-	fallback := requiredVRAMGB(model)
 	out := make([]BackendState, 0, len(backends))
 	for _, b := range backends {
-		if !b.Healthy || b.SlotMode != "online" {
-			continue
+		if b.exclusion(model) == "" {
+			out = append(out, b)
 		}
-		if !b.ServesModel(model) {
-			continue
-		}
-		minVRAM := fallback
-		if spec, ok := b.Deployments[model]; ok && spec.RequiredVRAMGB > 0 {
-			minVRAM = spec.RequiredVRAMGB
-		}
-		if b.VRAMTotalGB > 0 && b.VRAMTotalGB < minVRAM {
-			continue
-		}
-		out = append(out, b)
 	}
 	return out
+}
+
+func (b BackendState) exclusion(model string) string {
+	if !b.Routable() {
+		switch {
+		case b.SlotMode != "online":
+			return "slot"
+		case b.CircuitOpen:
+			return "circuit"
+		case !b.Ready:
+			return "not_ready"
+		case !b.ProbeHealthy:
+			return "health"
+		default:
+			return "metrics"
+		}
+	}
+	if !b.ServesModel(model) {
+		return "model"
+	}
+	minVRAM := b.Deployments[model].RequiredVRAMGB
+	if minVRAM <= 0 {
+		minVRAM = requiredVRAMGB(model)
+	}
+	if b.VRAMTotalGB > 0 && b.VRAMTotalGB < minVRAM {
+		return "vram"
+	}
+	return ""
 }
 
 // requiredVRAMGB 根据模型名估算最低显存需求（GB）。

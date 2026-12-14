@@ -11,7 +11,7 @@ fail(){ echo "  FAIL  $*"; FAILS=$((FAILS+1)); }
 step() { echo; echo "=================== $* ==================="; }
 
 step "1. Deploy a slow-but-healthy fake agent (serves only 'slow-model', chat sleeps 60s)"
-kubectl -n "$NS" delete deploy slow-agent svc slow-agent >/dev/null 2>&1 || true
+kubectl -n "$NS" delete deployment/slow-agent service/slow-agent --ignore-not-found >/dev/null || exit 1
 cat <<'EOF' | kubectl apply -f - >/dev/null
 apiVersion: apps/v1
 kind: Deployment
@@ -102,7 +102,7 @@ kubectl -n "$NS" exec deploy/postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$PO
 echo "expected: 499 rows with disconnected=t and total_tokens=0; balance unchanged at 1000000, frozen 0"
 
 step "6. Cleanup slow agent (tenant t-breaker left in place as evidence)"
-kubectl -n "$NS" delete deploy slow-agent svc slow-agent >/dev/null 2>&1 && echo "slow-agent removed"
+kubectl -n "$NS" delete deployment/slow-agent service/slow-agent --ignore-not-found >/dev/null || fail "slow-agent cleanup failed"
 
 step "7. Verdict"
 ROWS=$(kubectl -n "$NS" exec deploy/postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "select count(*) from usage_records where tenant_id='"'"'t-breaker'"'"' and status_code=499 and disconnected and total_tokens=0"' 2>/dev/null | tr -d '[:space:]')

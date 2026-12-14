@@ -34,6 +34,11 @@ type Config struct {
 	RedisAddr            string
 	PostgresDSN          string
 	PollInterval         time.Duration
+	CircuitCooldown      time.Duration
+	HalfOpen             bool
+	StrictMetrics        bool
+	MaxMetricsAge        time.Duration
+	PrefixTTL            time.Duration
 	DefaultRoutingPolicy string
 	RoutingOmitFactor    string
 	RoutingTrace         bool
@@ -69,18 +74,37 @@ func Load() Config {
 			images = nil
 		}
 	}
+	interval := time.Duration(pollMs) * time.Millisecond
 	return Config{
+		CircuitCooldown:      duration("CIRCUIT_COOLDOWN", 0),
+		HalfOpen:             strings.EqualFold(getEnv("CIRCUIT_HALF_OPEN", "false"), "true"),
+		StrictMetrics:        strings.EqualFold(getEnv("ROUTING_STRICT_METRICS", "false"), "true"),
+		MaxMetricsAge:        duration("ROUTING_MAX_METRICS_AGE", 3*interval+1200*time.Millisecond),
+		PrefixTTL:            duration("ROUTING_PREFIX_TTL", 0),
 		ImageTokens:          images,
 		TokenizerURLs:        urls,
 		ListenAddr:           getEnv("LISTEN_ADDR", ":8080"),
 		RedisAddr:            getEnv("REDIS_ADDR", "redis.kube-hetero-ai.svc.cluster.local:6379"),
 		PostgresDSN:          strings.TrimSpace(os.Getenv("POSTGRES_DSN")),
-		PollInterval:         time.Duration(pollMs) * time.Millisecond,
+		PollInterval:         interval,
 		DefaultRoutingPolicy: policy,
 		RoutingTrace:         strings.EqualFold(getEnv("ROUTING_TRACE", "false"), "true"),
 		RoutingOmitFactor:    strings.ToLower(strings.TrimSpace(os.Getenv("ROUTING_OMIT_FACTOR"))),
 		Backends:             parseBackends(os.Getenv("BACKEND_ENDPOINTS")),
 	}
+}
+
+func duration(key string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		log.Printf("invalid %s, using %s", key, fallback)
+		return fallback
+	}
+	return d
 }
 
 // getEnv 读取并 trim 环境变量；值为空时返回 fallback。

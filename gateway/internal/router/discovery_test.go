@@ -5,12 +5,89 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
 )
+
+func TestDiscardStaleProbe(t *testing.T) {
+	const online = `{"slot_mode":"online","ready":true}`
+	const offline = `{"slot_mode":"offline","ready":false}`
+	for _, tc := range []struct {
+		name, first, next string
+	}{
+		{"passive failure", online, ""},
+		{"address changed back", online, ""},
+		{"newer offline", online, offline},
+		{"late offline", offline, online},
+		{"late failure", "invalid", online},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/health" {
+					return
+				}
+				body := online
+				switch calls.Add(1) {
+				case 1:
+					close(started)
+					<-release
+					body = tc.first
+				case 2:
+					if tc.next != "" {
+						body = tc.next
+					}
+				}
+				fmt.Fprint(w, body)
+			}))
+			defer srv.Close()
+			ep := config.BackendEndpoint{NodeID: "n1", URL: srv.URL}
+			reg := NewDiscoveryRegistry([]config.BackendEndpoint{ep}, time.Second)
+			reg.client = srv.Client()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				reg.PollAll(ctx)
+			}()
+			select {
+			case <-started:
+			case <-done:
+				close(release)
+				t.Fatal("probe ended before /health reached the server")
+			}
+			switch tc.name {
+			case "passive failure":
+				reg.MarkUnhealthy("n1", 1, "upstream 502")
+			case "address changed back":
+				reg.Register(config.BackendEndpoint{NodeID: "n1", URL: srv.URL + "/other"})
+				reg.Register(ep)
+			default:
+				reg.PollAll(ctx)
+			}
+			want := reg.Snapshot()[0]
+			close(release)
+			<-done
+			if ctx.Err() != nil || want.Healthy != (tc.next == online) {
+				t.Fatalf("unexpected state before stale response: %+v, ctx=%v", want, ctx.Err())
+			}
+			if got := reg.Snapshot()[0]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("stale probe changed state from %+v to %+v", want, got)
+			}
+			reg.PollAll(ctx)
+			if got := reg.Snapshot()[0]; !got.Healthy || got.LastError != "" || got.ConsecutiveFailures != 0 {
+				t.Fatalf("fresh probe failed to recover node: %+v", got)
+			}
+		})
+	}
+}
 
 // The agent's /health is liveness-only since the slot-mode fix: it answers 200 with slot and upstream
 // state in the body. Routability is therefore decided by the body, not the status code.
@@ -139,9 +216,9 @@ func TestConcurrentPollSnapshotSelectAndMarkUnhealthy(t *testing.T) {
 						PrefixKey:    fmt.Sprintf("pk-%d", i%5),
 					})
 				case 2:
-					scorer.RecordPrefixAffinity(fmt.Sprintf("pk-%d", i%5), "n1")
+					scorer.RecordPrefixAffinity(fmt.Sprintf("pk-%d", i%5), "n1", 1)
 				case 3:
-					reg.MarkUnhealthy("n1", "simulated transient")
+					reg.MarkUnhealthy("n1", 1, "simulated transient")
 				}
 			}
 		}(g)
@@ -173,7 +250,7 @@ func TestProbeInvalidEndpointAndMetricsStatus(t *testing.T) {
 	ep.URL = srv.URL
 	reg.Register(ep)
 	reg.PollAll(context.Background())
-	if b := reg.Snapshot()[0]; b.ConsecutiveFailures != 2 || b.LastError != "metrics status 503" || b.Healthy {
+	if b := reg.Snapshot()[0]; b.ConsecutiveFailures != 0 || !b.ProbeHealthy || b.MetricsValid || b.MetricsError != "metrics status 503" || b.Healthy {
 		t.Fatal(b)
 	}
 }
@@ -237,7 +314,7 @@ vllm:kv_cache_usage_perc{model_name="bad"} NaN
 			fmt.Fprint(w, `{"mode":"metax","proxy_enabled":true,"slot_mode":"online","ready":true,"served_models":["qwen"]}`)
 			return
 		}
-		fmt.Fprint(w, "hetero_gpu_sample_real 1\nvllm:kv_cache_usage_perc{model_name=\"qwen\"} 0.85\n")
+		fmt.Fprint(w, "hetero_gpu_sample_real 1\nvllm:num_requests_running 0\nvllm:num_requests_waiting 0\nvllm:kv_cache_usage_perc{model_name=\"qwen\"} 0.85\n")
 	}))
 	defer srv.Close()
 

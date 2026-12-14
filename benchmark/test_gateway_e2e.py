@@ -210,7 +210,8 @@ async def test_sse_midstream_disconnect() -> None:
         p_tok, c_tok, t_tok, disc, status = rec
         assert disc is True, f"Expected disconnected=True, got {rec}"
         assert 1 <= c_tok <= 12, f"Expected partial completion tokens in [1..12], got {c_tok}"
-        assert status == 200
+        # SSE 已发出 HTTP 200，账单记录客户端中途断连的最终结果。
+        assert status == 499, f"Expected client disconnect in ledger, got {rec}"
 
         bal_row = conn.execute(
             "SELECT balance_tokens, frozen_tokens, total_used_tokens FROM tenant_quotas WHERE tenant_id = %s",
