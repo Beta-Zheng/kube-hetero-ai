@@ -1,6 +1,7 @@
 package router
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
@@ -116,7 +117,7 @@ func TestScorerLongContextAndPrefixAffinity(t *testing.T) {
 		t.Fatalf("expected colab-a100-mock for long context prefill, got %s", decLong.Selected.Endpoint.NodeID)
 	}
 
-	prefixKey := ComputePrefixKey("system: you are a scheduling expert")
+	prefixKey := ComputePrefixKey("Qwen3.5-9B", "system", "you are a scheduling expert")
 	s.RecordPrefixAffinity(prefixKey, "colab-a100-mock")
 	decHit, err := s.Select(backends, RouteRequest{
 		Model:        "Qwen3.5-9B",
@@ -197,4 +198,58 @@ func TestDeploymentOverridesModelFallback(t *testing.T) {
 	b.Healthy = true
 	b.ServedModels = []string{"other"}
 	check(0)
+}
+
+func TestPrefixScope(t *testing.T) {
+	text := strings.Repeat("a", 512)
+	k := ComputePrefixKey("m", "system", text)
+	for _, other := range []string{ComputePrefixKey("m", "system", text+"b"), ComputePrefixKey("n", "system", text), ComputePrefixKey("m", "user", text), ComputePrefixKey("m", "system", " "+text)} {
+		if k == other {
+			t.Fatal("different model, role or content shared a key")
+		}
+	}
+	if ComputePrefixKey("m", "system", " ") != "" {
+		t.Fatal("blank prefix")
+	}
+}
+
+func TestPrefixCannotOffsetUnrelatedQueueDelay(t *testing.T) {
+	s := NewScorer()
+	a := sampleBackends()[1]
+	a.Running, a.Waiting = 0, 0
+	b := a
+	b.Endpoint.NodeID = "busy"
+	b.Waiting = 1
+	s.RecordPrefixAffinity("shared", "busy")
+	req := RouteRequest{Model: "Qwen3.5-9B", PromptTokens: 6000, PrefixKey: "shared", Policy: "auto"}
+	for _, tc := range []struct {
+		prefix int
+		want   string
+	}{{0, a.Endpoint.NodeID}, {12, a.Endpoint.NodeID}, {4200, "busy"}} {
+		req.PrefixTokens = tc.prefix
+		got, err := s.Select([]BackendState{a, b}, req)
+		if err != nil || got.Selected.Endpoint.NodeID != tc.want {
+			t.Fatalf("prefix=%d selected %s: %v", tc.prefix, got.Selected.Endpoint.NodeID, err)
+		}
+	}
+	b.Waiting = 10
+	if s.computeCost(b, req, true) <= s.computeCost(a, req, false) {
+		t.Fatal("large queue ignored")
+	}
+}
+
+func TestRoundRobinIgnoresSnapshotOrder(t *testing.T) {
+	s := NewScorer()
+	nodes := sampleBackends()
+	for i := 0; i < 8; i++ {
+		nodes[0], nodes[1] = nodes[1], nodes[0]
+		d, err := s.Select(nodes, RouteRequest{Model: "Qwen3.5-9B", Policy: "round-robin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"colab-a100-mock", "moark-c500-mock"}[i%2]
+		if d.Selected.Endpoint.NodeID != want {
+			t.Fatalf("request %d: got %s, want %s", i, d.Selected.Endpoint.NodeID, want)
+		}
+	}
 }

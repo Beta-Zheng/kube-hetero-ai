@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -23,6 +24,7 @@ type RouteRequest struct {
 	SLA          string // "realtime" | "batch"
 	Policy       string // "auto" | "round-robin" | "least-conn"
 	PrefixKey    string
+	PrefixTokens int // 首条消息的估算长度，不包含后续消息。
 }
 
 // Candidates 按尝试顺序排列。PrefixHit 只表示前缀匹配，无法确认缓存是否命中。
@@ -54,19 +56,16 @@ func NewScorer() *Scorer {
 	}
 }
 
-// 空前缀返回空键，不参与前缀匹配。
-// 哈希只覆盖前 512 字节，取 SHA-256 的前 8 字节。相同键只表示路由偏好，
-// 无法判断推理引擎是否仍缓存该前缀。
-func ComputePrefixKey(text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
+// 同一模型的首条消息完全相同时才复用路由记录。保留空白，避免合并不同模板输入。
+func ComputePrefixKey(model, role, text string) string {
+	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	if len(text) > 512 {
-		text = text[:512]
+	h := sha256.New()
+	for _, field := range []string{model, role, text} {
+		fmt.Fprintf(h, "%d:%s", len(field), field)
 	}
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // 同一前缀可能来自不同会话，映射只记录最近一次选择的节点。
@@ -99,8 +98,9 @@ func (s *Scorer) Select(backends []BackendState, req RouteRequest) (RouteDecisio
 
 	switch policy {
 	case "round-robin":
-		// 原子自增后取模，构造从起始位置轮转的有序候选，天然无锁且线程安全。
-		idx := int(s.rrCounter.Add(1)-1) % len(eligible)
+		// 快照来自 map，同一组节点的遍历顺序可能在两次请求之间变化。
+		sort.Slice(eligible, func(i, j int) bool { return eligible[i].Endpoint.NodeID < eligible[j].Endpoint.NodeID })
+		idx := int((s.rrCounter.Add(1) - 1) % uint64(len(eligible)))
 		ordered := make([]BackendState, 0, len(eligible))
 		for i := 0; i < len(eligible); i++ {
 			ordered = append(ordered, eligible[(idx+i)%len(eligible)])
@@ -188,10 +188,12 @@ func (s *Scorer) computeCost(b BackendState, req RouteRequest, prefixHit bool) f
 	}
 	hitBonus := 0.0
 	if prefixHit {
-		hitBonus = 1.0
+		// 后续消息再长也不会增加可复用的前缀。奖励不超过该段的估算预填充代价。
+		shared := max(0, min(req.PrefixTokens, req.PromptTokens))
+		hitBonus = math.Min(w5, w2*float64(shared)*prefillMsPerTok)
 	}
 
-	return w1*b.RTTMs + w2*queueDelay + w3*(kvExcess*kvExcess) + w4*unitCost - w5*hitBonus
+	return w1*b.RTTMs + w2*queueDelay + w3*(kvExcess*kvExcess) + w4*unitCost - hitBonus
 }
 
 // FilterEligible 过滤掉不健康/非 online、未提供目标模型以及显存不足的节点。

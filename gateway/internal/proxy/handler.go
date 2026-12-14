@@ -303,14 +303,17 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	if policy == "" {
 		policy = h.cfg.DefaultRoutingPolicy
 	}
-	// 相同前缀优先发往上次处理该前缀的节点。
-	prefixKey := router.ComputePrefixKey(prefixSrc)
+	var prefixKey string
+	if prefixSrc != "" && len(parsed.Messages) > 0 {
+		prefixKey = router.ComputePrefixKey(parsed.Model, parsed.Messages[0].Role, prefixSrc)
+	}
 	decision, err := h.scorer.Select(h.registry.Snapshot(), router.RouteRequest{
 		Model:        parsed.Model,
 		PromptTokens: estPrompt,
 		SLA:          c.GetHeader("X-SLA"),
 		Policy:       policy,
 		PrefixKey:    prefixKey,
+		PrefixTokens: utf8.RuneCountInString(prefixSrc) / 2,
 	})
 	if err != nil {
 		// 无可用后端时也必须结算，把预扣额度退还租户。
@@ -510,10 +513,8 @@ func estimatePromptAndPrefix(parsed parsedChatRequest, perImage int32) (int, str
 		default:
 			textOnly = false
 		}
-		if i == 0 || strings.EqualFold(msg.Role, "system") {
-			if prefixSrc == "" {
-				prefixSrc = s
-			}
+		if i == 0 {
+			prefixSrc = s
 		}
 		totalText.WriteString(s)
 		totalText.WriteByte(' ')

@@ -29,7 +29,7 @@ def candidates(backends, model):
 
 
 def payload(args, prefix):
-    # The scorer hashes the first 512 bytes of the first message.
+    # Keep the first message identical for each repeated document.
     text = f"Document {prefix:04d}. " + "The scheduler assigns each task to a GPU. " * args.repeats
     return {
         "model": args.model, "temperature": 0, "stream": True,
