@@ -47,9 +47,12 @@ kubectl create -f deploy/kueue/02-offline-batch-job.yaml
 
 ### 3. 测试与集群验证
 
+Python 测试依赖可用 `python -m pip install -r agent/requirements.txt pytest requests` 安装。Linux 上设置 `TEST_REDIS_SERVER` 为 Redis 7.4 可执行文件的绝对路径，才能运行 AOF 进程恢复测试。CI 固定使用 Redis 7.4.12。
+
 ```bash
 make lint         # Go vet + Python 语法检查
-make test-unit    # agent pytest + gateway/controller 单元测试
+make test-unit    # Agent、实验脚本、网关与控制器单元测试
+python benchmark/verify_a100_results.py  # 核对归档清单与可离线验证的结果
 make test-race    # Go -race 竞态检测（GitHub Actions CI 自动执行）
 make verify-mock  # K8s 集群端到端 Mock 校验（需集群）
 make test-chaos   # 慢节点防误熔断 + 切槽窗口竞态探针（需集群）
@@ -95,6 +98,8 @@ kube-hetero-ai/
 
 ### 实验 2：Prefix Cache 加速与网关策略验证
 
+[双卡实测](benchmark/README.md#c500-与-a100-双节点探测复测requires_cluster)中，网关与 A100 同机，C500 经 SSH 转发。自动路由的 30 个请求均发往 A100。当时 KV 指标名不兼容，不能据此判断 KV 惩罚是否有效。独立控制面的五项消融须按[真机验收条件](benchmark/README.md#真机路由消融的验收条件)重测。
+
 - **Prefix Cache 实测（`Qwen3.5-9B` 首次与重复输入，目标长度 256–6144，p 为实际长度）**：
   - **A100-40GB（经 `hetero-node-agent` 代理）**：`p=199` `61.38 -> 55.11 ms`（`-10.22%`）。`p=1243` `122.76 -> 55.80 ms`（`-54.55%`）。`p=2449` `212.86 -> 60.34 ms`（`-71.65%`）。`p=3655` `294.20 -> 64.85 ms`（**`-77.96%`**）。
   - **C500-64GB（[real_c500_prefill_prefix.json](benchmark/results/real_c500_prefill_prefix.json)）**：`p=205` `45.67 -> 44.38 ms`（`-2.81%`）。`p=1250` `161.74 -> 47.35 ms`（`-70.73%`）。`p=2456` `294.35 -> 60.13 ms`（`-79.57%`）。`p=3662` `403.52 -> 78.72 ms`（**`-80.49%`**）。
@@ -111,6 +116,8 @@ kube-hetero-ai/
   - 单实例混跑无隔离：在线 TTFT P99 **`965.59 ms`**（GPU 利用率 `68%`，功耗 `193 W`）。
   - 显存配额隔离（常驻在线实例 `Slot-0` + 离线实例 `Slot-1`）：在线 TTFT P99 降至 **`225.23 ms`**（**降幅 `76.67%`**），总吞吐 `247.6 tok/s`，GPU 利用率提升至 **`87%`**（`54.1/64 GiB`，`211 W`）。
   - 模拟流量高峰抢占回收弹性槽位（`Slot-1`）：切换耗时 **`1.52 s`**，在线吞吐提升至 `229.65 tok/s`。
+
+下图只展示上述 C500 历史负载。显存配额不隔离计算单元。A100 上的旧混部脚本漏计离线收尾时间，相关吞吐数据[已归档待重测](benchmark/results/ARCHIVE.md)。
 
 ![Exp 3 Colocation Isolation](docs/charts/exp3_colocation_isolation.png)
 

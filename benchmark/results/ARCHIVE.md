@@ -6,7 +6,7 @@
 
 ## 一、可用记录：通过离线自动校验
 
-以下命令在仓库根目录执行，可离线复核下表全部 8 份记录：
+在仓库根目录运行以下命令。脚本检查每份 JSON 和 CSV 是否有且仅有一个归档条目，并复核下表记录。其余文件只检查索引覆盖情况。
 
 ```bash
 python benchmark/verify_a100_results.py
@@ -21,7 +21,7 @@ python benchmark/verify_a100_results.py
 | [real_a100_tokenizer_bytewise.json](real_a100_tokenizer_bytewise.json) | `master` | A100-80GB `Qwen3-4B` 断连计费（逐字节读流） | 48 笔共扣 `114235` Token；8 笔带累计用量的长输入断连因逐字节读流延迟断开，多计 9–13 Token。 |
 | [real_a100_tokenizer_blocks.json](real_a100_tokenizer_blocks.json) | `master` | A100-80GB `Qwen3-4B` 断连计费（按网络块读流） | 48 笔共扣 `114046` Token，输出 Token ID 数与账单全部一致。 |
 | [real_a100_replicas.json](real_a100_replicas.json) | `master` | 双网关副本 PostgreSQL 停机恢复 | 16 笔（每副本 8 笔）在停库期间暂存 Redis，恢复后全量落库，合计 422 Token，无重复无缺失。 |
-| [real_a100_restart.json](real_a100_restart.json) | `master` | 双网关副本停库并强杀网关重启恢复 | 停库并强制退出两个网关后 16 笔仍在队列中，重启后全量落库，合计 422 Token。未测试 Redis 故障。 |
+| [real_a100_restart.json](real_a100_restart.json) | `master` | 双网关副本停库并强制退出网关后重启恢复 | 停库并强制退出两个网关后 16 笔仍在队列中，重启后全量落库，合计 422 Token。未测试 Redis 故障。 |
 
 ---
 
@@ -29,15 +29,15 @@ python benchmark/verify_a100_results.py
 
 ### 1. `optimization-plan` 新增单卡模型评测（5 份）
 
-这 5 份文件包含完整逐笔明细和实测 `usage`，数据本身没有错误，但只反映单张 A100-80GB 上模型或推理引擎的表现，不代表多节点调度系统能力；且均产于 `c94bf8f` 之前，未记录新版 `engine_flags` 或 `dataset_sha256` 字段。
+这 5 份文件包含完整逐笔明细和实测 `usage`，可复核部分统计，只反映单张 A100-80GB 上模型或推理引擎的表现，不代表多节点调度系统能力；且均产于 `c94bf8f` 之前，未记录新版 `engine_flags` 或 `dataset_sha256` 字段。
 
 | 文件 | 来源提交 | 测试内容 | 关键结果 |
 | --- | --- | --- | --- |
 | [real_a100_80g_qwen4_capacity.json](real_a100_80g_qwen4_capacity.json) | `b0a8b10` | `Qwen4-35B-A3B-AWQ` 容量扫描（`enforce_eager=True`） | 109 批共 637/637 成功，逐笔含实测 `usage.prompt_tokens`、`ttft_ms`、`elapsed_ms` 与前后前缀缓存计数。如 `1024 / c=1 / out=128` 耗时 `14889.5 ms`。 |
 | [real_a100_80g_qwen4_capacity_cudagraph.json](real_a100_80g_qwen4_capacity_cudagraph.json) | `b0a8b10` | `Qwen4-35B-A3B-AWQ` 同构对照（`enforce_eager=False`，开启 CUDA Graph） | 109 批共 637/637 成功。同项 `1024 / c=1 / out=128` 耗时降至 `998.9 ms`。 |
 | [real_a100_80g_qwen4_thinking_ablation.json](real_a100_80g_qwen4_thinking_ablation.json) | `b0a8b10` | `Qwen4-35B-A3B-AWQ` 思考开关延迟对比 | 8+8 笔全部成功。关思考正文 TTFT P50 `162.95 ms`、均输出 `629.2` Token；开思考正文 TTFT P50 `1960.03 ms`、均输出 `951.4` Token。 |
-| [real_a100_80g_qwen4_thinking_gsm8k50.json](real_a100_80g_qwen4_thinking_gsm8k50.json) | `038e324` | `Qwen4-35B-A3B-AWQ` GSM8K-50（`max_tokens=2048`） | 50+50 笔全部成功且无截断：关思考 47/50，开思考 49/50。缺少 `finish` 与 `dataset_sha256` 字段。 |
-| [real_a100_80g_qwen4_fp8_gsm8k50.json](real_a100_80g_qwen4_fp8_gsm8k50.json) | `c0dcb49` | `Qwen4-35B-A3B-FP8` GSM8K-50（`max_tokens=2048`） | 50+50 笔全部成功且无截断：关思考 47/50，开思考 49/50。缺少 `finish` 与 `dataset_sha256` 字段。 |
+| [real_a100_80g_qwen4_thinking_gsm8k50.json](real_a100_80g_qwen4_thinking_gsm8k50.json) | `038e324` | `Qwen4-35B-A3B-AWQ` GSM8K-50（`max_tokens=2048`） | 50+50 笔全部收到完整响应，未记录结束原因：关思考 47/50，开思考 49/50。缺少 `finish` 与 `dataset_sha256` 字段。 |
+| [real_a100_80g_qwen4_fp8_gsm8k50.json](real_a100_80g_qwen4_fp8_gsm8k50.json) | `c0dcb49` | `Qwen4-35B-A3B-FP8` GSM8K-50（`max_tokens=2048`） | 50+50 笔全部收到完整响应，未记录结束原因：关思考 47/50，开思考 49/50。缺少 `finish` 与 `dataset_sha256` 字段。 |
 
 ### 2. `master` 已有实测与回归记录（23 组）
 
@@ -53,7 +53,7 @@ python benchmark/verify_a100_results.py
 
 ### 影响多份路由与审计记录的已知代码问题
 
-- **KV 缓存指标名当时未兼容 vLLM V1（代码已在 `be40aee` 修复）**：在 `be40aee` 之前，`agent/hetero_node_agent.py`（`_sync_upstream_vllm_metrics`）与 `gateway/internal/router/discovery.go`（`parsePrometheusMetrics`）只解析旧指标名 `vllm:gpu_cache_usage_perc`，没有解析 vLLM 0.28 / 0.35 使用的 `vllm:kv_cache_usage_perc`。因此所有在 `be40aee` 之前采集、经代理接入新版 vLLM 的路由和审计记录中，`kv_cache_usage_perc` / `kv_usage` 全程为 `0`，KV 拥堵惩罚项未生效。
+- **KV 缓存指标名当时未兼容 vLLM V1（代码已在 `be40aee` 修复）**：在 `be40aee` 之前，`agent/hetero_node_agent.py`（`_sync_upstream_vllm_metrics`）与 `gateway/internal/router/discovery.go`（`parsePrometheusMetrics`）只解析旧指标名 `vllm:gpu_cache_usage_perc`，没有解析 vLLM 0.28 / 0.35 使用的 `vllm:kv_cache_usage_perc`。此前只提供新指标名的引擎可能被误记为零。在双卡探测复测记录中，`kv_cache_usage_perc` / `kv_usage` 全程为 `0`，KV 拥堵惩罚项未生效。
 
 ### 1. `optimization-plan` 中过时或存在缺陷的记录（11 份）
 
@@ -61,9 +61,9 @@ python benchmark/verify_a100_results.py
 
 | 文件 | 来源提交 | 存在的代码 / 脚本 / 环境问题 | 替代或处理方式 |
 | --- | --- | --- | --- |
-| [real_a100_80g_gemma4_gateway_audit_and_mm.json](real_a100_80g_gemma4_gateway_audit_and_mm.json) | `7f8eb2e`、`ab3fa9a` | ① `backends_after` 显示 `vram_used_gb=20`、`gpu_util_ratio=0.08`、`rtt_ms=30`，精确命中 `MockCollector` 公式，说明 Agent 跑在无 GPU 机器上并退回了模拟数据；② PG 账单有 31 笔，但 JSON 客户端明细只保存了 30 笔，漏记预热请求 `req-ec63d050-dbb6-49ef-89aa-165932e65ac7`；③ 缺少 `c94bf8f` 修复后的 `valid` 字段与逐笔对账检查；④ 受 KV 指标名问题影响 `kv_cache_usage_perc=0`。 | 需在真机 Agent 上用修复后的 [run_gce_gateway_audit_gemma4.py](../run_gce_gateway_audit_gemma4.py) 重跑。 |
+| [real_a100_80g_gemma4_gateway_audit_and_mm.json](real_a100_80g_gemma4_gateway_audit_and_mm.json) | `7f8eb2e`、`ab3fa9a` | ① `backends_after` 显示 `vram_used_gb=20`、`gpu_util_ratio=0.08`、`rtt_ms=30`，精确命中 `MockCollector` 公式，符合模拟采样特征，无法确认当时的实际硬件采集状态；② PG 账单有 31 笔，但 JSON 客户端明细只保存了 30 笔，漏记预热请求 `req-ec63d050-dbb6-49ef-89aa-165932e65ac7`；③ 缺少 `c94bf8f` 修复后的 `valid` 字段与逐笔对账检查；④ 受 KV 指标名问题影响 `kv_cache_usage_perc=0`。 | 需在真机 Agent 上用修复后的 [run_gce_gateway_audit_gemma4.py](../run_gce_gateway_audit_gemma4.py) 重跑。 |
 | [real_a100_80g_qwen4_e3_colocation.json](real_a100_80g_qwen4_e3_colocation.json) | `038e324` | 运行于 `c94bf8f` 修复前，吞吐分母漏计最后一批离线请求的收尾时间 `drain_s`，且缺少 `valid` 与逐笔明细，不能直接按文件内吞吐对比。另该文件记录了无 MIG/MPS 算力隔离时双进程 Group C 在线 TTFT P99 升至 `11579.5 ms`（高于单进程 Group B 的 `788.8 ms`），仅作问题复现参考。 | 需用修复后的 [run_a100_e3_colocation.py](../run_a100_e3_colocation.py) 重跑。 |
-| [real_a100_80g_e4_kueue_5stage.json](real_a100_80g_e4_kueue_5stage.json) | `7f8eb2e`、`ab3fa9a` | ① 离线 Pod 从 suspend 到退出仅 `1.1 ms`（`350.7 -> 351.8 ms`），说明是轻量占位容器而非真正占用 GPU 显存的批处理作业；② `scale_down_to_offline_resumed` 为 `null`，未验证缩容恢复和 Kueue Workload 清理；③ 轮询观测出现 `t3b_slotlease_online`（`1133.5 ms`）晚于 `t4_gateway_ready`（`1095.5 ms`）；④ 由手动 `kubectl scale` 触发，未走 KEDA；⑤ 缺少 `c94bf8f` 新增的 `valid`、`restored`、`original_pods`、`restored_pods`、`surge_job_uid` 字段。 | 需用修复后的 [run_e4_kueue_5stage.py](../run_e4_kueue_5stage.py) 配合真实占显存作业和 KEDA 重跑。 |
+| [real_a100_80g_e4_kueue_5stage.json](real_a100_80g_e4_kueue_5stage.json) | `7f8eb2e`、`ab3fa9a` | ① 离线 Pod 从 suspend 到退出仅 `1.1 ms`（`350.7 -> 351.8 ms`），仅凭这个观测间隔无法确认离线作业占用或释放了 GPU 显存；② `scale_down_to_offline_resumed` 为 `null`，未验证缩容恢复和 Kueue Workload 清理；③ 轮询观测出现 `t3b_slotlease_online`（`1133.5 ms`）晚于 `t4_gateway_ready`（`1095.5 ms`）；④ 由手动 `kubectl scale` 触发，未走 KEDA；⑤ 缺少 `c94bf8f` 新增的 `valid`、`restored`、`original_pods`、`restored_pods`、`surge_job_uid` 字段。 | 需用修复后的 [run_e4_kueue_5stage.py](../run_e4_kueue_5stage.py) 配合真实占显存作业和 KEDA 重跑。 |
 | [real_c500_a100_qwen38_e2_strategy_compare.json](real_c500_a100_qwen38_e2_strategy_compare.json) | `e8dc5fb` | 运行于 `f55b001`、`6ea0b21` 与 `be40aee` 修复前：使用写死模拟 RTT，包含未核实单价算出的 `usd_per_million_output_tokens`（`$7.39–$7.59`），无逐笔 `rows`、无 `X-Route-Candidates` 轨迹和节点分布，且 `kv_usage` 未采集、`cache_samples=0`。 | 已被新版脚本与 `probe_comparison` 流程取代；KV 指标解析已在 `be40aee` 修复，待在均衡延迟条件下重跑。 |
 | [real_c500_a100_qwen38_e2_ablation_compare.json](real_c500_a100_qwen38_e2_ablation_compare.json) | `e8dc5fb` | 同上：产于 `f55b001`、`6ea0b21` 与 `be40aee` 之前，使用模拟 RTT 与未核实美元成本，无逐笔明细和候选轨迹，且 KV 因子实际输入恒为 `0`。 | KV 指标解析已在 `be40aee` 修复，待在高负载或均衡延迟条件下重跑。 |
 | [real_c500_a100_qwen38_e6_failover.json](real_c500_a100_qwen38_e6_failover.json) | `e8dc5fb` | 运行于 `c94bf8f` 与 `639199e` 之前，缺少 `phase`、`valid`、`restored` 字段；同一条 `"Reply with OK."` 请求在 A100 输出 2 Token、在 C500 输出 8 或 12 Token。 | 计划内下线部分已由 [real_c500_a100_qwen38_probe_comparison.json](real_c500_a100_qwen38_probe_comparison.json) 取代。 |
