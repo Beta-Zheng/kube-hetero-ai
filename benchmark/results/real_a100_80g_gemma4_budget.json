@@ -1,0 +1,3861 @@
+{
+  "model": "gemma-4-26B-A4B-it",
+  "dataset_sha256": "b11c90e52922d84555de6501f6ab3fc96e2811b78b7a6e9ddbca7c432e110de4",
+  "gpu": "NVIDIA A100-SXM4-80GB, 81920 MiB, 580.82.07",
+  "engine_args": [
+    "/tmp/gemma-4-26B-A4B-it",
+    "--served-model-name",
+    "gemma-4-26B-A4B-it",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "18003",
+    "--max-model-len",
+    "16384",
+    "--max-num-seqs",
+    "16",
+    "--gpu-memory-utilization",
+    "0.88",
+    "--reasoning-parser",
+    "gemma4",
+    "--enable-prefix-caching",
+    ""
+  ],
+  "concurrency": 8,
+  "temperature": 0,
+  "raw_dataset_sha256": "36e37d92dbf947811b3f88fb6d694792313b558c227322b2f5490be21bcb6a20",
+  "vllm": "0.35.0rc1.dev877+g47ef7350b",
+  "max_model_len": 16384,
+  "rows": [
+    {
+      "sample_id": "gsm8k_0507",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 4185,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.5,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1255",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 119,
+        "total_tokens": 2076,
+        "completion_tokens": 1957,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1677
+        }
+      },
+      "elapsed_s": 30.288,
+      "content_chars": 866,
+      "last_line": "FINAL: 12",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0695",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 92,
+        "total_tokens": 504,
+        "completion_tokens": 412,
+        "completion_tokens_details": {
+          "reasoning_tokens": 282
+        }
+      },
+      "elapsed_s": 7.276,
+      "content_chars": 343,
+      "last_line": "FINAL: 5",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0816",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 87,
+        "total_tokens": 788,
+        "completion_tokens": 701,
+        "completion_tokens_details": {
+          "reasoning_tokens": 516
+        }
+      },
+      "elapsed_s": 11.452,
+      "content_chars": 526,
+      "last_line": "FINAL: 4500",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0699",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 2226,
+        "completion_tokens": 2142,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1989
+        }
+      },
+      "elapsed_s": 33.079,
+      "content_chars": 553,
+      "last_line": "FINAL: 8",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0002",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 4204,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.51,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0532",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 93,
+        "total_tokens": 4189,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.509,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1068",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 4205,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.505,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1115",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 117,
+        "total_tokens": 2601,
+        "completion_tokens": 2484,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2194
+        }
+      },
+      "elapsed_s": 37.222,
+      "content_chars": 1005,
+      "last_line": "FINAL: 5",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0852",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 4202,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.485,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0930",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 138,
+        "total_tokens": 1049,
+        "completion_tokens": 911,
+        "completion_tokens_details": {
+          "reasoning_tokens": 689
+        }
+      },
+      "elapsed_s": 13.759,
+      "content_chars": 698,
+      "last_line": "FINAL: 14",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1139",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 114,
+        "total_tokens": 4210,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.631,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0003",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 85,
+        "total_tokens": 839,
+        "completion_tokens": 754,
+        "completion_tokens_details": {
+          "reasoning_tokens": 590
+        }
+      },
+      "elapsed_s": 11.381,
+      "content_chars": 565,
+      "last_line": "FINAL: 540",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0544",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 864,
+        "completion_tokens": 780,
+        "completion_tokens_details": {
+          "reasoning_tokens": 437
+        }
+      },
+      "elapsed_s": 11.741,
+      "content_chars": 903,
+      "last_line": "FINAL: 80",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1193",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 142,
+        "total_tokens": 4238,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.773,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0084",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 75,
+        "total_tokens": 923,
+        "completion_tokens": 848,
+        "completion_tokens_details": {
+          "reasoning_tokens": 443
+        }
+      },
+      "elapsed_s": 12.681,
+      "content_chars": 1092,
+      "last_line": "FINAL: 15",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1199",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 209,
+        "total_tokens": 4305,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.851,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1032",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 131,
+        "total_tokens": 4227,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.851,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0638",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 3729,
+        "completion_tokens": 3640,
+        "completion_tokens_details": {
+          "reasoning_tokens": 3338
+        }
+      },
+      "elapsed_s": 54.933,
+      "content_chars": 800,
+      "last_line": "FINAL: 12.00",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1216",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 147,
+        "total_tokens": 4243,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.85,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0215",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 761,
+        "completion_tokens": 649,
+        "completion_tokens_details": {
+          "reasoning_tokens": 440
+        }
+      },
+      "elapsed_s": 9.761,
+      "content_chars": 619,
+      "last_line": "FINAL: 44",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1176",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 200,
+        "total_tokens": 4296,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.803,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0178",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 1298,
+        "completion_tokens": 1209,
+        "completion_tokens_details": {
+          "reasoning_tokens": 988
+        }
+      },
+      "elapsed_s": 18.365,
+      "content_chars": 604,
+      "last_line": "FINAL: 122",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0716",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 1758,
+        "completion_tokens": 1646,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1403
+        }
+      },
+      "elapsed_s": 25.034,
+      "content_chars": 776,
+      "last_line": "FINAL: 770",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1318",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 95,
+        "total_tokens": 1891,
+        "completion_tokens": 1796,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1590
+        }
+      },
+      "elapsed_s": 27.225,
+      "content_chars": 698,
+      "last_line": "FINAL: 14",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0584",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 4204,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.93,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0491",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 95,
+        "total_tokens": 808,
+        "completion_tokens": 713,
+        "completion_tokens_details": {
+          "reasoning_tokens": 552
+        }
+      },
+      "elapsed_s": 10.675,
+      "content_chars": 514,
+      "last_line": "FINAL: 16",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1266",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 102,
+        "total_tokens": 1098,
+        "completion_tokens": 996,
+        "completion_tokens_details": {
+          "reasoning_tokens": 760
+        }
+      },
+      "elapsed_s": 14.818,
+      "content_chars": 814,
+      "last_line": "FINAL: 147",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1135",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 94,
+        "total_tokens": 663,
+        "completion_tokens": 569,
+        "completion_tokens_details": {
+          "reasoning_tokens": 390
+        }
+      },
+      "elapsed_s": 8.398,
+      "content_chars": 562,
+      "last_line": "FINAL: 32",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0138",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 124,
+        "total_tokens": 4220,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.942,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1272",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 125,
+        "total_tokens": 1107,
+        "completion_tokens": 982,
+        "completion_tokens_details": {
+          "reasoning_tokens": 738
+        }
+      },
+      "elapsed_s": 14.618,
+      "content_chars": 737,
+      "last_line": "FINAL: 296",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1110",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 128,
+        "total_tokens": 2276,
+        "completion_tokens": 2148,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1891
+        }
+      },
+      "elapsed_s": 32.215,
+      "content_chars": 916,
+      "last_line": "FINAL: 60",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0193",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 173,
+        "total_tokens": 4269,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.054,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0973",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 79,
+        "total_tokens": 4175,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.11,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1003",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 115,
+        "total_tokens": 4211,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 62.134,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0334",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 3472,
+        "completion_tokens": 3366,
+        "completion_tokens_details": {
+          "reasoning_tokens": 3108
+        }
+      },
+      "elapsed_s": 51.084,
+      "content_chars": 815,
+      "last_line": "FINAL: 6",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0736",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 1644,
+        "completion_tokens": 1555,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1310
+        }
+      },
+      "elapsed_s": 23.566,
+      "content_chars": 772,
+      "last_line": "FINAL: 3",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0911",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 111,
+        "total_tokens": 1440,
+        "completion_tokens": 1329,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1079
+        }
+      },
+      "elapsed_s": 20.337,
+      "content_chars": 844,
+      "last_line": "FINAL: 64",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0284",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 154,
+        "total_tokens": 4250,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.912,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0137",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 127,
+        "total_tokens": 4223,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.848,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0282",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 4204,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 61.721,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0750",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 4205,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 60.875,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0421",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 101,
+        "total_tokens": 4197,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 60.779,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0717",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 94,
+        "total_tokens": 4190,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 59.846,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1207",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 122,
+        "total_tokens": 1338,
+        "completion_tokens": 1216,
+        "completion_tokens_details": {
+          "reasoning_tokens": 998
+        }
+      },
+      "elapsed_s": 18.183,
+      "content_chars": 712,
+      "last_line": "FINAL: 64",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0355",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 692,
+        "completion_tokens": 580,
+        "completion_tokens_details": {
+          "reasoning_tokens": 368
+        }
+      },
+      "elapsed_s": 8.539,
+      "content_chars": 732,
+      "last_line": "FINAL: 34",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0635",
+      "limit": 4096,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 4212,
+        "completion_tokens": 4096,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4095
+        }
+      },
+      "elapsed_s": 52.81,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0518",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 2079,
+        "completion_tokens": 1963,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1558
+        }
+      },
+      "elapsed_s": 29.541,
+      "content_chars": 1155,
+      "last_line": "FINAL: 32",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0668",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 96,
+        "total_tokens": 790,
+        "completion_tokens": 694,
+        "completion_tokens_details": {
+          "reasoning_tokens": 535
+        }
+      },
+      "elapsed_s": 10.569,
+      "content_chars": 555,
+      "last_line": "FINAL: 3",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0722",
+      "limit": 4096,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 148,
+        "total_tokens": 1390,
+        "completion_tokens": 1242,
+        "completion_tokens_details": {
+          "reasoning_tokens": 948
+        }
+      },
+      "elapsed_s": 16.199,
+      "content_chars": 986,
+      "last_line": "FINAL: 255",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0507",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 8281,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 125.417,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1255",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 119,
+        "total_tokens": 2076,
+        "completion_tokens": 1957,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1677
+        }
+      },
+      "elapsed_s": 28.803,
+      "content_chars": 866,
+      "last_line": "FINAL: 12",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0695",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 92,
+        "total_tokens": 504,
+        "completion_tokens": 412,
+        "completion_tokens_details": {
+          "reasoning_tokens": 282
+        }
+      },
+      "elapsed_s": 5.791,
+      "content_chars": 343,
+      "last_line": "FINAL: 5",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0816",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 87,
+        "total_tokens": 788,
+        "completion_tokens": 701,
+        "completion_tokens_details": {
+          "reasoning_tokens": 516
+        }
+      },
+      "elapsed_s": 9.969,
+      "content_chars": 526,
+      "last_line": "FINAL: 4500",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0699",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 2226,
+        "completion_tokens": 2142,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1989
+        }
+      },
+      "elapsed_s": 31.595,
+      "content_chars": 553,
+      "last_line": "FINAL: 8",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0002",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 8300,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 125.428,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0532",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 93,
+        "total_tokens": 4882,
+        "completion_tokens": 4789,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4354
+        }
+      },
+      "elapsed_s": 71.717,
+      "content_chars": 1121,
+      "last_line": "FINAL: 25",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1068",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 8301,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 125.427,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1115",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 117,
+        "total_tokens": 4822,
+        "completion_tokens": 4705,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4428
+        }
+      },
+      "elapsed_s": 70.924,
+      "content_chars": 939,
+      "last_line": "FINAL: 5",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0852",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 6999,
+        "completion_tokens": 6893,
+        "completion_tokens_details": {
+          "reasoning_tokens": 6533
+        }
+      },
+      "elapsed_s": 106.244,
+      "content_chars": 1127,
+      "last_line": "FINAL: 123",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0930",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 138,
+        "total_tokens": 1049,
+        "completion_tokens": 911,
+        "completion_tokens_details": {
+          "reasoning_tokens": 689
+        }
+      },
+      "elapsed_s": 13.758,
+      "content_chars": 698,
+      "last_line": "FINAL: 14",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1139",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 114,
+        "total_tokens": 8306,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 126.534,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0003",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 85,
+        "total_tokens": 839,
+        "completion_tokens": 754,
+        "completion_tokens_details": {
+          "reasoning_tokens": 590
+        }
+      },
+      "elapsed_s": 11.403,
+      "content_chars": 565,
+      "last_line": "FINAL: 540",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0544",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 864,
+        "completion_tokens": 780,
+        "completion_tokens_details": {
+          "reasoning_tokens": 437
+        }
+      },
+      "elapsed_s": 11.938,
+      "content_chars": 903,
+      "last_line": "FINAL: 80",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1193",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 142,
+        "total_tokens": 8334,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 126.962,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0084",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 75,
+        "total_tokens": 881,
+        "completion_tokens": 806,
+        "completion_tokens_details": {
+          "reasoning_tokens": 443
+        }
+      },
+      "elapsed_s": 12.332,
+      "content_chars": 1024,
+      "last_line": "FINAL: 15",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1199",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 209,
+        "total_tokens": 4537,
+        "completion_tokens": 4328,
+        "completion_tokens_details": {
+          "reasoning_tokens": 4040
+        }
+      },
+      "elapsed_s": 67.876,
+      "content_chars": 969,
+      "last_line": "FINAL: 2",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1032",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 131,
+        "total_tokens": 8323,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 127.02,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0638",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 8281,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 125.708,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1216",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 147,
+        "total_tokens": 8339,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 125.707,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0215",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 959,
+        "completion_tokens": 847,
+        "completion_tokens_details": {
+          "reasoning_tokens": 644
+        }
+      },
+      "elapsed_s": 12.894,
+      "content_chars": 603,
+      "last_line": "FINAL: 44",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1176",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 200,
+        "total_tokens": 8392,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 125.703,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0178",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 1244,
+        "completion_tokens": 1155,
+        "completion_tokens_details": {
+          "reasoning_tokens": 934
+        }
+      },
+      "elapsed_s": 17.666,
+      "content_chars": 604,
+      "last_line": "FINAL: 122",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0716",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 1761,
+        "completion_tokens": 1649,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1404
+        }
+      },
+      "elapsed_s": 25.19,
+      "content_chars": 784,
+      "last_line": "FINAL: 770",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1318",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 95,
+        "total_tokens": 1089,
+        "completion_tokens": 994,
+        "completion_tokens_details": {
+          "reasoning_tokens": 801
+        }
+      },
+      "elapsed_s": 15.262,
+      "content_chars": 674,
+      "last_line": "FINAL: 14",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0584",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 8300,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 126.034,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0491",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 95,
+        "total_tokens": 817,
+        "completion_tokens": 722,
+        "completion_tokens_details": {
+          "reasoning_tokens": 561
+        }
+      },
+      "elapsed_s": 11.081,
+      "content_chars": 513,
+      "last_line": "FINAL: 16",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1266",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 102,
+        "total_tokens": 1066,
+        "completion_tokens": 964,
+        "completion_tokens_details": {
+          "reasoning_tokens": 728
+        }
+      },
+      "elapsed_s": 14.801,
+      "content_chars": 814,
+      "last_line": "FINAL: 147",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1135",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 94,
+        "total_tokens": 663,
+        "completion_tokens": 569,
+        "completion_tokens_details": {
+          "reasoning_tokens": 390
+        }
+      },
+      "elapsed_s": 8.808,
+      "content_chars": 561,
+      "last_line": "FINAL: 32",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0138",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 124,
+        "total_tokens": 3780,
+        "completion_tokens": 3656,
+        "completion_tokens_details": {
+          "reasoning_tokens": 3315
+        }
+      },
+      "elapsed_s": 56.345,
+      "content_chars": 1343,
+      "last_line": "FINAL: 105",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1272",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 125,
+        "total_tokens": 6540,
+        "completion_tokens": 6415,
+        "completion_tokens_details": {
+          "reasoning_tokens": 6159
+        }
+      },
+      "elapsed_s": 98.92,
+      "content_chars": 797,
+      "last_line": "FINAL: 296",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1110",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 128,
+        "total_tokens": 3446,
+        "completion_tokens": 3318,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2964
+        }
+      },
+      "elapsed_s": 51.158,
+      "content_chars": 1167,
+      "last_line": "FINAL: 60",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0193",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 173,
+        "total_tokens": 8365,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 126.78,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0973",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 79,
+        "total_tokens": 6822,
+        "completion_tokens": 6743,
+        "completion_tokens_details": {
+          "reasoning_tokens": 6470
+        }
+      },
+      "elapsed_s": 104.479,
+      "content_chars": 921,
+      "last_line": "FINAL: 79",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1003",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 115,
+        "total_tokens": 8307,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 127.049,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0334",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 8298,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 127.071,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0736",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 1315,
+        "completion_tokens": 1226,
+        "completion_tokens_details": {
+          "reasoning_tokens": 979
+        }
+      },
+      "elapsed_s": 18.852,
+      "content_chars": 802,
+      "last_line": "FINAL: 3",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0911",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 111,
+        "total_tokens": 1440,
+        "completion_tokens": 1329,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1079
+        }
+      },
+      "elapsed_s": 20.489,
+      "content_chars": 846,
+      "last_line": "FINAL: 64",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0284",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 154,
+        "total_tokens": 8346,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 126.62,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0137",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 127,
+        "total_tokens": 7064,
+        "completion_tokens": 6937,
+        "completion_tokens_details": {
+          "reasoning_tokens": 6629
+        }
+      },
+      "elapsed_s": 107.63,
+      "content_chars": 736,
+      "last_line": "FINAL: 29.00",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0282",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 8300,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 124.989,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0750",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 8301,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 123.89,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0421",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 101,
+        "total_tokens": 2349,
+        "completion_tokens": 2248,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1973
+        }
+      },
+      "elapsed_s": 35.08,
+      "content_chars": 903,
+      "last_line": "FINAL: 12",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0717",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 94,
+        "total_tokens": 8286,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 101.969,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1207",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 122,
+        "total_tokens": 1716,
+        "completion_tokens": 1594,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1335
+        }
+      },
+      "elapsed_s": 24.299,
+      "content_chars": 717,
+      "last_line": "FINAL: 64",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0355",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 783,
+        "completion_tokens": 671,
+        "completion_tokens_details": {
+          "reasoning_tokens": 459
+        }
+      },
+      "elapsed_s": 10.214,
+      "content_chars": 732,
+      "last_line": "FINAL: 34",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0635",
+      "limit": 8192,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 8308,
+        "completion_tokens": 8192,
+        "completion_tokens_details": {
+          "reasoning_tokens": 8191
+        }
+      },
+      "elapsed_s": 88.747,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0518",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 1951,
+        "completion_tokens": 1835,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1428
+        }
+      },
+      "elapsed_s": 26.844,
+      "content_chars": 1139,
+      "last_line": "FINAL: 32",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0668",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 96,
+        "total_tokens": 790,
+        "completion_tokens": 694,
+        "completion_tokens_details": {
+          "reasoning_tokens": 535
+        }
+      },
+      "elapsed_s": 10.562,
+      "content_chars": 555,
+      "last_line": "FINAL: 3",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0722",
+      "limit": 8192,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 148,
+        "total_tokens": 1395,
+        "completion_tokens": 1247,
+        "completion_tokens_details": {
+          "reasoning_tokens": 951
+        }
+      },
+      "elapsed_s": 17.434,
+      "content_chars": 995,
+      "last_line": "FINAL: 255",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0507",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 2137,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.154,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1255",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 119,
+        "total_tokens": 2076,
+        "completion_tokens": 1957,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1677
+        }
+      },
+      "elapsed_s": 28.788,
+      "content_chars": 866,
+      "last_line": "FINAL: 12",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0695",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 92,
+        "total_tokens": 504,
+        "completion_tokens": 412,
+        "completion_tokens_details": {
+          "reasoning_tokens": 282
+        }
+      },
+      "elapsed_s": 5.78,
+      "content_chars": 343,
+      "last_line": "FINAL: 5",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0816",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 87,
+        "total_tokens": 788,
+        "completion_tokens": 701,
+        "completion_tokens_details": {
+          "reasoning_tokens": 516
+        }
+      },
+      "elapsed_s": 9.954,
+      "content_chars": 526,
+      "last_line": "FINAL: 4500",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0699",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 2132,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1989
+        }
+      },
+      "elapsed_s": 30.167,
+      "content_chars": 236,
+      "last_line": "2.  **Calculate the number of pencils currently in the",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0002",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 2156,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.165,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0532",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 93,
+        "total_tokens": 2141,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.163,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1068",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 2157,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.166,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1115",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 117,
+        "total_tokens": 2165,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.336,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0852",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 2154,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.407,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0930",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 138,
+        "total_tokens": 1050,
+        "completion_tokens": 912,
+        "completion_tokens_details": {
+          "reasoning_tokens": 688
+        }
+      },
+      "elapsed_s": 13.329,
+      "content_chars": 739,
+      "last_line": "FINAL: 14",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1139",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 114,
+        "total_tokens": 2162,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.093,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0003",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 85,
+        "total_tokens": 781,
+        "completion_tokens": 696,
+        "completion_tokens_details": {
+          "reasoning_tokens": 555
+        }
+      },
+      "elapsed_s": 10.122,
+      "content_chars": 481,
+      "last_line": "FINAL: 540",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0544",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 857,
+        "completion_tokens": 773,
+        "completion_tokens_details": {
+          "reasoning_tokens": 419
+        }
+      },
+      "elapsed_s": 11.233,
+      "content_chars": 954,
+      "last_line": "FINAL: 80",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1193",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 142,
+        "total_tokens": 2190,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.089,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0084",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 75,
+        "total_tokens": 848,
+        "completion_tokens": 773,
+        "completion_tokens_details": {
+          "reasoning_tokens": 416
+        }
+      },
+      "elapsed_s": 11.229,
+      "content_chars": 1007,
+      "last_line": "FINAL: 15",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1199",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 209,
+        "total_tokens": 2257,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.33,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1032",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 131,
+        "total_tokens": 2179,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.371,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0638",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 2137,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.405,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1216",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 147,
+        "total_tokens": 2195,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.431,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0215",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 761,
+        "completion_tokens": 649,
+        "completion_tokens_details": {
+          "reasoning_tokens": 440
+        }
+      },
+      "elapsed_s": 9.546,
+      "content_chars": 619,
+      "last_line": "FINAL: 44",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1176",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 200,
+        "total_tokens": 2248,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.445,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0178",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 1130,
+        "completion_tokens": 1041,
+        "completion_tokens_details": {
+          "reasoning_tokens": 790
+        }
+      },
+      "elapsed_s": 15.604,
+      "content_chars": 675,
+      "last_line": "FINAL: 122",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0716",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 1390,
+        "completion_tokens": 1278,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1035
+        }
+      },
+      "elapsed_s": 18.916,
+      "content_chars": 776,
+      "last_line": "FINAL: 770",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1318",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 95,
+        "total_tokens": 1264,
+        "completion_tokens": 1169,
+        "completion_tokens_details": {
+          "reasoning_tokens": 976
+        }
+      },
+      "elapsed_s": 17.227,
+      "content_chars": 674,
+      "last_line": "FINAL: 14",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0584",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 2156,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.333,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0491",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 95,
+        "total_tokens": 846,
+        "completion_tokens": 751,
+        "completion_tokens_details": {
+          "reasoning_tokens": 590
+        }
+      },
+      "elapsed_s": 11.006,
+      "content_chars": 514,
+      "last_line": "FINAL: 16",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1266",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 102,
+        "total_tokens": 877,
+        "completion_tokens": 775,
+        "completion_tokens_details": {
+          "reasoning_tokens": 539
+        }
+      },
+      "elapsed_s": 11.324,
+      "content_chars": 814,
+      "last_line": "FINAL: 147",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1135",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 94,
+        "total_tokens": 663,
+        "completion_tokens": 569,
+        "completion_tokens_details": {
+          "reasoning_tokens": 390
+        }
+      },
+      "elapsed_s": 8.289,
+      "content_chars": 559,
+      "last_line": "FINAL: 32",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0138",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 124,
+        "total_tokens": 2172,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.373,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1272",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 125,
+        "total_tokens": 1118,
+        "completion_tokens": 993,
+        "completion_tokens_details": {
+          "reasoning_tokens": 749
+        }
+      },
+      "elapsed_s": 14.552,
+      "content_chars": 737,
+      "last_line": "FINAL: 296",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1110",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 128,
+        "total_tokens": 2176,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.673,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0193",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 173,
+        "total_tokens": 2221,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.677,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0973",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 79,
+        "total_tokens": 2127,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.622,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1003",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 115,
+        "total_tokens": 2163,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.62,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0334",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 2154,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.598,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0736",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 1241,
+        "completion_tokens": 1152,
+        "completion_tokens_details": {
+          "reasoning_tokens": 905
+        }
+      },
+      "elapsed_s": 17.364,
+      "content_chars": 802,
+      "last_line": "FINAL: 3",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0911",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 111,
+        "total_tokens": 2041,
+        "completion_tokens": 1930,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1680
+        }
+      },
+      "elapsed_s": 28.604,
+      "content_chars": 844,
+      "last_line": "FINAL: 64",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0284",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 154,
+        "total_tokens": 2202,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.333,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0137",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 127,
+        "total_tokens": 2175,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.266,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0282",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 2156,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.248,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0750",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 2157,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.216,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0421",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 101,
+        "total_tokens": 2149,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.107,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0717",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 94,
+        "total_tokens": 2142,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 30.075,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_1207",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 122,
+        "total_tokens": 1331,
+        "completion_tokens": 1209,
+        "completion_tokens_details": {
+          "reasoning_tokens": 936
+        }
+      },
+      "elapsed_s": 17.866,
+      "content_chars": 749,
+      "last_line": "FINAL: 64",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0355",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 970,
+        "completion_tokens": 858,
+        "completion_tokens_details": {
+          "reasoning_tokens": 646
+        }
+      },
+      "elapsed_s": 12.808,
+      "content_chars": 732,
+      "last_line": "FINAL: 34",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0635",
+      "limit": 2048,
+      "done": true,
+      "finish": "length",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 2164,
+        "completion_tokens": 2048,
+        "completion_tokens_details": {
+          "reasoning_tokens": 2047
+        }
+      },
+      "elapsed_s": 24.809,
+      "content_chars": 0,
+      "last_line": "",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0518",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 1685,
+        "completion_tokens": 1569,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1152
+        }
+      },
+      "elapsed_s": 19.858,
+      "content_chars": 1173,
+      "last_line": "FINAL: 32",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0668",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 96,
+        "total_tokens": 787,
+        "completion_tokens": 691,
+        "completion_tokens_details": {
+          "reasoning_tokens": 532
+        }
+      },
+      "elapsed_s": 9.411,
+      "content_chars": 555,
+      "last_line": "FINAL: 3",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0722",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 148,
+        "total_tokens": 1480,
+        "completion_tokens": 1332,
+        "completion_tokens_details": {
+          "reasoning_tokens": 1082
+        }
+      },
+      "elapsed_s": 15.575,
+      "content_chars": 842,
+      "last_line": "FINAL: 255",
+      "thinking": true
+    },
+    {
+      "sample_id": "gsm8k_0507",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 86,
+        "total_tokens": 355,
+        "completion_tokens": 269,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.892,
+      "content_chars": 845,
+      "last_line": "FINAL: 2.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1255",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 116,
+        "total_tokens": 439,
+        "completion_tokens": 323,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.705,
+      "content_chars": 927,
+      "last_line": "FINAL: 12",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0695",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 89,
+        "total_tokens": 269,
+        "completion_tokens": 180,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.594,
+      "content_chars": 446,
+      "last_line": "FINAL: 5",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0816",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 84,
+        "total_tokens": 265,
+        "completion_tokens": 181,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.606,
+      "content_chars": 515,
+      "last_line": "FINAL: 4500",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0699",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 81,
+        "total_tokens": 237,
+        "completion_tokens": 156,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.209,
+      "content_chars": 558,
+      "last_line": "FINAL: 8",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0002",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 105,
+        "total_tokens": 401,
+        "completion_tokens": 296,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.29,
+      "content_chars": 887,
+      "last_line": "FINAL: 70000",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0532",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 90,
+        "total_tokens": 508,
+        "completion_tokens": 418,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.997,
+      "content_chars": 1072,
+      "last_line": "FINAL: 25",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1068",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 316,
+        "completion_tokens": 210,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.037,
+      "content_chars": 788,
+      "last_line": "FINAL: 24",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1115",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 114,
+        "total_tokens": 423,
+        "completion_tokens": 309,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.522,
+      "content_chars": 1052,
+      "last_line": "FINAL: 5",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0852",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 103,
+        "total_tokens": 355,
+        "completion_tokens": 252,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.674,
+      "content_chars": 843,
+      "last_line": "FINAL: 123",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0930",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 135,
+        "total_tokens": 435,
+        "completion_tokens": 300,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.398,
+      "content_chars": 847,
+      "last_line": "FINAL: 14",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1139",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 111,
+        "total_tokens": 410,
+        "completion_tokens": 299,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.387,
+      "content_chars": 900,
+      "last_line": "FINAL: 1.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0003",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 82,
+        "total_tokens": 336,
+        "completion_tokens": 254,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.738,
+      "content_chars": 812,
+      "last_line": "FINAL: 540",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0544",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 81,
+        "total_tokens": 382,
+        "completion_tokens": 301,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.391,
+      "content_chars": 831,
+      "last_line": "FINAL: 80",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1193",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 139,
+        "total_tokens": 529,
+        "completion_tokens": 390,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.656,
+      "content_chars": 1033,
+      "last_line": "FINAL: 9.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0084",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 72,
+        "total_tokens": 436,
+        "completion_tokens": 364,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.39,
+      "content_chars": 983,
+      "last_line": "FINAL: 15",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1199",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 206,
+        "total_tokens": 472,
+        "completion_tokens": 266,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.894,
+      "content_chars": 943,
+      "last_line": "FINAL: 2",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1032",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 128,
+        "total_tokens": 388,
+        "completion_tokens": 260,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.842,
+      "content_chars": 855,
+      "last_line": "FINAL: 450",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0638",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 86,
+        "total_tokens": 443,
+        "completion_tokens": 357,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.303,
+      "content_chars": 967,
+      "last_line": "FINAL: 12.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1216",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 144,
+        "total_tokens": 440,
+        "completion_tokens": 296,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.345,
+      "content_chars": 1084,
+      "last_line": "FINAL: 20",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0215",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 403,
+        "completion_tokens": 294,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.35,
+      "content_chars": 776,
+      "last_line": "FINAL: 44",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1176",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 197,
+        "total_tokens": 822,
+        "completion_tokens": 625,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 9.293,
+      "content_chars": 1837,
+      "last_line": "FINAL: 2",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0178",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 86,
+        "total_tokens": 350,
+        "completion_tokens": 264,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.011,
+      "content_chars": 727,
+      "last_line": "FINAL: 122",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0716",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 346,
+        "completion_tokens": 237,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.569,
+      "content_chars": 748,
+      "last_line": "FINAL: 770",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1318",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 92,
+        "total_tokens": 282,
+        "completion_tokens": 190,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.849,
+      "content_chars": 663,
+      "last_line": "FINAL: 14",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0584",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 105,
+        "total_tokens": 488,
+        "completion_tokens": 383,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.714,
+      "content_chars": 1144,
+      "last_line": "FINAL: 2.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0491",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 92,
+        "total_tokens": 323,
+        "completion_tokens": 231,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.477,
+      "content_chars": 771,
+      "last_line": "FINAL: 16",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1266",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 99,
+        "total_tokens": 378,
+        "completion_tokens": 279,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.144,
+      "content_chars": 874,
+      "last_line": "FINAL: 147",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1135",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 91,
+        "total_tokens": 270,
+        "completion_tokens": 179,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.639,
+      "content_chars": 537,
+      "last_line": "FINAL: 32",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0138",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 121,
+        "total_tokens": 444,
+        "completion_tokens": 323,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.857,
+      "content_chars": 1136,
+      "last_line": "FINAL: 105",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1272",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 122,
+        "total_tokens": 362,
+        "completion_tokens": 240,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.595,
+      "content_chars": 754,
+      "last_line": "FINAL: 296",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1110",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 125,
+        "total_tokens": 416,
+        "completion_tokens": 291,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.378,
+      "content_chars": 1028,
+      "last_line": "FINAL: 60",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0193",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 170,
+        "total_tokens": 487,
+        "completion_tokens": 317,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.752,
+      "content_chars": 1017,
+      "last_line": "FINAL: 24",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0973",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 76,
+        "total_tokens": 267,
+        "completion_tokens": 191,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.884,
+      "content_chars": 642,
+      "last_line": "FINAL: 79",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1003",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 112,
+        "total_tokens": 509,
+        "completion_tokens": 397,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.902,
+      "content_chars": 1239,
+      "last_line": "FINAL: 480",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0334",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 103,
+        "total_tokens": 333,
+        "completion_tokens": 230,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.447,
+      "content_chars": 688,
+      "last_line": "FINAL: 6",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0736",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 86,
+        "total_tokens": 344,
+        "completion_tokens": 258,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.817,
+      "content_chars": 804,
+      "last_line": "FINAL: 3",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0911",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 108,
+        "total_tokens": 359,
+        "completion_tokens": 251,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.712,
+      "content_chars": 837,
+      "last_line": "FINAL: 64",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0284",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 151,
+        "total_tokens": 554,
+        "completion_tokens": 403,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.901,
+      "content_chars": 1080,
+      "last_line": "FINAL: 360",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0137",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 124,
+        "total_tokens": 473,
+        "completion_tokens": 349,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.112,
+      "content_chars": 851,
+      "last_line": "FINAL: 29.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0282",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 105,
+        "total_tokens": 430,
+        "completion_tokens": 325,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.71,
+      "content_chars": 938,
+      "last_line": "FINAL: 195",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0750",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 106,
+        "total_tokens": 439,
+        "completion_tokens": 333,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.888,
+      "content_chars": 1070,
+      "last_line": "FINAL: 4000",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0421",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 98,
+        "total_tokens": 395,
+        "completion_tokens": 297,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.37,
+      "content_chars": 915,
+      "last_line": "FINAL: 12",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0717",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 91,
+        "total_tokens": 327,
+        "completion_tokens": 236,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.49,
+      "content_chars": 683,
+      "last_line": "FINAL: 5.00",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_1207",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 119,
+        "total_tokens": 354,
+        "completion_tokens": 235,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.428,
+      "content_chars": 721,
+      "last_line": "FINAL: 64",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0355",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 109,
+        "total_tokens": 337,
+        "completion_tokens": 228,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.274,
+      "content_chars": 817,
+      "last_line": "FINAL: 34",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0635",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 113,
+        "total_tokens": 539,
+        "completion_tokens": 426,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 5.074,
+      "content_chars": 1401,
+      "last_line": "FINAL: 4",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0518",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 113,
+        "total_tokens": 490,
+        "completion_tokens": 377,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 4.629,
+      "content_chars": 1088,
+      "last_line": "FINAL: 32",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0668",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 93,
+        "total_tokens": 245,
+        "completion_tokens": 152,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 2.044,
+      "content_chars": 536,
+      "last_line": "FINAL: 3",
+      "thinking": false
+    },
+    {
+      "sample_id": "gsm8k_0722",
+      "limit": 2048,
+      "done": true,
+      "finish": "stop",
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 145,
+        "total_tokens": 418,
+        "completion_tokens": 273,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "elapsed_s": 3.224,
+      "content_chars": 928,
+      "last_line": "FINAL: 255",
+      "thinking": false
+    }
+  ],
+  "summary": {
+    "2048_off": {
+      "correct": 50,
+      "truncated": 0,
+      "stopped_incorrect": 0,
+      "recovered_from_2048": 28,
+      "lost_from_2048": 0
+    },
+    "2048_on": {
+      "correct": 22,
+      "truncated": 28,
+      "stopped_incorrect": 0,
+      "recovered_from_2048": 0,
+      "lost_from_2048": 0
+    },
+    "4096_on": {
+      "correct": 27,
+      "truncated": 23,
+      "stopped_incorrect": 0,
+      "recovered_from_2048": 5,
+      "lost_from_2048": 0
+    },
+    "8192_on": {
+      "correct": 32,
+      "truncated": 18,
+      "stopped_incorrect": 0,
+      "recovered_from_2048": 10,
+      "lost_from_2048": 0
+    }
+  }
+}

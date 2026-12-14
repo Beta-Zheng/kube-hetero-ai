@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from run_a100_sse_concurrency import verify
+from run_gsm8k_budget import summarize
 
 RESULTS = Path(__file__).with_name("results")
 
@@ -69,6 +70,10 @@ def check_context(report):
 
 
 def main():
+    budget = json.loads((RESULTS / "real_a100_80g_gemma4_budget.json").read_text(encoding="utf8"))
+    if summarize(budget) != budget["summary"]:
+        raise ValueError("Gemma budget summary disagrees with individual responses")
+    print("Verified 200 Gemma responses on 50 paired questions")
     check_context(json.loads((RESULTS / "real_a100_awq_context.json").read_text(encoding="utf8")))
     check_routes(json.loads((RESULTS / "real_a100_routing_fixed.json").read_text(encoding="utf8")))
     seen = set()

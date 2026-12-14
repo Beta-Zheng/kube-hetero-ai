@@ -161,3 +161,24 @@ TTFT 从实际发出请求计到首个推理、正文或工具增量。分位数
 | [E6 计划下线](run_e6_failover.py) | 在两个或更多提供同一模型的节点间轮询。通过 Agent 切换槽位，只将检测到下线后发起的请求计入切换成功。恢复后验证原节点收到请求。这组数据无法说明进程崩溃或网络中断时的表现。 |
 
 E1、容量、量化与思考模式脚本读取本机 GPU 和 vLLM 的 `/version`、`/v1/models`。可用 `KHA_ENGINE_PID` 指定本机引擎进程，核对服务别名与端口后仅记录允许的启动参数。未确认的选项保留为空。输入长度以每笔 `usage.prompt_tokens` 为准，`target_prompt_tokens` 和 `length_class` 仅表示构造提示词时的目标。
+
+## Gemma-4-26B-A4B-it 输出上限复测
+
+同一张 A100-SXM4-80GB 上运行 [GSM8K 固定 50 题](gsm8k_50_seed42.jsonl)，并发 8，温度 0，模型上下文上限 16384 Token。按 4096 开、8192 开、2048 开、2048 关的顺序各运行一次。思考开关会改变聊天模板，输入 Token 数只在相同开关下逐题核对。[200 条响应记录](results/real_a100_80g_gemma4_budget.json)保留结束原因、末行、耗时和上游用量。未清空前缀缓存，不能据此比较冷启动延迟。
+
+| 思考模式 | 最大输出 Token | 正确 | 达到上限 | 正常结束但答错 |
+| --- | ---: | ---: | ---: | ---: |
+| 关 | 2048 | 50 | 0 | 0 |
+| 开 | 2048 | 22 | 28 | 0 |
+| 开 | 4096 | 27 | 23 | 0 |
+| 开 | 8192 | 32 | 18 | 0 |
+
+只对 `finish_reason=stop` 且末行符合 `FINAL: <number>` 的回答按数值判分。以本轮 2048 开思考为基准，4096 和 8192 分别多答对 5 题和 10 题，原有 22 题均保持正确。与[上一轮](results/real_a100_80g_gemma4_26b_bf16_gsm8k50.json)比较，2048 开思考总分相同，但两题由错变对、两题由对变为截断。上轮 28 道错题中，本次 8192 答对 11 题。结果仅适用于这组题和当前引擎配置。
+
+`REQUIRES_CLUSTER` 在已加载上述模型的 vLLM 主机上执行以下命令。服务应监听本机 18003 端口。报告中 `dataset_sha256` 按 LF 换行计算，`raw_dataset_sha256` 为本次实际上传题集的原始字节摘要。
+
+```bash
+uv run --with requests python benchmark/run_gsm8k_budget.py --output gemma-budget.json
+```
+
+运行 `python benchmark/verify_a100_results.py` 可离线复核仓库中的逐题记录。
