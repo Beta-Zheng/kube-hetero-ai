@@ -191,11 +191,30 @@ def test_mock_reports_cumulative_usage():
 
 def test_deployments_only_describe_served_models(monkeypatch):
     monkeypatch.setenv("SERVED_MODELS", "vision,bad")
-    monkeypatch.setenv("MODEL_DEPLOYMENTS", '{"vision":{"required_vram_gb":28,"offload":"cpu","quantization":"Q4"},'
-                        '"bad":{"required_vram_gb":-1},"other":{"required_vram_gb":16}}')
+    monkeypatch.setenv(
+        "MODEL_DEPLOYMENTS",
+        '{"vision":{"required_vram_gb":28,"offload":"cpu","quantization":"Q4","tpot_ms":11.0,"prefill_ms_per_tok":0.062},'
+        '"bad":{"required_vram_gb":-1},"other":{"required_vram_gb":16}}',
+    )
     mod = _load_agent()
     response = _client(mod).get("/health")
     assert response.status_code == 200
     assert response.json()["model_deployments"] == {
-        "vision": {"required_vram_gb": 28, "offload": "cpu", "quantization": "Q4"}
+        "vision": {
+            "required_vram_gb": 28,
+            "offload": "cpu",
+            "quantization": "Q4",
+            "tpot_ms": 11.0,
+            "prefill_ms_per_tok": 0.062,
+        }
+    }
+
+    # 非正或非数字时延覆盖应被忽略，不影响显存声明生效。
+    monkeypatch.setenv("SERVED_MODELS", "m1")
+    monkeypatch.setenv("MODEL_DEPLOYMENTS", '{"m1":{"required_vram_gb":36,"tpot_ms":-5,"prefill_ms_per_tok":"bad"}}')
+    mod2 = _load_agent()
+    resp2 = _client(mod2).get("/health")
+    assert resp2.status_code == 200
+    assert resp2.json()["model_deployments"] == {
+        "m1": {"required_vram_gb": 36, "offload": "", "quantization": ""}
     }

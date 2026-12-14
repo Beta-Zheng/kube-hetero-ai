@@ -1,15 +1,22 @@
 {
   "model": "gemma-4-26B-A4B-it",
-  "gpu": "NVIDIA A100-SXM4-80GB (real remote agent via :19002)",
-  "stages_ms": {
-    "s1_trigger_to_offline_suspend": 285.2,
-    "s2_suspend_to_pod_exit": 2001.4,
-    "s3_pod_exit_to_a100_online": 0.0,
-    "s4_slotlease_to_gateway_ready": 0.0,
-    "s5_gateway_ready_to_first_inference": 1480.9,
-    "total_trigger_to_gateway_ready": 2286.6,
-    "total_trigger_to_first_inference": 3767.5,
-    "scale_down_to_offline_resumed": 2471.8
+  "node_id": "colab-a100-real",
+  "measurement_method": "kubectl_watch_streams_plus_40ms_http",
+  "cumulative_ms_from_trigger": {
+    "t1_offline_suspended": 350.7,
+    "t2_offline_pod_exited": 351.8,
+    "t3a_agent_online": 722.8,
+    "t3b_slotlease_online": 1133.5,
+    "t4_gateway_ready": 1095.5,
+    "t5_first_inference_ok": 1418.6
+  },
+  "stage_deltas_ms": {
+    "s1_trigger_to_offline_suspend": 350.7,
+    "s2_suspend_to_pod_exit": 1.1,
+    "s3_pod_exit_to_agent_online": 370.9,
+    "s4_agent_online_to_gateway_ready": 372.8,
+    "s5_gateway_ready_to_first_inference": 323.1,
+    "scale_down_to_offline_resumed": null
   },
   "first_inference_node": "colab-a100-real",
   "first_inference_usage": {
