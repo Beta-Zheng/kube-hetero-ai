@@ -1,6 +1,6 @@
 # Benchmark Suite (`benchmark/`)
 
-本目录包含四类实验脚本和结果。
+本目录包含四类实验脚本和结果。全部结果文件的有效性状态、已核验记录及保留不删的过时/缺陷历史记录见 [实验结果归档索引](results/ARCHIVE.md)。
 1. 异构单卡画像（A100 vs C500）
 2. 异构路由策略与 Prefix Cache 加速对照
 3. 在离线混部与 KEDA + Kueue 弹性抢占

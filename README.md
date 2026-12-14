@@ -78,7 +78,7 @@ kube-hetero-ai/
 
 ## 项目实验与实测结果
 
-[实验数据](benchmark/results/)包含单卡测试、Mock 集群测试和跨节点测试。下文用 p 表示输入 Token 数，c 表示并发数，TTFT 表示首 Token 延迟，TPOT 表示每个输出 Token 的平均生成时间。
+[实验数据](benchmark/results/)（有效性分类与历史记录说明见[归档索引](benchmark/results/ARCHIVE.md)）包含单卡测试、Mock 集群测试和跨节点测试。下文用 p 表示输入 Token 数，c 表示并发数，TTFT 表示首 Token 延迟，TPOT 表示每个输出 Token 的平均生成时间。
 
 ### 实验 1：异构单卡推理性能对比（MetaX C500 64GB vs NVIDIA A100 40GB）
 
@@ -89,7 +89,7 @@ kube-hetero-ai/
   - **小模型（`Qwen3.5-4B` on A100-40GB）**：`p=181, c=16` 输出吞吐达 **`1003.00 tok/s`**（TPOT `9.67 ms`，`$0.6647/1M Out`）。
   - **27B 模型的显存占用与吞吐（`Qwen3.8-27B` BF16 vs W8A8 on C500 64GB）**（[real_c500_27b_w8a8.json](benchmark/results/real_c500_27b_w8a8.json)、[real_c500_27b_bf16.json](benchmark/results/real_c500_27b_bf16.json)）：
     - `BF16` 原版权重直接占用 **`50.22 GiB`**，在 `gpu_util=0.95`、`max_model_len=8192/4096` 下均因剩余显存不足以分配 KV/Mamba 状态页而初始化失败。
-    - `W8A8` 量化版权重仅占 **`32.8 GiB`**（总显存占 `58,362 / 65,536 MiB`，冷启动 `324.8 s`），`p=219, c=1` TTFT P50 `94.55 ms` / TPOT `30.48 ms`（`31.74 tok/s`）。`p=219, c=4` 输出吞吐 **`102.84 tok/s`**（TTFT P50 `282.98 ms`，`$3.2414/1M Out`）。`p=1263, c=4` 吞吐 `74.40 tok/s`（GPU `89%`, `268 W`）。`p=3675, c=2` 吞吐 `32.90 tok/s`（Colab A100 80GB 待补测 BF16 对照）。
+    - `W8A8` 量化版权重仅占 **`32.8 GiB`**（总显存占 `58,362 / 65,536 MiB`，冷启动 `324.8 s`），`p=219, c=1` TTFT P50 `94.55 ms` / TPOT `30.48 ms`（`31.74 tok/s`）。`p=219, c=4` 输出吞吐 **`102.84 tok/s`**（TTFT P50 `282.98 ms`，`$3.2414/1M Out`）。`p=1263, c=4` 吞吐 `74.40 tok/s`（GPU `89%`, `268 W`）。`p=3675, c=2` 吞吐 `32.90 tok/s`（A100 80GB BF16 已留存旧版初测 [real_a100_80g_qwen38_27b_bf16_e1.json](benchmark/results/real_a100_80g_qwen38_27b_bf16_e1.json)，因缺逐笔实测长度且部分长上下文失败，归档在 [ARCHIVE.md](benchmark/results/ARCHIVE.md) 待按新版脚本重跑）。
 
 ![Exp 1 C500 vs A100](docs/charts/exp1_c500_vs_a100.png)
 
