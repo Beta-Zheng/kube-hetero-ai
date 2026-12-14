@@ -1,4 +1,5 @@
 """Check recorded A100 results without a live cluster."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -69,7 +70,47 @@ def check_context(report):
     print("Verified 6 retrievals and 3 context length errors")
 
 
+def check_dual(report):
+    seen = set()
+    for name, run in report["runs"].items():
+        for part in run["reports"]:
+            if "fault_node" in part:
+                target = part["fault_node"]
+                drained = [r for r in part["rows"] if r["phase"] == "drained"]
+                if (not part["restored"] or not part["valid"] or len(drained) != 8
+                        or any(r["node"] == target for r in drained)
+                        or not any(r["node"] == target and r["phase"] == "recovered" for r in part["rows"])):
+                    raise ValueError(f"{name}: drain or recovery failed")
+            else:
+                nodes = set(part["nodes"])
+                complete = sum(len(r["candidates"]) == len(nodes)
+                               and {s["node"] for s in r["candidates"]} == nodes for r in part["rows"])
+                if (len(part["rows"]) != part["settings"]["requests"] or len(nodes) != 2
+                        or complete != part["summary"]["verified_traces"]
+                        or (part["checks_passed"] and complete != len(part["rows"]))):
+                    raise ValueError(f"{name}: candidate set mismatch")
+        for part, digest in zip(run["reports"], run["ledger_sha256"], strict=True):
+            records = []
+            for row in part["rows"]:
+                key = row["request_id"]
+                if not key or key in seen or row["status"] != 200:
+                    raise ValueError(f"{name}: duplicate, missing or failed request")
+                seen.add(key)
+                output = row["usage"]["completion_tokens"] if "usage" in row else row["output_tokens"]
+                records.append([key, row["node"], row.get("usage", row)["prompt_tokens"], output])
+            if hashlib.sha256(json.dumps(sorted(records)).encode()).hexdigest() != digest:
+                raise ValueError(f"{name}: node or token counts differ from the PostgreSQL digest")
+        measured = sum(r["usage"]["total_tokens"] if "usage" in r else r["prompt_tokens"] + r["output_tokens"]
+                       for part in run["reports"] for r in part["rows"])
+        if measured + run["warmup_tokens"] != run["charged_tokens"]:
+            raise ValueError(f"{name}: charge mismatch")
+    if len(seen) != 163:
+        raise ValueError("Incomplete dual-node run")
+    print(f"Verified {len(seen)} dual-node requests against PostgreSQL digests")
+
+
 def main():
+    check_dual(json.loads((RESULTS / "real_c500_a100_qwen38_probe_comparison.json").read_text(encoding="utf8")))
     budget = json.loads((RESULTS / "real_a100_80g_gemma4_budget.json").read_text(encoding="utf8"))
     if summarize(budget) != budget["summary"]:
         raise ValueError("Gemma budget summary disagrees with individual responses")

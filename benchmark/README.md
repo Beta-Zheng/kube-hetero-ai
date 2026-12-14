@@ -182,3 +182,40 @@ uv run --with requests python benchmark/run_gsm8k_budget.py --output gemma-budge
 ```
 
 运行 `python benchmark/verify_a100_results.py` 可离线复核仓库中的逐题记录。
+
+## C500 与 A100 双节点探测复测（REQUIRES_CLUSTER）
+
+[客户端逐笔记录与账单摘要](results/real_c500_a100_qwen38_probe_comparison.json)来自两张卡上的 Qwen3.8-27B。C500 使用 vLLM 0.28.0，A100 使用 vLLM 0.35.0rc1.dev877+g47ef7350b。两端启用前缀缓存，最大上下文 16384 Token，最多 16 个序列。网关在 A100 上，本地客户端经 Colab SSH 访问网关。网关直连本机 A100 Agent，访问 C500 Agent 经过 Windows 上的 SSH 转发。延迟包含网络开销，不能作为两张卡的单卡速度对比。
+
+### C500 计划下线
+
+探测间隔 1000 毫秒，单个 HTTP 请求超时 1200 毫秒。旧版依次读取健康状态和指标。新版同时发起两个请求，收到明确的离线或未就绪状态时立即摘流。恢复路由仍需两个探测都成功。
+
+| 网关 | 客户端观察到下线 | 下线操作至首个确认切换的请求完成 | 恢复操作至观察到重新就绪 | 成功请求 |
+| --- | ---: | ---: | ---: | ---: |
+| f55b001（v2） | 3093 ms | 4216 ms | 3059 ms | 22/22 |
+| 639199e（v3） | 915 ms | 1978 ms | 878 ms | 21/21 |
+
+每版执行一次 [E6](run_e6_failover.py)。下线后 8 个请求均由 A100 处理，恢复后 6 个请求中有 3 个回到 C500。过渡期发出的请求数取决于检测耗时。以上时间包含客户端轮询和 SSH 往返，单次观测不足以估算稳定收益。
+
+### 预热后的混合请求
+
+使用 [路由回放脚本](run_routing_comparison.py)，每种策略先预热 6 个前缀，再按相同计划发送 30 个请求。短输入 181 Token，长输入 2377 Token，输出固定为 48 Token。两轮轮询中，旧版只有 22 个请求保留双候选，另 8 个仅有 A100。新版 30 个请求均保留双候选。旧版记录保留用于排查，未纳入策略对照。
+
+```bash
+uv run --with httpx python benchmark/run_routing_comparison.py --url "$GATEWAY_URL" --engine "$ENGINE" --model Qwen3.8-27B --cache warm --policy round-robin --requests 30 --prefixes 3 --short-repeats 12 --repeats 256 --rate 1.5 --concurrency 4 --tokens 48 --require-trace --out round-robin.json
+```
+
+新版在同一网关上按轮询、自动路由、最少连接的顺序各运行一次，每种策略重新预热，未清空引擎缓存。以下为客户端首 Token 延迟。
+
+| 策略 | A100 请求 | C500 请求 | P50 (ms) | P95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 轮询 | 15 | 15 | 1247 | 1907 |
+| 自动路由 | 30 | 0 | 994 | 1118 |
+| 最少连接 | 18 | 12 | 1123 | 1813 |
+
+自动路由开始时，A100 的健康检查平滑耗时为 17 ms，C500 为 518 ms。当前负载下，C500 的价格分值优势不足以抵消网络和预填充开销。没有核实两端合计租用价格，美元成本留空。
+
+### 账单复核
+
+四个独立测试租户共结算 187 笔，包含 24 笔预热。服务端检查结算状态、请求 ID 唯一性、扣款与余额。冻结和待结算均为零。对每批非预热请求按请求 ID 排序，以请求 ID、节点、输入和输出 Token 数生成 SHA-256。运行 `python benchmark/verify_a100_results.py` 可用客户端记录重算这 163 笔的摘要。预热只核对笔数和用量合计。原始账单留在实验环境。
