@@ -558,7 +558,13 @@ def _sync_upstream_vllm_metrics(prom_text: str) -> None:
             running_total += val
         elif metric_name in ("vllm:num_requests_waiting", "vllm_num_requests_waiting"):
             waiting_max = max(waiting_max, val)
-        elif metric_name in ("vllm:gpu_cache_usage_perc", "vllm_gpu_cache_usage_perc"):
+        # vLLM V1 将 KV 缓存使用率改名为 kv_cache_usage_perc，需同时兼容旧名。
+        elif metric_name in (
+            "vllm:gpu_cache_usage_perc",
+            "vllm_gpu_cache_usage_perc",
+            "vllm:kv_cache_usage_perc",
+            "vllm_kv_cache_usage_perc",
+        ):
             kv_max = max(kv_max, val)
 
     # 与 refresh_metrics 一致，把节点级聚合值写到每个模型标签上。

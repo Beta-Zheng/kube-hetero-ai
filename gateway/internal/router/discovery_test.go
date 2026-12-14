@@ -219,3 +219,31 @@ func TestOfflineVisibleBeforeMetricsFinish(t *testing.T) {
 		t.Fatal(early, final)
 	}
 }
+
+func TestParseMetricsSupportsVLLMV1KVCache(t *testing.T) {
+	parsed := parsePrometheusMetrics(`
+vllm:num_requests_running{model_name="qwen"} 2
+vllm:num_requests_waiting{model_name="qwen"} 1
+vllm:kv_cache_usage_perc{model_name="qwen"} 0.82
+vllm:gpu_cache_usage_perc{model_name="qwen"} 0.40
+vllm:kv_cache_usage_perc{model_name="bad"} NaN
+`)
+	if parsed.running != 2 || parsed.waiting != 1 || parsed.kvUsage != 0.82 {
+		t.Fatalf("unexpected parsed metrics: %+v", parsed)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			fmt.Fprint(w, `{"slot_mode":"online","ready":true,"served_models":["qwen"]}`)
+			return
+		}
+		fmt.Fprint(w, "vllm:kv_cache_usage_perc{model_name=\"qwen\"} 0.85\n")
+	}))
+	defer srv.Close()
+
+	reg := NewDiscoveryRegistry([]config.BackendEndpoint{{NodeID: "n1", URL: srv.URL}}, time.Hour)
+	reg.PollAll(context.Background())
+	if got := reg.Snapshot()[0].KVCacheUsagePerc; got != 0.85 {
+		t.Fatalf("KVCacheUsagePerc = %v, want 0.85", got)
+	}
+}

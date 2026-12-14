@@ -218,3 +218,25 @@ def test_deployments_only_describe_served_models(monkeypatch):
     assert resp2.json()["model_deployments"] == {
         "m1": {"required_vram_gb": 36, "offload": "", "quantization": ""}
     }
+
+
+def test_sync_upstream_vllm_metrics_supports_v1_kv_cache_name():
+    mod = _load_agent(SERVED_MODELS="qwen", UPSTREAM_VLLM_URL="")
+    prom_v1 = "\n".join([
+        'vllm:num_requests_running{model_name="qwen"} 3',
+        'vllm:num_requests_waiting{model_name="qwen"} 1',
+        'vllm:kv_cache_usage_perc{model_name="qwen"} 0.82',
+    ])
+    mod._sync_upstream_vllm_metrics(prom_v1)
+    labels = (mod.cfg.node_id, mod.cfg.gpu_model, "qwen")
+    assert mod.VLLM_RUNNING.labels(*labels)._value.get() == 3.0
+    assert mod.VLLM_WAITING.labels(*labels)._value.get() == 1.0
+    assert mod.VLLM_KV_USAGE.labels(*labels)._value.get() == 0.82
+
+    # 兼容旧版指标名及下划线形式，多行同时出现时取最大值。
+    prom_mixed = "\n".join([
+        'vllm:gpu_cache_usage_perc{model_name="qwen"} 0.35',
+        'vllm_kv_cache_usage_perc{model_name="qwen"} 0.64',
+    ])
+    mod._sync_upstream_vllm_metrics(prom_mixed)
+    assert mod.VLLM_KV_USAGE.labels(*labels)._value.get() == 0.64

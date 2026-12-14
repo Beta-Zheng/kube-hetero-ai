@@ -438,7 +438,8 @@ func parsePrometheusMetrics(text string) scrapedMetrics {
 			if val > out.waiting {
 				out.waiting = val
 			}
-		case "vllm:gpu_cache_usage_perc":
+		// vLLM V1 将 KV 缓存使用率改名为 kv_cache_usage_perc，需同时兼容旧名。
+		case "vllm:gpu_cache_usage_perc", "vllm:kv_cache_usage_perc":
 			if val > out.kvUsage {
 				out.kvUsage = val
 			}
