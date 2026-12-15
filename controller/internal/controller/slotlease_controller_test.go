@@ -44,6 +44,8 @@ const (
 // models the little state they hold: slot_mode in the agent's memory, the routing table in the
 // gateway's. Both can be perturbed by a test to simulate what a restart does to them.
 type fakeRemote struct {
+	inflight      int
+	blocked       bool
 	mu            sync.Mutex
 	modes         []string
 	registrations []heterov1.NodeRegistration
@@ -92,16 +94,17 @@ func (f *fakeRemote) GetSlotState(_ context.Context, _ string) (remotenode.SlotS
 	if f.stateErr != nil {
 		return remotenode.SlotState{}, f.stateErr
 	}
-	return remotenode.SlotState{SlotMode: f.agentMode, Ready: f.agentReady}, nil
+	n := f.inflight
+	return remotenode.SlotState{SlotMode: f.agentMode, Ready: f.agentReady, Inflight: &n}, nil
 }
 
-func (f *fakeRemote) NodeRegistered(_ context.Context, _ string, _ string) (bool, error) {
+func (f *fakeRemote) GatewayState(_ context.Context, _ string, _ heterov1.NodeRegistration) (bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.gatewayErr != nil {
-		return false, f.gatewayErr
+		return false, false, f.gatewayErr
 	}
-	return f.registered, nil
+	return f.registered, !f.blocked && f.registered, nil
 }
 
 func (f *fakeRemote) calls() (modes []string, regs int) {
@@ -158,11 +161,12 @@ func newOfflineJob(name string, suspended bool) *batchv1.Job {
 }
 
 type harness struct {
-	t       *testing.T
-	kclient client.Client
-	remote  *fakeRemote
-	clock   time.Time
-	req     reconcile.Request
+	manualAdmission bool
+	t               *testing.T
+	kclient         client.Client
+	remote          *fakeRemote
+	clock           time.Time
+	req             reconcile.Request
 	// deletes records (object kind/name, propagation policy) of every delete the reconciler issued.
 	// The fake client has no garbage collector, so cascade deletion is asserted through the policy.
 	deletes []recordedDelete
@@ -206,6 +210,23 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 }
 
 func (h *harness) reconciler() *SlotLeaseReconciler {
+	// 模拟 API Server 分配 UID 和 Kueue 在下一次协调前准入。
+	if !h.manualAdmission {
+		if j, err := h.surgeJob(); err == nil && j.UID == "" {
+			j.UID = "uid-admitted"
+			suspended := false
+			j.Spec.Suspend = &suspended
+			if err := h.kclient.Update(context.Background(), j); err != nil {
+				h.t.Fatal(err)
+			}
+			w := newWorkload("job-"+testSurgeJobName+"-admit", map[string]string{kueueJobUIDLabel: string(j.UID)})
+			w.Object["spec"] = map[string]any{"queueName": testQueue}
+			w.Object["status"] = map[string]any{"admission": map[string]any{"clusterQueue": "test"}, "conditions": []any{map[string]any{"type": "Admitted", "status": "True"}}}
+			if err := h.kclient.Create(context.Background(), w); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+	}
 	return &SlotLeaseReconciler{Client: h.kclient, Scheme: testScheme(h.t), Remote: h.remote, Recorder: h.events, Now: func() time.Time { return h.clock }}
 }
 
@@ -365,7 +386,7 @@ func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 	if len(lease.Status.OfflineJobsSuspended) != 2 {
 		t.Fatalf("status.offlineJobsSuspended = %v", lease.Status.OfflineJobsSuspended)
 	}
-	if c := meta.FindStatusCondition(lease.Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionTrue {
+	if c := meta.FindStatusCondition(lease.Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Verifying" {
 		t.Fatalf("condition = %+v", c)
 	}
 
@@ -633,15 +654,14 @@ func TestReconcileIgnoresCompletedAndAlreadySuspendedOfflineJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First reconcile submits the surge Job (Surging); nothing is actually running on the slot,
-	// so the next one may go straight to online without waiting for any Kueue action.
+	// 已完成的离线任务不阻止已准入的槽位切换。
 	for i := 0; i < 2; i++ {
 		if _, err := h.reconcile(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	h.assertPhase(heterov1.SlotPhaseOnline)
-	if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionTrue {
+	if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Verifying" {
 		t.Fatalf("condition = %+v", c)
 	}
 }
@@ -708,8 +728,90 @@ func TestReconcileRecreatesMissingSurgeJobWhileOnline(t *testing.T) {
 	if _, err := h.surgeJob(); err != nil {
 		t.Fatalf("surge job must be recreated while replicas still request surge: %v", err)
 	}
-	if modes, regs := h.remote.calls(); len(modes) != 1 || regs != 1 {
-		t.Fatalf("recreating the surge job must not re-trigger remote calls, got modes=%v regs=%d", modes, regs)
+	h.assertPhase(heterov1.SlotPhaseSurging)
+	if modes, regs := h.remote.calls(); len(modes) != 2 || modes[1] != "offline" || regs != 1 {
+		t.Fatalf("lost admission must stop traffic, got modes=%v regs=%d", modes, regs)
+	}
+}
+
+func TestAdmissionAndGatewayReadback(t *testing.T) {
+	h := newHarness(t, newLease(), newDeployment(2))
+	ctx := context.Background()
+	step := func(reason string) {
+		t.Helper()
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != reason || c.ObservedGeneration != 1 {
+			t.Fatal(reason, c)
+		}
+	}
+	h.manualAdmission = true
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	step("PendingAdmission")
+	if modes, _ := h.remote.calls(); len(modes) != 0 {
+		t.Fatal(modes)
+	}
+	h.manualAdmission = false
+	step("Verifying")
+	step("AgentNotReady")
+	h.remote.agentReady = true
+	h.remote.blocked = true
+	step("GatewayNotRoutable")
+	if h.lease().Status.ReadyObservedAt != nil {
+		t.Fatal("registered but unavailable")
+	}
+	h.remote.blocked = false
+	step("Online")
+	w := newWorkload("job-"+testSurgeJobName+"-admit", nil)
+	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(w), w); err != nil {
+		t.Fatal(err)
+	}
+	w.Object["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "Admitted", "status": "True"}, map[string]any{"type": "Evicted", "status": "True"}}
+	if err := h.kclient.Update(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	step("AdmissionLost")
+	if h.remote.agentMode != "offline" {
+		t.Fatal(h.remote.agentMode)
+	}
+}
+
+func TestDrainBeforeReleaseOrDeletion(t *testing.T) {
+	for _, deleting := range []bool{false, true} {
+		h := newHarness(t, newLease(), newDeployment(2))
+		h.bringOnline()
+		ctx := context.Background()
+		h.remote.inflight = 1
+		if deleting {
+			if err := h.kclient.Delete(ctx, h.lease()); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			h.setReplicas(1)
+		}
+		if res, err := h.reconcile(); err != nil || res.RequeueAfter <= 0 {
+			t.Fatal(res, err)
+		}
+		if _, err := h.surgeJob(); err != nil || h.remote.agentMode != "offline" {
+			t.Fatal(err, h.remote.agentMode)
+		}
+		h.remote.inflight = 0
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.surgeJob(); !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+		if deleting {
+			if err := h.kclient.Get(ctx, h.req.NamespacedName, &heterov1.SlotLease{}); !apierrors.IsNotFound(err) {
+				t.Fatal(err)
+			}
+		} else {
+			h.assertPhase(heterov1.SlotPhaseOffline)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 # Slot-Bridge Controller (`controller/`)
 
-基于 **controller-runtime** 的 Kubernetes 控制器，把 **Kueue** 的在线/离线抢占决策翻译成远端 GPU 槽位（`Slot-1`）的状态切换：
+Slot-Bridge（`SlotLease`）是同步 Kubernetes 调度与远端节点状态的 External Resource Reconciler。`Slot-1` 是按显存配额隔离的应用层逻辑容量槽位，不涉及 MIG 或 vGPU 切分。Surge Job 是触发 Kueue 抢占的高优先级占位任务（Preemption Placeholder）。`Surging` 阶段等待 Kueue 准入（PendingAdmission）和离线 Pod 退出。
 
 ```text
 KEDA 扩 online-slot-lease 1 -> 2
@@ -9,14 +9,23 @@ KEDA 扩 online-slot-lease 1 -> 2
           申请 1 个 hetero.ai/gpu-slot）
             └─ Kueue 准入 surge，抢占 offline-batch-low（WorkloadPriorityClass 100 < 1000），
                把离线 Job 的 spec.suspend 置为 true
-                 └─ Reconciler 看到全部离线 Job 已挂起
+                 └─ 当前占位 Job 已准入，未结束的离线 Job 均已挂起，活跃离线 Pod 为零
                       └─ agent /admin/slot_state -> online，gateway /admin/nodes/register
-                           └─ SlotLease.status: phase=Online，记录 switchover 耗时与抢占次数
+                           └─ phase=Online，SurgeReady=False，等待读回 Agent 和 Gateway
 KEDA 缩 2 -> 1
-  └─ Reconciler 删除 surge Job -> Kueue 自动重新准入离线 Job；agent 切回 offline
+  └─ Agent offline 拒绝新请求 -> 等待在途请求归零 -> 后台删除占位 Job 并清理 Workload
 ```
 
-**控制器不直接 patch 离线 Job 的 `suspend`**——抢占与恢复都由 Kueue 完成，控制器只读取 Kueue 的结果（离线 Job 是否已挂起）并驱动 agent / gateway。这样 Kueue 的配额、优先级和抢占策略始终是唯一事实来源。
+控制器不改写离线 Job 的 `suspend`。控制器用当前占位 Job 的 UID 匹配同命名空间的唯一 Workload，检查队列、准入和撤销状态。失去准入时先请求 Agent 下线，再等待重新准入。控制器监听 Workload、Pod、Job 和扩缩容 Deployment 的变化。
+
+## 升级和排空
+
+1. 先升级单进程 Agent，确认 `/health` 始终返回 200，正文包含 `slot_mode`、`ready` 和 `inflight_requests`。更新 Gateway 后再应用 Controller RBAC 和新控制器。
+2. 在线容量同时要求 `phase=Online` 和当前 generation 的 `SurgeReady=True`。控制器核对 Agent 就绪、Gateway 中的 NodeID 和地址、在线状态、健康状态及熔断状态。只完成注册时原因是 `Verifying`。地址不一致时重新注册，下次读回再确认。离线时该 Condition 表示期望的离线状态已达成。
+3. 缩容时 `Draining` 表示 Agent 已收到停止接流请求，控制器仍在等待 offline 与零在途请求的回读。删除 SlotLease 时，`hetero.ai/slotlease-cleanup` 使用相同的排空与清理流程。旧 Agent 缺少计数或 Agent 不可达时保留占位资源，先恢复 Agent 和网络，再等待重试。
+4. 计数覆盖经过该 Agent 的模拟和代理请求，持续至 ASGI 响应结束或取消清理。它无法证明绕过 Agent 的请求已停止、上游已卸载模型或显存已释放。共享真实 GPU 前还需验证引擎资源释放或独立隔离机制。
+
+`REQUIRES_CLUSTER` 使用隔离测试槽位验证未准入、准入撤销、长 SSE 缩容和带 Finalizer 删除。记录 Workload UID、Agent 在途数、Gateway 路由状态及占位 Job 删除时间。请求未结束时不得由控制器提前删除占位 Job。
 
 ## CRD：`SlotLease`（`hetero.ai/v1alpha1`）
 

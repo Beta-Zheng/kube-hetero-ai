@@ -175,6 +175,7 @@ class SlotRuntimeState:
 
     slot_mode: Literal["online", "offline", "sleeping"] = "online"
     active_requests: int = 0
+    inflight_requests: int = 0
     injected_waiting: int = 0
     injected_kv_cache_ratio: Optional[float] = None
     sim_rtt_ms: float = 30.0
@@ -660,6 +661,29 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="KubeHetero-AI Node Agent", version="0.1.0", lifespan=lifespan)
 
 
+class InferenceDrain:
+    """ASGI 调用覆盖响应体发送和流式断连清理。每个槽位使用单进程 Agent。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
+            return await self.app(scope, receive, send)
+        # 同一事件循环内检查模式并占用名额，中间不能 await。
+        if state.slot_mode != "online":
+            response = JSONResponse({"detail": f"slot unavailable: {state.slot_mode}"}, status_code=503)
+            return await response(scope, receive, send)
+        state.inflight_requests += 1
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            state.inflight_requests -= 1
+
+
+app.add_middleware(InferenceDrain)
+
+
 class ChatMessage(BaseModel):
     """OpenAI 兼容的聊天消息：``role`` 为角色，``content`` 可为文本或结构化内容。"""
 
@@ -767,6 +791,7 @@ async def health() -> JSONResponse:
         "node_id": cfg.node_id,
         "mode": cfg.mode,
         "proxy_enabled": bool(cfg.upstream_vllm_url),
+        "inflight_requests": state.inflight_requests,
         "slot_mode": state.slot_mode,
         "ready": ready,
         "gpu_model": cfg.gpu_model,

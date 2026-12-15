@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
@@ -23,6 +24,7 @@ const (
 // SlotState is what the agent reports about the slot right now, as opposed to what the control
 // plane last asked for. Ready means it can serve: slot online and the upstream engine loaded.
 type SlotState struct {
+	Inflight *int
 	SlotMode string
 	Ready    bool
 }
@@ -35,8 +37,7 @@ type RemoteNode interface {
 	RegisterNode(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) error
 	// GetSlotState reads the agent's current slot state from its /health body.
 	GetSlotState(ctx context.Context, agentURL string) (SlotState, error)
-	// NodeRegistered reports whether the gateway currently holds the node in its routing table.
-	NodeRegistered(ctx context.Context, gatewayURL, nodeID string) (bool, error)
+	GatewayState(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) (bool, bool, error)
 }
 
 // HTTPClient implements RemoteNode over plain HTTP.
@@ -60,6 +61,7 @@ func (h *HTTPClient) RegisterNode(ctx context.Context, gatewayURL string, reg he
 // healthBody is the part of the agent /health body the control plane decides on. /health is
 // liveness and answers 200 for an offline slot, so the state has to come from the body.
 type healthBody struct {
+	Inflight *int   `json:"inflight_requests"`
 	SlotMode string `json:"slot_mode"`
 	Ready    *bool  `json:"ready"`
 }
@@ -74,26 +76,36 @@ func (h *HTTPClient) GetSlotState(ctx context.Context, agentURL string) (SlotSta
 	if body.Ready == nil {
 		ready = body.SlotMode == ModeOnline
 	}
-	return SlotState{SlotMode: body.SlotMode, Ready: ready}, nil
+	return SlotState{SlotMode: body.SlotMode, Ready: ready, Inflight: body.Inflight}, nil
 }
 
 func (h *HTTPClient) NodeRegistered(ctx context.Context, gatewayURL, nodeID string) (bool, error) {
+	ok, _, err := h.GatewayState(ctx, gatewayURL, heterov1.NodeRegistration{NodeID: nodeID})
+	return ok, err
+}
+
+func (h *HTTPClient) GatewayState(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) (bool, bool, error) {
 	var body struct {
 		Backends []struct {
-			Endpoint struct {
+			Healthy     bool   `json:"healthy"`
+			Ready       bool   `json:"ready"`
+			SlotMode    string `json:"slot_mode"`
+			CircuitOpen bool   `json:"circuit_open"`
+			Endpoint    struct {
+				URL    string `json:"url"`
 				NodeID string `json:"node_id"`
 			} `json:"endpoint"`
 		} `json:"backends"`
 	}
 	if err := h.getJSON(ctx, gatewayURL+"/admin/backends", &body); err != nil {
-		return false, fmt.Errorf("read gateway routing table: %w", err)
+		return false, false, fmt.Errorf("read gateway routing table: %w", err)
 	}
 	for _, b := range body.Backends {
-		if b.Endpoint.NodeID == nodeID {
-			return true, nil
+		if b.Endpoint.NodeID == reg.NodeID && (reg.URL == "" || strings.TrimRight(b.Endpoint.URL, "/") == strings.TrimRight(reg.URL, "/")) {
+			return true, b.Healthy && b.Ready && b.SlotMode == ModeOnline && !b.CircuitOpen, nil
 		}
 	}
-	return false, nil
+	return false, false, nil
 }
 
 func (h *HTTPClient) getJSON(ctx context.Context, target string, out any) error {

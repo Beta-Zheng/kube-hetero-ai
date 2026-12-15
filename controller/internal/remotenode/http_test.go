@@ -96,6 +96,19 @@ func TestHTTPClientNodeRegistered(t *testing.T) {
 	}
 }
 
+func TestGatewayReadback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"backends":[{"endpoint":{"node_id":"n","url":"http://a"},"healthy":true,"ready":true,"slot_mode":"online","circuit_open":true}]}`)
+	}))
+	defer srv.Close()
+	for _, url := range []string{"http://a/", "http://other"} {
+		ok, route, err := NewHTTPClient().GatewayState(context.Background(), srv.URL, heterov1.NodeRegistration{NodeID: "n", URL: url})
+		if err != nil || route || ok != (url == "http://a/") {
+			t.Fatal(ok, route, err)
+		}
+	}
+}
+
 func TestHTTPClientSurfacesNon2xx(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"node unreachable"}`, http.StatusServiceUnavailable)

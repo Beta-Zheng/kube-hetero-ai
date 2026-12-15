@@ -34,6 +34,40 @@ def _load_agent(**env_overrides):
     return importlib.import_module("hetero_node_agent")
 
 
+def test_drain_counts_response_lifetime_and_cancellation():
+    import asyncio
+
+    mod = _load_agent()
+
+    async def exercise():
+        entered = asyncio.Event()
+
+        async def streaming(scope, receive, send):
+            entered.set()
+            await asyncio.Event().wait()
+
+        scope = {"type": "http", "path": "/v1/chat/completions"}
+        middleware = mod.InferenceDrain(streaming)
+        task = asyncio.create_task(middleware(scope, None, None))
+        await asyncio.wait_for(entered.wait(), 3)
+        await mod.update_slot_state(mod.SlotStatePatch(slot_mode="offline"))
+        import json
+        health = await mod.health()
+        assert health.status_code == 200 and json.loads(health.body)["inflight_requests"] == 1
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await middleware(scope, None, send)
+        assert sent[0]["status"] == 503
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert mod.state.inflight_requests == 0
+
+    asyncio.run(exercise())
+
+
 def _client(module):
     from fastapi.testclient import TestClient
 
