@@ -2,7 +2,7 @@
 # Push the committed tree of the current branch to the K8s host and (optionally) deploy it there.
 #
 # Run from the workstation (Git Bash / WSL / Linux):
-#   KHA_SSH_KEY=/path/to/id_ed25519_agent bash deploy/e2e/sync_from_workstation.sh [--deploy]
+#   KHA_HOST=user@host KHA_SSH_KEY=/path/to/id_ed25519_agent bash deploy/e2e/sync_from_workstation.sh [--deploy]
 #
 # Only tracked, committed files travel (git archive), so ignored artifacts (sim/, .venv, bin) stay
 # where they are. The host copy is extracted over the existing tree and nothing is ever deleted
@@ -10,7 +10,7 @@
 # The host login shell is fish, so everything is executed through an explicit bash script.
 set -euo pipefail
 
-HOST="${KHA_HOST:-jsws@192.168.2.104}"
+HOST="${KHA_HOST:?set KHA_HOST to user@host}"
 KEY="${KHA_SSH_KEY:?set KHA_SSH_KEY to the private key path}"
 REMOTE_DIR="${KHA_REMOTE_DIR:-\$HOME/kube-hetero-ai}"
 SSH_OPTS=(-i "$KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15)

@@ -8,9 +8,11 @@ set -euo pipefail
 EXP_NAME="${1:?Usage: $0 <exp_name> [duration_minutes]}"
 DURATION_MIN="${2:-15}"
 KUBECONFIG_PATH="${KUBECONFIG:-/etc/kubernetes/admin.conf}"
+SNAPSHOT_DIR="${SNAPSHOT_DIR:-/mnt/k8s-data/experiments}"
+DATA_MOUNT="${DATA_MOUNT:-/mnt/k8s-data}"
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
-OUT_DIR="/mnt/k8s-data/experiments/${EXP_NAME}_${TS}"
+OUT_DIR="${SNAPSHOT_DIR}/${EXP_NAME}_${TS}"
 mkdir -p "${OUT_DIR}/metrics" "${OUT_DIR}/logs"
 
 END_SEC="$(date -u +%s)"
@@ -71,6 +73,6 @@ curl -sfG "${LOKI_URL}/loki/api/v1/query_range" \
 echo "[3/3] Exporting Kubernetes cluster snapshot..."
 kubectl --kubeconfig="${KUBECONFIG_PATH}" -n kube-hetero-ai get pods,svc,jobs -o wide > "${OUT_DIR}/k8s_resources.txt"
 kubectl --kubeconfig="${KUBECONFIG_PATH}" -n kube-hetero-ai get events --sort-by='.lastTimestamp' > "${OUT_DIR}/k8s_events.txt"
-df -h / /mnt/k8s-data > "${OUT_DIR}/host_disk.txt"
+df -h / "${DATA_MOUNT}" > "${OUT_DIR}/host_disk.txt" 2>/dev/null || df -h / > "${OUT_DIR}/host_disk.txt"
 
 echo "Snapshot saved to: ${OUT_DIR}"
