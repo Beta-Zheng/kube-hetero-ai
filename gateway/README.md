@@ -62,6 +62,8 @@ go run ./cmd/reconcile -tenant "$tenant" -resolve-archive "$request" -epoch "$ep
 
 同一 NodeID 换址会清空健康、模型和遥测状态。地址版本隔离旧实例的失败与释放操作，探测版本阻止迟到的成功、失败和提前摘流写回。同地址注册保留状态，注册接口只探测目标节点。地址未改变的进程重启不会自动更新地址版本。
 
+集群内运行时，网关默认通过 `client-go` Dynamic Informer 监听命名空间内的 `GPUAllocation` 对象。启动阶段先完成全量 `List` 重建弹性节点注册表，再开放流量；运行期收到新增、更新或删除事件时同步增删后端并在状态切换时触发即时探测，`/healthz` 返回 `gpuallocation_synced` 字段。
+
 Agent 的节点级指标优先于模型标签，避免多个模型别名重复计算运行数。建议先更新 Agent。网关兼容旧指标，但旧代理模式下的重复总量无法可靠去重。代理缺失运行数或等待数时，网关将这次遥测标为无效。已在线节点可短时沿用此前样本。首次上线及摘流后恢复均要求完整探测。
 
 | 环境变量 | 默认值 | 行为 |
@@ -73,6 +75,8 @@ Agent 的节点级指标优先于模型标签，避免多个模型别名重复�
 | `ROUTING_PREFIX_TTL` | `0` | 按最近一次成功记录计时。零值关闭时间淘汰，仍校验地址版本并按 LRU 限制为 4096 条 |
 | `ROUTING_OMIT_FACTOR` | 空 | 设为 `local` 时只用 Agent 上报的运行数，保留在途计数供对照 |
 | `ROUTING_TRACE` | `false` | 仅在隔离实验环境开启。日志包含请求 ID、候选分项、排除原因、上游尝试和最终状态 |
+| `GPU_ALLOCATION_WATCH_ENABLED` | 集群内自动开启 | 开启后通过 `client-go` Dynamic Informer 同步 `GPUAllocation` 声明；设为 `false` 关闭 |
+| `GPU_ALLOCATION_NAMESPACE` | 当前 Pod 命名空间 | 监听 `GPUAllocation` 的命名空间，非集群环境回落为 `kube-hetero-ai` |
 
 时长参数使用 Go 时长格式，如 `500ms`。默认遥测有效期是可调策略，尚未用真机负载校准。健康探测耗时包含 Agent 的上游检查，只有 `tcp_info` 表示直接连接的 TCP RTT。追踪中分别记录 `health_probe_ms`、`tcp_rtt_ms` 和评分使用的 `rtt_source`。
 

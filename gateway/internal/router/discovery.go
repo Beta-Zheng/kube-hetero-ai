@@ -24,17 +24,25 @@ import (
 
 // backendHealthyGauge 按节点/GPU/厂商暴露后端健康度（1=健康，0=不健康），
 // 主动探测与被动熔断都会更新它。
-var backendHealthyGauge = prometheus.NewGaugeVec(
-	prometheus.GaugeOpts{
-		Name: "hetero_gateway_backend_healthy",
-		Help: "Health status of registered heterogeneous backend slots (1=healthy, 0=unhealthy).",
-	},
-	[]string{"node_id", "gpu_model", "vendor"},
+var (
+	backendHealthyGauge = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "hetero_gateway_backend_healthy",
+			Help: "Health status of registered heterogeneous backend slots (1=healthy, 0=unhealthy).",
+		},
+		[]string{"node_id", "gpu_model", "vendor"},
+	)
+	registeredBackendsGauge = prometheus.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "hetero_gateway_registered_backends",
+			Help: "Current number of backend endpoints registered in this gateway replica.",
+		},
+	)
 )
 
 // init 注册后端健康度指标到默认 Prometheus registry。
 func init() {
-	prometheus.MustRegister(backendHealthyGauge)
+	prometheus.MustRegister(backendHealthyGauge, registeredBackendsGauge)
 }
 
 // ModelDeployment 描述节点上单个已加载模型的实测部署规格（显存、量化、卸载与可选实测时延）。
@@ -149,7 +157,22 @@ func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) config.BackendEn
 	}
 	r.backends[ep.NodeID] = b
 	b.publish()
+	registeredBackendsGauge.Set(float64(len(r.backends)))
 	return ep
+}
+
+// Unregister 从注册中心移除指定节点并清理其健康度指标。
+func (r *DiscoveryRegistry) Unregister(nodeID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	old := r.backends[nodeID]
+	if old == nil {
+		return false
+	}
+	old.clearGauge()
+	delete(r.backends, nodeID)
+	registeredBackendsGauge.Set(float64(len(r.backends)))
+	return true
 }
 
 // Start 启动后台轮询，先立即探测一轮，再按 interval 周期执行，直到 ctx 被取消。

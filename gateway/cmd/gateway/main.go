@@ -16,6 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 func main() {
@@ -62,12 +64,39 @@ func main() {
 		MaxMetricsAge: cfg.MaxMetricsAge, StrictMetrics: cfg.StrictMetrics,
 	})
 	scorer.SetPrefixTTL(cfg.PrefixTTL)
-	go registry.Start(ctx)
-
 	// 预先为已配置后端初始化零值计数器序列，使 Grafana 在首条请求前呈现 0 基线而非 "No data"。
 	proxy.PrimeMetrics(cfg.Backends)
 
+	var gpuAllocationSynced func() bool
+	if cfg.GPUAllocationWatch {
+		restCfg, err := rest.InClusterConfig()
+		if err != nil {
+			log.Printf("gpuallocation watch disabled (in-cluster config unavailable): %v", err)
+		} else if dynClient, err := dynamic.NewForConfig(restCfg); err != nil {
+			log.Printf("gpuallocation watch disabled (dynamic client init failed): %v", err)
+		} else {
+			syncer := router.NewGPUAllocationSyncer(
+				dynClient,
+				cfg.GPUAllocationNamespace,
+				registry,
+				cfg.Backends,
+				func(ep config.BackendEndpoint) {
+					proxy.PrimeMetrics([]config.BackendEndpoint{ep})
+				},
+			)
+			gpuAllocationSynced = syncer.Synced
+			if err := syncer.Start(ctx, 10*time.Second); err != nil {
+				log.Printf("gpuallocation initial sync warning (namespace=%s): %v", cfg.GPUAllocationNamespace, err)
+			} else {
+				log.Printf("gpuallocation informer synced (namespace=%s, backends=%d)", cfg.GPUAllocationNamespace, len(registry.Snapshot()))
+			}
+		}
+	}
+
+	go registry.Start(ctx)
+
 	handler := proxy.NewHandler(cfg, registry, scorer, redisMeter, ledger)
+	handler.SetGPUAllocationSynced(gpuAllocationSynced)
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()

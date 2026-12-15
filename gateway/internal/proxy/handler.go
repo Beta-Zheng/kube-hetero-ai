@@ -94,12 +94,18 @@ type TenantLedger interface {
 // Handler 把 HTTP 端点与推理代理、FinOps 配额管理、运维管理 API 串联起来。
 // 所有请求共用 HTTP 连接池。
 type Handler struct {
-	cfg      config.Config
-	registry *router.DiscoveryRegistry
-	scorer   *router.Scorer
-	meter    QuotaMeter
-	ledger   TenantLedger
-	client   *http.Client
+	cfg                 config.Config
+	registry            *router.DiscoveryRegistry
+	scorer              *router.Scorer
+	meter               QuotaMeter
+	ledger              TenantLedger
+	client              *http.Client
+	gpuAllocationSynced func() bool
+}
+
+// SetGPUAllocationSynced 设置 GPUAllocation 同步状态检查函数，供 /healthz 返回。
+func (h *Handler) SetGPUAllocationSynced(fn func() bool) {
+	h.gpuAllocationSynced = fn
 }
 
 // NewHandler 用配置、注册中心、评分器、计量器与账本构造代理 Handler。
@@ -130,7 +136,11 @@ type parsedChatRequest struct {
 // Healthz 处理存活与就绪探针，返回当前已注册后端数量。
 // 这里不检查后端健康度，避免个别节点故障导致网关 Pod 被误杀。
 func (h *Handler) Healthz(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "backends": len(h.registry.Snapshot())})
+	body := gin.H{"status": "ok", "backends": len(h.registry.Snapshot())}
+	if h.gpuAllocationSynced != nil {
+		body["gpuallocation_synced"] = h.gpuAllocationSynced()
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 // ListModels 聚合所有健康且在线后端所服务的模型，兼容 /v1/models 协议。

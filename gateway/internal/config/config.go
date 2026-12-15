@@ -39,10 +39,12 @@ type Config struct {
 	StrictMetrics        bool
 	MaxMetricsAge        time.Duration
 	PrefixTTL            time.Duration
-	DefaultRoutingPolicy string
-	RoutingOmitFactor    string
-	RoutingTrace         bool
-	Backends             []BackendEndpoint
+	DefaultRoutingPolicy   string
+	RoutingOmitFactor      string
+	RoutingTrace           bool
+	GPUAllocationWatch     bool
+	GPUAllocationNamespace string
+	Backends               []BackendEndpoint
 }
 
 // Load 从环境变量读取网关配置，未设置的项回落到集群内默认值。
@@ -88,10 +90,35 @@ func Load() Config {
 		PostgresDSN:          strings.TrimSpace(os.Getenv("POSTGRES_DSN")),
 		PollInterval:         interval,
 		DefaultRoutingPolicy: policy,
-		RoutingTrace:         strings.EqualFold(getEnv("ROUTING_TRACE", "false"), "true"),
-		RoutingOmitFactor:    strings.ToLower(strings.TrimSpace(os.Getenv("ROUTING_OMIT_FACTOR"))),
-		Backends:             parseBackends(os.Getenv("BACKEND_ENDPOINTS")),
+		RoutingTrace:           strings.EqualFold(getEnv("ROUTING_TRACE", "false"), "true"),
+		RoutingOmitFactor:      strings.ToLower(strings.TrimSpace(os.Getenv("ROUTING_OMIT_FACTOR"))),
+		GPUAllocationWatch:     gpuAllocationWatchEnabled(),
+		GPUAllocationNamespace: gpuAllocationNamespace(),
+		Backends:               parseBackends(os.Getenv("BACKEND_ENDPOINTS")),
 	}
+}
+
+func gpuAllocationWatchEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GPU_ALLOCATION_WATCH_ENABLED"))) {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	default:
+		return strings.TrimSpace(os.Getenv("KUBERNETES_SERVICE_HOST")) != ""
+	}
+}
+
+func gpuAllocationNamespace() string {
+	if ns := strings.TrimSpace(os.Getenv("GPU_ALLOCATION_NAMESPACE")); ns != "" {
+		return ns
+	}
+	if raw, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
+		if ns := strings.TrimSpace(string(raw)); ns != "" {
+			return ns
+		}
+	}
+	return "kube-hetero-ai"
 }
 
 func duration(key string, fallback time.Duration) time.Duration {
