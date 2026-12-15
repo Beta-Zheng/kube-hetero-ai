@@ -2,14 +2,16 @@
   "title": "KubeHetero-AI: Heterogeneous GPU & FinOps Overview",
   "uid": "kube-hetero-ai-overview",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "5s",
-  "tags": ["kube-hetero-ai", "finops", "vllm", "gpu"],
+  "time": { "from": "now-30m", "to": "now" },
+  "tags": ["kube-hetero-ai", "finops", "vllm", "gpu", "experiment"],
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
       "title": "Heterogeneous GPU Utilization (%)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "targets": [
         {
@@ -22,6 +24,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "GPU HBM Used vs Total (GiB)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "targets": [
         {
@@ -37,16 +40,21 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "vLLM KV Cache Usage & Waiting Queue",
+      "title": "vLLM KV Cache Usage (%) & Waiting Queue",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "targets": [
         {
-          "expr": "max by (node_id) (vllm:gpu_cache_usage_perc) * 100",
+          "expr": "max by (node_id) (hetero_node_kv_cache_usage_ratio) * 100",
           "legendFormat": "KV% {{node_id}}"
         },
         {
           "expr": "max by (node_id) (vllm:num_requests_waiting)",
           "legendFormat": "Waiting {{node_id}}"
+        },
+        {
+          "expr": "max by (node_id) (vllm:num_requests_running)",
+          "legendFormat": "Running {{node_id}}"
         }
       ]
     },
@@ -54,6 +62,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Gateway TTFT P99 & P50 (ms)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "targets": [
         {
@@ -70,6 +79,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Gateway Request Rate by Node & Status",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
       "targets": [
         {
@@ -82,11 +92,67 @@
       "id": 6,
       "type": "timeseries",
       "title": "Token Throughput by Tenant & GPU Model (tok/s)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
       "targets": [
         {
           "expr": "sum by (tenant_id, gpu_model, type) (rate(hetero_gateway_tokens_total[1m]))",
           "legendFormat": "{{tenant_id}} / {{gpu_model}} ({{type}})"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Backend Health & In-Flight Requests",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "targets": [
+        {
+          "expr": "hetero_gateway_backend_healthy",
+          "legendFormat": "Healthy {{node_id}} ({{gpu_model}})"
+        },
+        {
+          "expr": "hetero_gateway_backend_local_inflight",
+          "legendFormat": "Inflight {{node_id}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Node RTT (ms) & GPU Power (W)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "targets": [
+        {
+          "expr": "hetero_node_rtt_ms",
+          "legendFormat": "RTT ms {{node_id}}"
+        },
+        {
+          "expr": "hetero_gpu_power_watts",
+          "legendFormat": "Power W {{node_id}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Billing Ledger Queue & Flush Failures",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 32 },
+      "targets": [
+        {
+          "expr": "hetero_gateway_ledger_pending",
+          "legendFormat": "Pending"
+        },
+        {
+          "expr": "increase(hetero_gateway_ledger_flush_failures_total[5m])",
+          "legendFormat": "Flush Failures (5m)"
+        },
+        {
+          "expr": "increase(hetero_gateway_ledger_quarantined_total[5m])",
+          "legendFormat": "Quarantined (5m)"
         }
       ]
     }
