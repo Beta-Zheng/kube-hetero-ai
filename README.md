@@ -10,18 +10,18 @@ KubeHetero-AI 是一个基于 Kubernetes 的异构 GPU 推理调度与计量项�
 
 ### 核心模块
 
-- [Agent](agent/)：通过 `mx-smi` / `pynvml` 归一化设备与 vLLM 指标，代理 OpenAI 兼容接口；无真实 GPU 时支持 Mock 模式。
-- [Gateway](gateway/)：OpenAI 兼容推理网关，通过 Kubernetes Watch 同步 `GPUAllocation` 弹性节点；内置多因子路由评分、Redis Lua 配额账本与 SSE 断连计费（优先取已刷新累计用量，缺失时按输出 Token ID 计数，最后回退到非空增量估算，见 [A100 计量与故障恢复](benchmark/README.md#A100-计量与故障恢复)）。
-- [Controller](controller/)：`GPUAllocation` 控制器（External Resource Reconciler），协调 KEDA 扩缩容、Kueue 抢占与远端节点切槽，并校验全部就绪 Gateway 副本状态收敛。
-- [Benchmark](benchmark/)：单卡基准、路由策略对照、混部抢占、故障转移与断连计费的压测脚本、离线校验工具及原始数据。
+- [Agent](agent/)：通过 `mx-smi` / `pynvml` 采集 GPU 和 vLLM 指标并暴露统一格式的 `/metrics`，代理 OpenAI 兼容接口；无真实 GPU 时支持 Mock 模式。
+- [Gateway](gateway/)：OpenAI 兼容推理网关，通过 Kubernetes Watch 同步 `GPUAllocation` 弹性节点；内置多因子路由评分、Redis Lua 配额计费与 SSE 断连结算（优先取已返回的累计用量，缺失时按输出 Token ID 计数，最后回退到非空增量估算，见 [A100 计量与故障恢复](benchmark/README.md#A100-计量与故障恢复)）。
+- [Controller](controller/)：`GPUAllocation` 控制器（External Resource Reconciler），协调 KEDA 扩缩容、Kueue 抢占与远端节点在线/离线状态切换，并检查所有就绪 Gateway 副本状态一致。
+- [Benchmark](benchmark/)：单卡基准、路由策略对照、混部抢占、故障转移与断连计费的压测脚本、实验记录校验工具及原始数据。
 
 ### 仓库目录
 
 ```text
 kube-hetero-ai/
-├── agent/                  # Python: 异构节点 Agent（Mock / NVIDIA / MetaX 指标归一化与 vLLM 代理）
+├── agent/                  # Python: 异构节点 Agent（Mock / NVIDIA / MetaX 指标采集与 vLLM 代理）
 ├── gateway/                # Go: 推理网关（多因子路由、Redis Lua 配额、SSE 断连计费、Watch 同步）
-├── controller/             # Go: GPUAllocation 控制器（KEDA/Kueue 抢占编排与多副本状态收敛校验）
+├── controller/             # Go: GPUAllocation 控制器（KEDA/Kueue 抢占编排与多副本状态同步检查）
 ├── deploy/                 # K8s 运行时、Kueue、KEDA、Grafana 看板与部署/校验脚本
 ├── benchmark/              # 压测脚本（runners/）、绘图脚本（plot/）、离线校验与原始数据（results/）
 ├── docs/experiments/       # 按专题拆分的实验记录
@@ -80,7 +80,7 @@ make test-unit                           # Agent、Benchmark、Gateway 与 Contr
 python benchmark/verify_results.py       # 实验记录校验（核对归档索引与核心实验结果）
 make test-race                           # Go -race 竞态检测（CI 自动执行）
 make verify-mock                         # K8s 集群端到端 Mock 校验（需集群）
-make test-chaos                          # 慢节点防误熔断与切槽竞态验证（需集群）
+make test-chaos                          # 慢节点防误熔断与状态切换竞态测试（需集群）
 make bench-plot                          # 从 benchmark/results/ 重新生成图表
 ```
 
@@ -88,11 +88,11 @@ make bench-plot                          # 从 benchmark/results/ 重新生成�
 
 ## 实验记录
 
-实验详情按专题拆分至 `docs/experiments/`，原始数据核验状态见 [实验结果归档索引](benchmark/results/ARCHIVE.md)，A100 计量与路由专项细项见 [benchmark/README.md](benchmark/README.md)。
+实验详情按专题拆分至 `docs/experiments/`，原始数据状态见 [实验结果归档索引](benchmark/results/ARCHIVE.md)，A100 计量与路由测试记录见 [benchmark/README.md](benchmark/README.md)。
 
 | 专题文档 | 实验范围 | 环境 | 主要结论 |
 | :--- | :--- | :--- | :--- |
 | [异构单卡性能与路由](docs/experiments/01-hetero-inference-and-routing.md) | 实验 1–2：C500 vs A100、Prefix Cache、3 节点 C500 联调 | 真机（C500、A100）+ Mock | `Qwen3.5-9B` 短文本高并发 A100 `686.04` vs C500 `539.07 tok/s`；长前缀缓存降 TTFT `77.96%–80.49%`；3 节点按显存过滤 `27B-W8A8` 零 OOM，故障切换 `18/18` 成功 |
-| [混部、计量与故障注入](docs/experiments/02-colocation-metering-and-chaos.md) | 实验 3–5：在离线混部、配额防透支、Spot 抢占、集群故障注入与控制器恢复 | 真机（C500、A100）+ K8s | 显存隔离使在线 TTFT P99 降 `76.67%`，抢占切换 `1.52 s`；高并发配额冻结归零；Spot `SIGKILL` `161.52 ms` 检出；C500 下线后流量全切 A100 |
-| [Qwen4-35B-A3B A100 消融](docs/experiments/03-qwen4-a100-ablation.md) | 实验 6：AWQ / llama.cpp 准确率、吞吐、长上下文与断连计费 | 真机（A100 40GB / 80GB） | 对比 `vLLM AWQ` 与 `llama.cpp Q4_K_M/BF16`；45 笔含断连请求 Redis 与 PG 账单总量一致（`14753 Token`，冻结归零） |
-| [A100 计量与路由专项](benchmark/README.md) | SSE 累计用量对照、4 并发断连、图片分词、双进程路由、PG 停库恢复 | 真机（A100 40GB / 80GB） | 开启 `continuous_usage` 后断连账单与客户端末次统计一致；轮询修复后严格交替；PG 停库+双网关重启后 16 笔账单零丢失 |
+| [混部、计量与故障注入](docs/experiments/02-colocation-metering-and-chaos.md) | 实验 3–5：在离线混部、并发配额控制、Spot 抢占、集群故障注入与控制器恢复 | 真机（C500、A100）+ K8s | 显存隔离使在线 TTFT P99 降 `76.67%`，抢占切换 `1.52 s`；高并发配额冻结归零；Spot `SIGKILL` `161.52 ms` 检出；C500 下线后流量全切 A100 |
+| [Qwen4-35B-A3B 单卡部署对比](docs/experiments/03-qwen4-a100-ablation.md) | 实验 6：AWQ / llama.cpp 准确率、吞吐、长上下文与断连计费 | 真机（A100 40GB / 80GB） | 对比 `vLLM AWQ` 与 `llama.cpp Q4_K_M/BF16`；45 笔含断连请求 Redis 与 PG 账单总量一致（`14753 Token`，冻结归零） |
+| [A100 计量与路由测试](benchmark/README.md) | SSE 累计用量对照、4 并发断连、图片分词、双进程路由、PG 停库恢复 | 真机（A100 40GB / 80GB） | 开启 `continuous_usage` 后断连账单与客户端末次统计一致；轮询修复后严格交替；PG 停库+双网关重启后 16 笔账单零丢失 |
