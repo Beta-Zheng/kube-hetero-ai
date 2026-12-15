@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from run_routing_comparison import candidates, compare, payload, request, summarize
+from runners.cluster.run_routing_comparison import candidates, compare, payload, request, summarize
 
 
 def test_eligible_nodes_and_prefix_trace():
@@ -76,7 +76,7 @@ def test_reject_mismatched_comparisons():
 
 
 def test_mixed_trace():
-    from run_routing_comparison import trace_for
+    from runners.cluster.run_routing_comparison import trace_for
 
     args = SimpleNamespace(requests=100, prefixes=3, repeats=300, short_repeats=10, tokens=16, model="demo")
     trace = trace_for(args)
@@ -99,7 +99,7 @@ def test_ablation_requires_baseline_and_unique_factor():
 
 
 def test_local_feedback_ablation():
-    from run_routing_comparison import factor_value
+    from runners.cluster.run_routing_comparison import factor_value
 
     score = dict(observed_running=1, local_inflight=4, running=4)
     assert factor_value(score, "local") == 3

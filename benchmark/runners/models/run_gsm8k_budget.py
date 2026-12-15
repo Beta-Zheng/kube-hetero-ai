@@ -3,10 +3,12 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-DATA = Path(__file__).with_name("gsm8k_50_seed42.jsonl")
+BENCHMARK_DIR = Path(__file__).resolve().parents[2]
+DATA = BENCHMARK_DIR / "gsm8k_50_seed42.jsonl"
 CASES = ((4096, True), (8192, True), (2048, True), (2048, False))
 
 
@@ -55,6 +57,9 @@ def summarize(report):
 
 
 def run(model, output):
+    for p in (str(BENCHMARK_DIR), str(Path(__file__).resolve().parent)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
     from engine_metadata import runtime
     from run_qwen4_thinking_gsm8k import BASE, eval_one
 

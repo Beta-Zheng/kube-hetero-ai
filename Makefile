@@ -18,7 +18,7 @@ lint:
 	cd gateway && $(GO) vet ./...
 	cd controller && $(GO) vet ./...
 	$(PYTHON) -m py_compile agent/hetero_node_agent.py agent/test_hetero_node_agent.py \
-		benchmark/*.py
+		benchmark/*.py benchmark/plot/*.py benchmark/runners/cluster/*.py benchmark/runners/models/*.py
 
 test-unit:
 	$(PYTEST) -v agent/test_hetero_node_agent.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py
@@ -46,8 +46,8 @@ test-chaos:
 	bash deploy/e2e/probe_switchover_race.sh
 
 bench-plot:
-	$(PYTHON) benchmark/plot_charts.py
-	$(PYTHON) benchmark/plot_qwen4.py
+	$(PYTHON) benchmark/plot/plot_charts.py
+	$(PYTHON) benchmark/plot/plot_qwen4.py
 
 kb-pack:
 	$(PYTHON) deploy/scripts/pack_notebook_kb.py

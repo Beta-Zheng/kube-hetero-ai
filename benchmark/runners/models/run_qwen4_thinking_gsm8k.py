@@ -3,12 +3,14 @@ import argparse
 import json
 import math
 import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from engine_metadata import runtime
 
 BASE = "http://127.0.0.1:18003"

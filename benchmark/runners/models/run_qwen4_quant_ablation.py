@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,7 @@ from threading import Barrier
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from engine_metadata import runtime
 
 BASE = "http://127.0.0.1:18003"

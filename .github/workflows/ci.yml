@@ -49,4 +49,4 @@ jobs:
         run: pytest -v agent/test_hetero_node_agent.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py
 
       - name: Verify archived benchmark results
-        run: python benchmark/verify_a100_results.py
+        run: python benchmark/verify_results.py

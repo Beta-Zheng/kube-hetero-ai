@@ -9,7 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CHARTS = ROOT / "docs" / "charts"
 BLUE, TEAL, ORANGE = "#2656ab", "#08796d", "#c66a1a"
 

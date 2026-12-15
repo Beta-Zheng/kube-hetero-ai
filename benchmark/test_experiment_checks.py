@@ -4,12 +4,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-import run_a100_e3_colocation as e3
-import run_e4_kueue_5stage as e4
-import run_e6_failover as e6
+from runners.cluster import run_a100_e3_colocation as e3
+from runners.cluster import run_e4_kueue_5stage as e4
+from runners.cluster import run_e6_failover as e6
 from engine_metadata import engine_flags
-from run_gce_gateway_audit_gemma4 import reconcile
-from run_routing_comparison import complete_trace
+from runners.cluster.run_gce_gateway_audit_gemma4 import reconcile
+from runners.cluster.run_routing_comparison import complete_trace
 
 
 def test_metadata_filters_secrets():
@@ -137,7 +137,7 @@ def test_restore_after_failed_drain():
 
 
 def test_archive_checks_primary_entries(tmp_path):
-    from verify_a100_results import check_archive
+    from verify_results import check_archive
 
     (tmp_path / "a.json").write_text("{}")
     index = tmp_path / "ARCHIVE.md"

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import statistics
 import time
 from pathlib import Path
@@ -16,9 +17,12 @@ import psycopg
 import redis
 
 
+BENCHMARK_DIR = Path(__file__).resolve().parents[2]
+
+
 def _load_config_env() -> None:
     """Load optional repo-root config.env defaults without overriding explicit env vars."""
-    env_file = Path(__file__).resolve().parent.parent / "config.env"
+    env_file = BENCHMARK_DIR.parent / "config.env"
     if not env_file.is_file():
         return
     for raw in env_file.read_text(encoding="utf-8").splitlines():
@@ -40,7 +44,7 @@ PG_DSN = os.environ.get("PG_DSN", "")
 REDIS_HOST = os.environ.get("REDIS_HOST", "")
 HOURLY_PRICE_USD = float(os.environ.get("HOURLY_PRICE_USD", "1.20"))
 
-RESULTS_DIR = Path(__file__).resolve().parent / "results"
+RESULTS_DIR = BENCHMARK_DIR / "results"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -228,7 +232,8 @@ async def run_profile_case(
 
 
 async def run_exp1(model: str, cases: List[Tuple[int, int, int]], out_name: str) -> None:
-    tenant_id, api_key = "tenant-real-exp1", "sk-real-exp1"
+    tenant_id = os.getenv("BENCH_TENANT_ID", "tenant-real-exp1")
+    api_key = os.getenv("BENCH_API_KEY") or f"sk-real-exp1-{secrets.token_hex(8)}"
     async with httpx.AsyncClient(timeout=180.0) as client:
         await reset_tenant(client, tenant_id, api_key, 20000000)
         warm = await stream_request(client, GATEWAY_URL, api_key, model, make_prompt(128), 32)

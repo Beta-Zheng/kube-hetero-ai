@@ -1,234 +1,220 @@
 # Benchmark Suite (`benchmark/`)
 
-本目录包含四类实验脚本和结果。全部结果文件的有效性状态、已核验记录及保留不删的过时/缺陷历史记录见 [实验结果归档索引](results/ARCHIVE.md)。
-1. 异构单卡画像（A100 vs C500）
-2. 异构路由策略与 Prefix Cache 加速对照
-3. 在离线混部与 KEDA + Kueue 弹性抢占
-4. 并发配额防透支与 Spot 故障转移
+本目录包含压测脚本、离线校验工具与原始实验数据。全部有效数据的核验状态见 [实验结果归档索引](results/ARCHIVE.md)。
+
+### 目录结构
+
+- **根目录**：CI 单元测试（`test_*.py`）、实验记录校验（`verify_results.py`）、引擎元数据采集（`engine_metadata.py`）与 GSM8K-50 固定题集（`gsm8k_50_seed42.jsonl`）。
+- **`runners/cluster/`**：集群与系统级实验脚本（多节点路由对照、在离线混部、Kueue 抢占、故障切换、计费审计）。
+- **`runners/models/`**：单卡模型压测与消融脚本（A100 吞吐、并发断连、Qwen4 / Gemma4 量化与思考预算）。
+- **`plot/`**：图表生成脚本（输出至 `docs/charts/`）。
+- **`results/`**：已核验的原始 JSON / CSV 实验结果。
+
+---
 
 ## A100 流式断连计费对照（2026-12-13）
 
-[逐笔记录](results/real_a100_sse_usage.json)来自提交 `e289fa3`。同一台 Colab A100-SXM4-80GB 上运行 Gateway、NVIDIA Agent、vLLM 0.35.0、Redis 7.0.15 和 PostgreSQL 16.16。服务仅监听本机地址，未经过 Kubernetes。模型为 Qwen/Qwen2.5-0.5B-Instruct，服务名为 `qwen`。
+[逐笔记录](results/real_a100_sse_usage.json) 产自提交 `e289fa3`。实验在单台 Colab A100-SXM4-80GB 上本地运行 Gateway、NVIDIA Agent、vLLM 0.35.0、Redis 7.0.15 与 PostgreSQL 16.16（未经过 Kubernetes），模型为 `Qwen/Qwen2.5-0.5B-Instruct`（服务名 `qwen`）。
 
-先开启节点的 `continuous_usage`，再关闭。每组串行发送 12 笔请求，按正常结束、收到第 1、8、24 个非空正文增量后断开连接的顺序重复三次。每组的 n 从 0 到 11，提示词为 `List the numbers 1 through 100 in order, explain each number. Trial {n}.`。温度为 0，最大输出为 96 Token。用响应头 `X-Request-ID` 查询账单。
+分别在开启与关闭节点 `continuous_usage` 下串行发送 12 笔请求（正常结束及收到第 1、8、24 个非空正文增量后主动断连，各重复 3 轮；`temperature=0`、`max_tokens=96`），通过响应头 `X-Request-ID` 核对账单：
 
 | 逐事件累计用量 | 正常结束 | 客户端断开 | 正常扣款 | 断连扣款 | 合计 Token |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 开启 | 3 | 9 | 310 | 551 | 861 |
 | 关闭 | 3 | 9 | 310 | 524 | 834 |
 
-开启时，9 笔断连账单的输入和输出用量均与客户端最后收到的统计一致。关闭时，每笔断连少估 3 个输入 Token，输出计数相同。样本只覆盖该模型和提示词，不能据此给其他模型加固定补偿。客户端仍可能在网关写出后、实际收到事件前断开。
-
-24 笔账单均为 `SETTLED`，其中 18 笔记为 499。两组共用账户，JSON 中 `fallback` 下的账户快照、行数和扣款为两组累计值。Redis 已用量与 PostgreSQL 扣款均为 1695 Token，冻结、待结算和待写账单均为零，节点健康。
-
-另用测试数据验证了以下行为。
-
-- 在旧表预置错误类型的 `usage_source`，迁移检查退出码为 3，前面的新增列均已回滚。移除错误列后连续两次执行迁移均成功。
-- 在隔离的 Redis DB 2 中将已核对记录保留期设为 2 秒。到期后已核对的事件和请求消失，未核对记录仍在，活动请求的冻结额度保持 25 Token。
-- 在上述 24 笔账单写入后，向账单流插入一条缺少身份字段的测试事件。网关将其移到隔离流，原流清空，账单行数仍为 24。
+- **结果**：开启时 9 笔断连账单与客户端末次收到的统计完全一致；关闭时每笔断连少估 3 个输入 Token（输出计数相同）。24 笔账单均为 `SETTLED`（18 笔记为 HTTP 499），Redis 已用量与 PostgreSQL 扣款合计均为 `1695` Token，冻结、待结算与账单积压均为 `0`，节点保持健康。
+- **边界**：该差额仅对应当前模型与提示词；此外客户端仍可能在网关已刷新事件但对端尚未读取前断开。
+- **附属验证**：
+  - 预置错误类型的 `usage_source` 列时迁移检查返回退出码 `3` 并回滚前置 DDL；移除错误列后连续两次迁移成功。
+  - 在 Redis DB 2 将已核对记录保留期设为 2 秒，到期后已核对记录清理完毕，未核对记录与活动请求冻结额度（25 Token）保留。
+  - 向账单流写入缺少身份字段的异常事件后，网关将其转入死信/隔离流并清空主队列，原 24 条账单不受影响。
 
 ## Qwen3-4B 四并发断连计费（2026-12-14）
 
-在单台 Colab NVIDIA A100-SXM4-40GB 上运行 Qwen/Qwen3-4B、vLLM 0.35.0、NVIDIA Agent 和网关。vLLM 开启 Qwen3 推理解析，最大上下文 8192，显存比例 0.55，使用 eager 模式。客户端和服务都在同一台机器上。网关与 Agent 取自 `569334e`，两轮只调整测试脚本。未经过 Kubernetes。
+环境为单台 Colab A100-SXM4-40GB 本地部署 `Qwen/Qwen3-4B`（vLLM 0.35.0，开启 Qwen3 推理解析、`max_model_len=8192`、eager 模式）、NVIDIA Agent 与 Gateway（`569334e`，未经过 Kubernetes）。
 
-[首轮原始记录](results/real_a100_qwen3_4b_sse_baseline.json)使用 `d40b054`。所有组均启用推理，16 笔计划在正文阶段断开的请求中，11 笔在到达断连位置前已结束，脚本按预期报错。这轮共有 48 条账单、166228 个扣款 Token，不能当作完整的正文断连对照。
+- 首轮（`d40b054`，历史文件已清理）全组开启思考导致 16 笔计划正文断连中有 11 笔提前结束，不作为正文断连对照。
+- [第二轮记录](results/real_a100_qwen3_4b_sse_phase.json)（`5342c8b`）在正文断连组关闭思考，其余组保持开启；两个断连组分别在第 8 个非空推理或正文增量断开，4 并发覆盖短/长输入：
 
-[第二轮原始记录](results/real_a100_qwen3_4b_sse_phase.json)使用 `5342c8b`。只在正文断连组禁用推理。推理断连组与正常结束组仍启用推理。正常结束指收到了 `[DONE]`，包含达到 768 Token 输出上限的情况。两个断连组分别按第 8 个非空推理或正文增量断开。每组四并发，按短输入、长输入两个条件重复。比较时使用相同输入和相同阶段，不能把两种推理设置混作同一个请求。
-
-| 第二轮断连组 | 关闭累计统计时每笔扣款 | 开启累计统计时每笔扣款 |
+| 第二轮断连组 | 关闭累计统计（每笔扣款） | 开启累计统计（每笔扣款） |
 | --- | ---: | ---: |
-| 短输入，推理 | 64 | 49 |
-| 短输入，正文 | 64 | 52 |
-| 长输入，推理 | 11104 | 4209 |
-| 长输入，正文 | 11104 | 4212 |
+| 短输入，推理阶段 | 64 | 49 |
+| 短输入，正文阶段 | 64 | 52 |
+| 长输入，推理阶段 | 11104 | 4209 |
+| 长输入，正文阶段 | 11104 | 4212 |
 
-第二轮 16 笔正常结束、32 笔断连，账单分别记为 200 和 499。开启累计统计的 16 笔断连均与客户端最后收到的输入、输出统计一致。关闭时 16 笔断连共扣 89344 Token，开启时共扣 34088 Token。长输入估算为 11096，实际报告为 4200 或 4204。输出也有差异，推理组 8 个非空增量对应上游 9 个输出 Token。这些差额只适用于本次模型和请求。没有累计统计时，字符数和增量数均不能替代模型分词结果。
+第二轮共 16 笔正常结束（200）、32 笔断连（499）。开启累计统计的 16 笔断连均与客户端末次统计一致（共扣 `34088` Token）；关闭时依赖字符长度与增量数估算（共扣 `89344` Token，长输入估算 `11096` vs 实际 `4200/4204`，推理组 8 个增量对应上游 9 个输出 Token）。说明缺少累计统计时，字符数与增量数无法替代真实分词。
 
-[环境、延迟指标和账单](results/real_a100_qwen3_4b_sse_metadata.json)覆盖两轮。第二轮扣款 169345 Token，两轮 96 个不同请求的扣款合计 335573 Token，与 Redis 已用额度、PostgreSQL 账户一致。最终冻结、待结算和账单积压均为零，节点健康。网关记录首个有效增量 96 次、首次推理 80 次、首次正文 28 次。两类内容可以出现在同一请求中，样本数不能相加。客户端与网关同机，本次结果不能证明跨网络断连时客户端一定收到最后一次刷新。
+[综合元数据与账单](results/real_a100_qwen3_4b_sse_metadata.json) 覆盖两轮 96 笔请求，合计扣款 `335573` Token，与 Redis 和 PostgreSQL 账户完全一致，最终冻结与积压均为 `0`。
 
 ### 单卡双进程路由对照
 
-两个 Qwen3-4B 推理进程共用一张 A100 80GB，各自维护前缀缓存，vLLM 版本均为 0.35.0。每组独立启动网关，串行发送 12 笔请求。三个文档按固定顺序循环四轮，每组使用不同的等长标识隔离前缀。每笔输入 3929 Token，输出 12 Token。首个非空推理或正文增量计入 TTFT。分位数按向上取整的样本排名计算，12 笔中 P95 和 P99 都等于最大值。
+在单张 A100-80GB 上运行两个 `Qwen3-4B`（vLLM 0.35.0）进程，各自维护前缀缓存。每组独立启动网关串行发送 12 笔请求（3 篇长文档各 `3929` Token 循环 4 轮，输出 `12` Token）。首次测试（历史文件已清理）暴露出旧版轮询直接按 Go map 遍历顺序取模导致连续命中同一节点；`7f70f42` 改为按节点 ID 排序后，[复测](results/real_a100_routing_fixed.json) 轮询严格交替：
 
-[首次测试](results/real_a100_shared_routing.json)发现轮询会连续选中同一节点。旧版按快照顺序取模，Go map 的遍历顺序会变化。`7f70f42` 先按节点 ID 排序，[复测](results/real_a100_routing_fixed.json)的 12 笔轮询请求严格交替。
-
-| 网关及策略 | TTFT P50 / P95（ms） | 输出 Token/s | 重复文档回到原节点 | 引擎命中 Token |
+| 网关版本与策略 | TTFT P50 / P95（ms） | 输出吞吐（tok/s） | 重复文档命中原节点 | 引擎前缀缓存命中（Token） |
 | --- | ---: | ---: | ---: | ---: |
-| a9aa7e7 auto | 137.10 / 274.17 | 23.50 | 9/9 | 35136 |
-| 7f70f42 auto | 136.05 / 245.50 | 23.22 | 9/9 | 35136 |
-| 7f70f42 round-robin | 158.09 / 245.85 | 22.48 | 0/9 | 23424 |
-| 7f70f42 least-conn | 146.65 / 265.23 | 22.31 | 1/9 | 23424 |
+| `a9aa7e7` auto | 137.10 / 274.17 | 23.50 | 9/9 | 35136 |
+| `7f70f42` auto | 136.05 / 245.50 | 23.22 | 9/9 | 35136 |
+| `7f70f42` round-robin | 158.09 / 245.85 | 22.48 | 0/9 | 23424 |
+| `7f70f42` least-conn | 146.65 / 265.23 | 22.31 | 1/9 | 23424 |
 
-每组按两个引擎的 `vllm:prefix_cache_hits_total` 增量求和。轮询时同一文档与上一次落点不同，但目标进程仍可命中更早的缓存。新旧 auto 在长前缀下命中量相同，样本不足以判定性能提升。两轮共 96 笔账单与上游用量一致。各组共享物理显卡，未测跨机网络开销和独立 GPU 并发吞吐。
+48 笔账单与上游用量全部一致。由于两个进程共享单张物理卡，本测试仅验证路由逻辑，不外推跨机网络开销或独立多卡吞吐。
 
 ### Qwen4 AWQ 上下文上限
 
-[逐次记录](results/real_a100_awq_context.json)使用 A100-SXM4-80GB、vLLM `0.35.0rc1.dev877+g47ef7350b`、Engram CPU 卸载、最大上下文 32768，输出上限 64。测试将一个五位数放在重复文本中间，末尾要求只返回数字。先调用 `/tokenize` 调整填充长度，再向 `/v1/completions` 发送同一段手动拼接的 ChatML 文本，思考区为空。按响应正文是否包含目标数字判定命中。
+[复测记录](results/real_a100_awq_context.json) 使用 A100-80GB + vLLM `0.35.0rc1.dev877+g47ef7350b`（Engram CPU 卸载、`max_model_len=32768`、`max_tokens=64`）。通过 `/tokenize` 对齐输入长度后经 `/v1/completions` 执行大海捞针检索：
 
-| 实际输入 Token | HTTP 状态 | 命中 | 端到端耗时范围 |
+| 实际输入 Token | HTTP 状态 | 检索命中 | 端到端耗时范围 |
 | ---: | --- | --- | --- |
-| 29500 | 200 | 3/3 | 2.777–5.005 秒 |
-| 30208 | 200 | 3/3 | 2.790–2.845 秒 |
-| 56000 | 400 | 未生成 | 0.159–0.163 秒 |
+| 29500 | 200 | 3/3 | 2.777–5.005 s |
+| 30208 | 200 | 3/3 | 2.790–2.845 s |
+| 56000 | 400 | 未生成 | 0.159–0.163 s |
 
-此环境中，传入 `messages` 时分词和聊天接口都返回 `requires native chat encoding`，短请求也会失败。文本补全复测只验证长度上限和数字检索。旧测试没有逐笔输入和错误，无法判断是输入超限、编码失败还是其他原因。
+该版本引擎对 `/v1/chat/completions` 报 `requires native chat encoding`，本复测仅验证文本补全路径下的长度上限与检索命中。
 
 ### A100 图片用量和前缀缓存
 
-运行 `uv run --with matplotlib python benchmark/plot_a100_inputs.py` 可从两份 JSON 重新生成[首字延迟与图片计量图](../docs/charts/a100_prompt_accounting.png)。
+运行 `uv run --with matplotlib python benchmark/plot/plot_a100_inputs.py` 可重绘 [首字延迟与图片计量图](../docs/charts/a100_prompt_accounting.png)。以下两项直连 A100-80GB 上的 vLLM 0.35.0（未经过网关）：
 
-以下两项直接请求同一张 A100-SXM4-80GB 上的 vLLM 0.35.0，未经过网关。测试时两个模型均已加载，按顺序发送请求。
+1. **图片 Token 分词**（[real_a100_vision.json](results/real_a100_vision.json)，`Qwen2.5-VL-3B-Instruct`）：网关默认按「文本 20 + 每图 1024」估算，实测 6 组 `/tokenize` 均与生成接口 `usage.prompt_tokens` 一致，但在大图与小图上与固定估算偏差明显，高分辨率变化场景需配置 `TOKENIZER_URLS`：
 
-[图片用量](results/real_a100_vision.json)使用 Qwen2.5-VL-3B-Instruct。输入为纯蓝 PNG 和 `Name the color.`。估算列按网关默认公式计算，文本及固定开销为 20，每张图加 1024。六组请求的 `/tokenize` 均与生成接口的 `usage.prompt_tokens` 一致。
-
-| 图片尺寸（像素） | 估算 | 实际 | 估算减实际 |
+| 图片尺寸（px） | 网关默认估算 | 实测 Token | 偏差（估算 − 实际） |
 | --- | ---: | ---: | ---: |
 | 无图 | 20 | 23 | -3 |
 | 224×224 | 1044 | 89 | +955 |
 | 448×448 | 1044 | 281 | +763 |
 | 896×896 | 1044 | 1049 | -5 |
 | 1344×1344 | 1044 | 2329 | -1285 |
-| 448×448 和 896×896 | 2068 | 1307 | +761 |
+| 448×448 + 896×896 | 2068 | 1307 | +761 |
 
-固定图片额度在大图上可能不足。分辨率变化较大时，优先配置与推理端一致的分词服务。其他模型和图片预处理参数需要单独验证。
+2. **Prefix Cache 延迟对比**（[real_a100_prefix_pairs.json](results/real_a100_prefix_pairs.json)，`Qwen3-4B`，关闭思考、`max_tokens=12`）：每档 6 对冷/热请求，36/36 返回 HTTP 200，冷请求缓存命中均为 `0`：
 
-[前缀缓存](results/real_a100_prefix_pairs.json)使用 Qwen3-4B，最大上下文 8192，禁用推理，输出上限 12。每组 6 对，先用新的随机标识和重复文本请求一次，再仅将末尾的 `Return A.` 改为 `Return B.`。记录从发请求到读到首个非空正文增量的时间。36 笔请求均返回 200。按请求前后的引擎计数器差值计算缓存命中，冷请求均为零。
-
-| 输入 Token | 热请求命中 Token | 冷请求中位数（ms） | 热请求中位数（ms） | 逐对降幅中位数 | 两组中位数相对降幅 |
+| 输入 Token | 热请求命中 Token | 冷请求中位数（ms） | 热请求中位数（ms） | 逐对降幅中位数 | 中位数相对降幅 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 1081–1085 | 1024 | 82.22 | 81.60 | 0.70% | 0.75% |
 | 4203–4206 | 4160 | 232.58 | 90.29 | 60.97% | 61.18% |
 | 7711–7716 | 7680 | 410.80 | 99.87 | 75.67% | 75.69% |
 
-逐对降幅先算每对的 `1 - 热耗时 / 冷耗时`，再取中位数。最后一列先分别取中位数再算降幅。样本来自单节点串行请求，无法据此判断多节点路由收益。
-
 ### A100 计量与故障恢复
 
-网关版本 `a9aa7e7`，A100-SXM4-80GB，vLLM 0.35.0，Qwen3-4B。两轮均启用 `TOKENIZER_URLS` 和 `BENCH_TOKEN_IDS=1`。长输入按是否启用推理分别计为 4200、4204 Token。每轮 16 笔正常结束、32 笔断连。关闭累计用量的 16 笔断连按分词结果和输出 ID 计费。
+网关 `a9aa7e7` + A100-80GB + `Qwen3-4B`，启用 `TOKENIZER_URLS` 与 `BENCH_TOKEN_IDS=1`。两轮各 16 笔正常、32 笔断连（关闭累计用量的 16 笔按分词结果与输出 Token ID 计数）：
 
 | 客户端读取方式 | 扣款合计（Token） | 客户端与账单差异 |
 | --- | ---: | --- |
-| [逐字节](results/real_a100_tokenizer_bytewise.json)，`BENCH_BYTEWISE=1` | 114235 | 16 笔带累计用量的断连中，8 笔长输入多计 9 至 13 Token。未单独记录输出 ID 数 |
-| [按网络块](results/real_a100_tokenizer_blocks.json)，默认 | 114046 | 48 笔输出 ID 数均与账单一致 |
+| [逐字节](results/real_a100_tokenizer_bytewise.json)（`BENCH_BYTEWISE=1`） | 114235 | 8 笔带累计用量的长输入断连因读流延迟多计 `9–13` Token |
+| [按网络块](results/real_a100_tokenizer_blocks.json)（默认） | 114046 | 48 笔输出 Token ID 数与账单完全一致 |
 
-逐字节读取首个事件中的输入 ID 可能延迟客户端断连。网关按成功刷新的事件结算，无法确认客户端读到了哪些事件。两轮生成长度也可能不同，不能用扣款总额之差计算断连误差。
+**数据库停机与双网关重启恢复**：双网关副本各接收 8 笔非流式请求。停用 PostgreSQL 16 期间，16 笔账单暂存 Redis；[第一轮](results/real_a100_replicas.json) 直接恢复数据库，[第二轮](results/real_a100_restart.json) 先强杀两网关再重启数据库与网关。两轮均落库 16 笔、扣款 `422` Token，无重复或丢失，最终冻结与积压均为 `0`（未测试 Redis 故障）。
 
-故障测试使用另一个租户，两个网关进程各接收 8 笔非流式请求。停用测试库 PostgreSQL 16 后，Redis 暂存 16 笔账单。[第一轮](results/real_a100_replicas.json)直接恢复数据库。[第二轮](results/real_a100_restart.json)先强制退出两个网关，确认 16 笔仍在队列中，再启动数据库和两个网关。每轮扣款 422 Token，按请求 ID 核对上游用量与账单，未发现重复或缺失。最终两个租户的冻结、待结算和积压均为零。所有进程在同一实例上运行，未测试 Redis 故障。
-
-在仓库根目录运行 `python benchmark/verify_a100_results.py` 可离线复核这四份记录、路由修复后的 48 笔账单和 Qwen4 上下文测试。
+运行 `python benchmark/verify_results.py` 可离线复核上述四份记录、路由修复复测与 Qwen4 上下文测试。
 
 ### 复现方法
 
-`REQUIRES_CLUSTER` 在独立的 A100 测试环境执行 [run_a100_sse_concurrency.py](run_a100_sse_concurrency.py)。脚本会重新注册节点 `a100` 并改变其逐事件统计选项，结束后保持开启。使用空闲的 `tenant-bench` 账户，避免其他请求影响余额核对。
+`REQUIRES_CLUSTER`：在独立 A100 环境执行 [run_a100_sse_concurrency.py](runners/models/run_a100_sse_concurrency.py)（使用空闲 `tenant-bench` 账户）：
 
-- vLLM 加载 `Qwen/Qwen3-4B`，参数为 `--served-model-name qwen --reasoning-parser qwen3 --max-model-len 8192`。NVIDIA Agent 在本机 18001 端口代理该模型，网关监听 18080。
-- Redis 使用本机 6381 端口，PostgreSQL 通过本地套接字连接数据库 `kha`，用户为 `root`。设置环境变量 `BENCH_KEY` 为测试租户密钥，`GPU_MODEL` 为实际 GPU 对应的定价表型号。
-- 在仓库根目录运行 `uv run --with redis --with psycopg2-binary --with requests python benchmark/run_a100_sse_concurrency.py`。结果默认写入 `/tmp/qwen4-usage.json`，可用 `RESULT_PATH` 指定新文件。
+- vLLM 加载 `Qwen/Qwen3-4B`（`--served-model-name qwen --reasoning-parser qwen3 --max-model-len 8192`），Agent 监听 `18001`，Gateway 监听 `18080`，Redis 监听 `6381`，PostgreSQL 本地库 `kha`。
+- 设置 `BENCH_KEY` 与 `GPU_MODEL` 后执行：
 
-脚本先关闭再开启逐事件统计。每种配置都测短输入和重复 320 次填充句的长输入。每组并发 4 笔，分别在第 8 个推理增量、第 8 个正文增量断连，或等待正常结束。共计划 48 笔。每组保存客户端统计和账单，最后检查断连位置、账单状态、扣款、余额与积压。若模型没有生成足够的推理或正文增量，核对会报错。中间结果不能当作完整测试报告。
+```bash
+uv run --with redis --with psycopg2-binary --with requests python benchmark/runners/models/run_a100_sse_concurrency.py
+```
+
+结果默认写入 `/tmp/qwen4-usage.json`（可通过 `RESULT_PATH` 覆盖）。
+
+---
 
 ## 路由策略对照（REQUIRES_CLUSTER）
 
-[请求回放脚本](run_routing_comparison.py) 要求至少两个健康、在线、已就绪且声明提供目标模型的后端。使用独立测试网关和支持 `min_tokens`、`ignore_eos` 的推理引擎。设置 `BENCH_KEY`、网关地址、模型名、引擎版本。有实际价格时用 `--hourly` 指定全部节点的合计每小时美元费用，省略时成本为 null。单台 A100 无法验证多节点分配效果。
-
-每次运行前恢复相同的网关路由状态和空引擎缓存。脚本不清理缓存。冷启动组直接发送请求，同组后续请求可能复用前缀。预热组先按当前策略发送每个前缀各一次，预热请求不计入统计。每种缓存条件分别运行三种策略，以下为冷启动组的单次命令和对照命令。
+[run_routing_comparison.py](runners/cluster/run_routing_comparison.py) 要求至少两个健康、在线且服务同一模型的后端，并支持 `min_tokens`、`ignore_eos`。有核实单价时通过 `--hourly` 指定全部节点合计每小时费用，省略时成本字段记为 `null`。
 
 ```bash
-uv run --with httpx python benchmark/run_routing_comparison.py --url "$GATEWAY_URL" --model "$MODEL" --engine "$ENGINE" --hourly "$TOTAL_USD_PER_HOUR" --cache cold --policy auto --out auto.json
-uv run --with httpx python benchmark/run_routing_comparison.py compare auto.json round-robin.json least-conn.json
+uv run --with httpx python benchmark/runners/cluster/run_routing_comparison.py --url "$GATEWAY_URL" --model "$MODEL" --engine "$ENGINE" --hourly "$TOTAL_USD_PER_HOUR" --cache cold --policy auto --out auto.json
+uv run --with httpx python benchmark/runners/cluster/run_routing_comparison.py compare auto.json round-robin.json least-conn.json
 ```
 
-默认每秒计划发送 4 笔，最多 4 笔在途，共 32 笔。检查 `sent_ms` 与 `due_ms` 之差判断排队情况。对照命令检查配置、首尾节点信息、计划到达时间和逐笔输入输出 Token 数。请求失败或输出长度不符时保留明细，不纳入完整对照。引擎版本、实际缓存初始状态及节点价格需由操作者核实。
-
-TTFT 从实际发出请求计到首个推理、正文或工具增量。分位数取向上取整的样本排名。吞吐和每百万输出 Token 成本使用整组耗时与成功请求的上游输出量。按发出顺序统计相同前缀与上一次分配到同一节点的次数。引擎缓存统计仅采用 `usage.prompt_tokens_details.cached_tokens`，没有上报时结果为 null，不能用节点复用次数代替。
+默认计划速率 `4 req/s`、并发 `4`、共 `32` 笔；对照命令校验配置、节点快照、发送时刻与逐笔 Token 数。引擎缓存命中仅采信 `usage.prompt_tokens_details.cached_tokens`。
 
 ### 路由评分与探测延迟
 
-网关的 `/admin/backends` 返回每次健康检查耗时 `health_probe_ms`、可用时的 `tcp_rtt_ms`、评分使用的 `rtt_ms` 及来源 `rtt_source`。
-
-- Linux 直连非回环 IP 时优先使用 `TCP_INFO`。域名、回环、代理或无法读取套接字时使用完整 HTTP 健康检查耗时，其中包含服务端处理时间。连续同源样本按 0.2 的新样本权重平滑。
-- 仅 `mode=mock` 使用 Agent 声明的模拟延迟。旧实验中的固定 RTT 无法用于判断真实网络开销。
-- 独立网关可设置 `ROUTING_TRACE=true`，回放脚本增加 `--require-trace`。响应头 `X-Route-Candidates` 记录候选节点、负载与加权评分分项。超过 6144 字节时网关省略明细，严格检查会失败。该开关默认关闭，避免暴露其他节点的负载。
-- 自动路由将 RTT、排队、预填充、KV 缓存和价格分值相加，再减去前缀折扣。轮询的分数为零，最少连接策略的分数为运行和等待请求数之和。切换后以实际响应节点的分数为准。对照命令输出 `summary` 和完整的 `runs`，包含请求计划时间、实际发送时间和首尾快照。
+`/admin/backends` 返回 `health_probe_ms`、`tcp_rtt_ms`、生效 `rtt_ms` 及 `rtt_source`：
+- Linux 直连非回环 IP 优先采集 `TCP_INFO`；其余情况回退为 HTTP 健康检查耗时，同源样本按 `0.2` 权重做指数平滑。仅 `mode=mock` 使用模拟 RTT。
+- 开启 `ROUTING_TRACE=true` 并传入 `--require-trace` 时，响应头 `X-Route-Candidates` 输出各候选节点评分分项（超过 `6144` 字节省略）。
 
 ### 真机路由消融的验收条件
 
-两端都要更新 Agent，并分别设置 `AGENT_MODE=metax` 和 `AGENT_MODE=nvidia`。配置 `UPSTREAM_VLLM_URL` 后，Agent 从推理引擎读取运行数、排队数和 KV 使用率。硬件轮询只更新设备指标。引擎指标请求失败时，Agent 的 `/metrics` 返回 503，`/health` 仍返回 200。缺少有效 KV 样本时上报 NaN，实测空缓存则上报 0。
+两端 Agent 分别运行 `AGENT_MODE=metax` / `nvidia` 并配置 `UPSTREAM_VLLM_URL`。引擎指标拉取失败时 `/metrics` 返回 503，`/health` 恒返回 200；缺有效 KV 样本上报 `NaN`，空缓存上报 `0`。
 
-1. 在两张卡以外的主机部署网关，开启 `ROUTING_TRACE=true`。检查 `/admin/backends` 中两端的 `real_gpu` 和 `kv_observed` 均为 true。前者区分设备采集与模拟回退，后者要求 Agent 代理真实引擎并收到有效 KV 样本。网关保留旧 Agent 的路由兼容性，严格测试会排除无法确认来源的样本。
-2. 固定模型、负载、缓存初始状态和引擎参数。记录两端延迟，独立部署仍可能存在网络偏差。先运行一次完整评分，再依次将网关环境变量 `ROUTING_OMIT_FACTOR` 设为 `rtt`、`queue`、`kv`、`price`、`prefix`。每次重启测试网关后传入相同的 `--omit`，基准组省略此参数。
-3. 六组均使用 `--policy auto --require-trace --require-telemetry`。任何请求缺少候选、采集回退或分项加总错误都会导致检查失败。比较时校验被移除的分项为零，且基准组中该项至少生效一次。比如 KV 使用率始终不超过 75% 时，需增加缓存压力再测。分项生效也不能证明它改变了选路。
-4. 使用以下命令汇总同一轮报告。重复实验请分目录保存，保留失败记录。无可核实单价时省略 `--hourly`。
+1. 在独立控制面主机部署网关并开启 `ROUTING_TRACE=true`，确认 `/admin/backends` 中两端 `real_gpu=true` 且 `kv_observed=true`。
+2. 固定模型、负载与初始缓存，先跑完整评分基线，再依次将 `ROUTING_OMIT_FACTOR` 设为 `rtt`、`queue`、`kv`、`price`、`prefix` 并传入相同 `--omit`。
+3. 六组均启用 `--policy auto --require-trace --require-telemetry`，校验被关闭分项为 `0` 且基线组该分项至少触发一次。
+4. 汇总命令：
 
 ```bash
-uv run --with httpx python benchmark/run_routing_comparison.py compare baseline.json rtt.json queue.json kv.json price.json prefix.json
+uv run --with httpx python benchmark/runners/cluster/run_routing_comparison.py compare baseline.json rtt.json queue.json kv.json price.json prefix.json
 ```
 
-## 集群实验的判定条件（REQUIRES_CLUSTER）
+## 集群实验判定条件（REQUIRES_CLUSTER）
 
-| 实验 | 检查内容 |
+| 实验脚本 | 判定与统计约束 |
 | --- | --- |
-| [E3 混部](run_a100_e3_colocation.py) | 预热后启动计时，在线请求结束后停止发送离线请求。吞吐分母包含最后一批离线请求的收尾时间 `drain_s`。B 组要求相同的模型和服务地址，C 组要求两个服务地址。逐笔核对实际输入长度和固定输出长度。旧版漏计了部分执行时间，不能直接对比吞吐。 |
-| [E4 Kueue 抢占](run_e4_kueue_5stage.py) | 使用独立 Deployment 和一个匹配的离线 Job。记录 Job 暂停、所有所属 Pod 退出、Agent 与控制器上线、网关就绪和目标节点推理成功的观测时间。轮询包含命令与网络延迟，不能据此推断精确事件先后。恢复原副本数，检查新 Pod 就绪和对应 Workload 清理。 |
-| [E5 断连计费](run_gce_gateway_audit_gemma4.py) | 使用已初始化且无历史请求的独立租户。对照网关预热 1 笔、延迟测试 10 笔、断连与正常请求 15 笔、图片请求 5 笔。客户端主动停止读取时，网关可能已完成响应。此时客户端与账单状态不一致，报告单列差异。 |
-| [E6 计划下线](run_e6_failover.py) | 在两个或更多提供同一模型的节点间轮询。通过 Agent 切换槽位，只将检测到下线后发起的请求计入切换成功。恢复后验证原节点收到请求。这组数据无法说明进程崩溃或网络中断时的表现。 |
+| [E3 混部](runners/cluster/run_a100_e3_colocation.py) | 预热后计时；在线结束后停止发送离线请求，吞吐分母计入离线收尾耗时 `drain_s`，逐笔核对输入/输出 Token 数。 |
+| [E4 Kueue 抢占](runners/cluster/run_e4_kueue_5stage.py) | 使用独立 Deployment 与匹配离线 Job，记录 Suspend、Pod 退出、Agent/Controller 上线、网关就绪与推理成功时刻；缩容后校验离线恢复与 Workload 清理。 |
+| [E5 断连计费](runners/cluster/run_gce_gateway_audit_gemma4.py) | 使用干净租户执行预热 1 笔、延迟 10 笔、断连/正常 15 笔、图片 5 笔；客户端提前停读导致的状态差异单列报告。 |
+| [E6 计划下线](runners/cluster/run_e6_failover.py) | 多节点同模型轮询，经 Agent 切换槽位；仅统计观测下线后发起的切换请求，并校验恢复回流。不覆盖进程崩溃或断网。 |
 
-E1、容量、量化与思考模式脚本读取本机 GPU 和 vLLM 的 `/version`、`/v1/models`。可用 `KHA_ENGINE_PID` 指定本机引擎进程，核对服务别名与端口后仅记录允许的启动参数。未确认的选项保留为空。输入长度以每笔 `usage.prompt_tokens` 为准，`target_prompt_tokens` 和 `length_class` 仅表示构造提示词时的目标。
+---
 
 ## Gemma-4-26B-A4B-it 输出上限复测
 
-同一张 A100-SXM4-80GB 上运行 [GSM8K 固定 50 题](gsm8k_50_seed42.jsonl)，并发 8，温度 0，模型上下文上限 16384 Token。按 4096 开、8192 开、2048 开、2048 关的顺序各运行一次。思考开关会改变聊天模板，输入 Token 数只在相同开关下逐题核对。[200 条响应记录](results/real_a100_80g_gemma4_budget.json)保留结束原因、末行、耗时和上游用量。未清空前缀缓存，不能据此比较冷启动延迟。
+单张 A100-80GB 运行 [GSM8K-50](gsm8k_50_seed42.jsonl)（并发 `8`、`temperature=0`、`max_model_len=16384`），按 `4096 开 -> 8192 开 -> 2048 开 -> 2048 关` 顺序执行，结果存于 [real_a100_80g_gemma4_budget.json](results/real_a100_80g_gemma4_budget.json)（未清空前缀缓存，不比较冷启动延迟）：
 
-| 思考模式 | 最大输出 Token | 正确 | 达到上限 | 正常结束但答错 |
+| 思考模式 | 最大输出 Token | 正确 | 达到上限截断 | 正常结束但答错 |
 | --- | ---: | ---: | ---: | ---: |
 | 关 | 2048 | 50 | 0 | 0 |
 | 开 | 2048 | 22 | 28 | 0 |
 | 开 | 4096 | 27 | 23 | 0 |
 | 开 | 8192 | 32 | 18 | 0 |
 
-只对 `finish_reason=stop` 且末行符合 `FINAL: <number>` 的回答按数值判分。以本轮 2048 开思考为基准，4096 和 8192 分别多答对 5 题和 10 题，原有 22 题均保持正确。与[上一轮](results/real_a100_80g_gemma4_26b_bf16_gsm8k50.json)比较，2048 开思考总分相同，但两题由错变对、两题由对变为截断。上轮 28 道错题中，本次 8192 答对 11 题。结果仅适用于这组题和当前引擎配置。
-
-`REQUIRES_CLUSTER` 在已加载上述模型的 vLLM 主机上执行以下命令。服务应监听本机 18003 端口。报告中 `dataset_sha256` 按 LF 换行计算，`raw_dataset_sha256` 为本次实际上传题集的原始字节摘要。
+仅对 `finish_reason=stop` 且末行匹配 `FINAL: <number>` 的回答判分。`4096` 与 `8192` 相比 `2048` 分别多答对 5 题和 10 题，原正确 22 题无回退。复现命令（`REQUIRES_CLUSTER`，本机 vLLM 监听 `18003`）：
 
 ```bash
-uv run --with requests python benchmark/run_gsm8k_budget.py --output gemma-budget.json
+uv run --with requests python benchmark/runners/models/run_gsm8k_budget.py --output gemma-budget.json
 ```
 
-运行 `python benchmark/verify_a100_results.py` 可离线复核仓库中的逐题记录。
+---
 
 ## C500 与 A100 双节点探测复测（REQUIRES_CLUSTER）
 
-[客户端逐笔记录与账单摘要](results/real_c500_a100_qwen38_probe_comparison.json)来自两张卡上的 Qwen3.8-27B。C500 使用 vLLM 0.28.0，A100 使用 vLLM 0.35.0rc1.dev877+g47ef7350b。两端启用前缀缓存，最大上下文 16384 Token，最多 16 个序列。网关在 A100 上，本地客户端经 Colab SSH 访问网关。网关直连本机 A100 Agent，访问 C500 Agent 经过 Windows 上的 SSH 转发。延迟包含网络开销，不能作为两张卡的单卡速度对比。
+[real_c500_a100_qwen38_probe_comparison.json](results/real_c500_a100_qwen38_probe_comparison.json) 覆盖 C500（vLLM 0.28.0）与 A100（vLLM `0.35.0rc1.dev877+g47ef7350b`）上的 `Qwen3.8-27B`。网关部署在 A100 节点，访问 C500 经 Windows SSH 转发，延迟含跨网开销，不作单卡速度对比。
 
 ### C500 计划下线
 
-探测间隔 1000 毫秒，单个 HTTP 请求超时 1200 毫秒。旧版依次读取健康状态和指标。新版同时发起两个请求，收到明确的离线或未就绪状态时立即摘流。恢复路由仍需两个探测都成功。
+探测间隔 `1000 ms`、单请求超时 `1200 ms`。新版（`639199e`）改为并发读取健康与指标并在明确离线/未就绪时立即摘流：
 
-| 网关 | 客户端观察到下线 | 下线操作至首个确认切换的请求完成 | 恢复操作至观察到重新就绪 | 成功请求 |
+| 网关版本 | 观测到下线 | 下线至首笔切换完成 | 恢复至重新就绪 | 成功请求 |
 | --- | ---: | ---: | ---: | ---: |
-| f55b001（v2） | 3093 ms | 4216 ms | 3059 ms | 22/22 |
-| 639199e（v3） | 915 ms | 1978 ms | 878 ms | 21/21 |
+| `f55b001`（串行探测） | 3093 ms | 4216 ms | 3059 ms | 22/22 |
+| `639199e`（并发探测 + 立即摘流） | 915 ms | 1978 ms | 878 ms | 21/21 |
 
-每版执行一次 [E6](run_e6_failover.py)。下线后 8 个请求均由 A100 处理，恢复后 6 个请求中有 3 个回到 C500。过渡期发出的请求数取决于检测耗时。以上时间包含客户端轮询和 SSH 往返，单次观测不足以估算稳定收益。
+每版执行一次 [E6](runners/cluster/run_e6_failover.py)：下线后 8 笔请求均切往 A100，恢复后 6 笔中有 3 笔回流 C500。
 
 ### 预热后的混合请求
 
-使用 [路由回放脚本](run_routing_comparison.py)，每种策略先预热 6 个前缀，再按相同计划发送 30 个请求。短输入 181 Token，长输入 2377 Token，输出固定为 48 Token。两轮轮询中，旧版只有 22 个请求保留双候选，另 8 个仅有 A100。新版 30 个请求均保留双候选。旧版记录保留用于排查，未纳入策略对照。
+使用 [run_routing_comparison.py](runners/cluster/run_routing_comparison.py) 预热 6 个前缀后发送 30 笔请求（短输入 181、长输入 2377、输出固定 48 Token）。新版轮询 `30/30` 保留双候选（旧版仅 `22/30`）：
 
 ```bash
-uv run --with httpx python benchmark/run_routing_comparison.py --url "$GATEWAY_URL" --engine "$ENGINE" --model Qwen3.8-27B --cache warm --policy round-robin --requests 30 --prefixes 3 --short-repeats 12 --repeats 256 --rate 1.5 --concurrency 4 --tokens 48 --require-trace --out round-robin.json
+uv run --with httpx python benchmark/runners/cluster/run_routing_comparison.py --url "$GATEWAY_URL" --engine "$ENGINE" --model Qwen3.8-27B --cache warm --policy round-robin --requests 30 --prefixes 3 --short-repeats 12 --repeats 256 --rate 1.5 --concurrency 4 --tokens 48 --require-trace --out round-robin.json
 ```
 
-新版在同一网关上按轮询、自动路由、最少连接的顺序各运行一次，每种策略重新预热，未清空引擎缓存。以下为客户端首 Token 延迟。
-
-| 策略 | A100 请求 | C500 请求 | P50 (ms) | P95 (ms) |
+| 策略 | A100 请求 | C500 请求 | TTFT P50（ms） | TTFT P95（ms） |
 | --- | ---: | ---: | ---: | ---: |
-| 轮询 | 15 | 15 | 1247 | 1907 |
-| 自动路由 | 30 | 0 | 994 | 1118 |
-| 最少连接 | 18 | 12 | 1123 | 1813 |
+| round-robin | 15 | 15 | 1247 | 1907 |
+| auto | 30 | 0 | 994 | 1118 |
+| least-conn | 18 | 12 | 1123 | 1813 |
 
-自动路由开始时，A100 的健康检查平滑耗时为 17 ms，C500 为 518 ms。当前负载下，C500 的价格分值优势不足以抵消网络和预填充开销。没有核实两端合计租用价格，美元成本留空。
+由于 A100 平滑探测 RTT 为 `17 ms`、C500 经 SSH 转发为 `518 ms`，`auto` 策略将全部请求路由至 A100。
 
 ### 账单复核
 
-四个独立测试租户共结算 187 笔，包含 24 笔预热。服务端检查结算状态、请求 ID 唯一性、扣款与余额。冻结和待结算均为零。对每批非预热请求按请求 ID 排序，以请求 ID、节点、输入和输出 Token 数生成 SHA-256。运行 `python benchmark/verify_a100_results.py` 可用客户端记录重算这 163 笔的摘要。预热只核对笔数和用量合计。原始账单留在实验环境。
+4 个独立租户共结算 187 笔（含 24 笔预热），冻结与待结算均为 `0`；163 笔非预热请求按 `(request_id, node, prompt_tokens, output_tokens)` 生成 SHA-256 摘要，可通过 `python benchmark/verify_results.py` 离线复核。

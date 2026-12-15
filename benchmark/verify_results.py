@@ -1,11 +1,11 @@
-"""Check recorded A100 results without a live cluster."""
+"""Verify archived experiment results without a live cluster."""
 import hashlib
 import re
 import json
 from pathlib import Path
 
-from run_a100_sse_concurrency import verify
-from run_gsm8k_budget import summarize
+from runners.models.run_a100_sse_concurrency import verify
+from runners.models.run_gsm8k_budget import summarize
 
 RESULTS = Path(__file__).with_name("results")
 
