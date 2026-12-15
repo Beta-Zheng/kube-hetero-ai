@@ -26,6 +26,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	scorer.SetUnitPrices(cfg.GPUUnitPrices)
+	scorer.SetKVThreshold(cfg.RoutingKVThreshold)
 	if scorer.OmittedFactor() != "" {
 		log.Printf("auto routing experiment: omitted factor %s", scorer.OmittedFactor())
 	}

@@ -95,13 +95,14 @@ type RouteDecision struct {
 
 // rrCounter 用原子自增实现轮询。读写 prefixMap 时必须持有 prefixMu。
 type Scorer struct {
-	omitted    string
-	rrCounter  atomic.Uint64
-	prefixMu   sync.RWMutex
-	prefixMap  map[string]*list.Element
-	prefixLRU  list.List
-	prefixTTL  time.Duration
-	unitPrices map[string]float64
+	omitted     string
+	rrCounter   atomic.Uint64
+	prefixMu    sync.RWMutex
+	prefixMap   map[string]*list.Element
+	prefixLRU   list.List
+	prefixTTL   time.Duration
+	kvThreshold float64
+	unitPrices  map[string]float64
 }
 
 // 每次对照只移除一个评分项，健康、模型和显存筛选始终执行。
@@ -122,12 +123,32 @@ func (s *Scorer) OmittedFactor() string { return s.omitted }
 // 未列出的 GPU 型号在 computeCost 中回退到单价 1.0。
 func NewScorer() *Scorer {
 	return &Scorer{
-		prefixMap: make(map[string]*list.Element),
+		prefixMap:   make(map[string]*list.Element),
+		kvThreshold: 0.75,
 		unitPrices: map[string]float64{
+			"MetaX-C500-32G":  0.45,
 			"MetaX-C500-64G":  0.6,
 			"NVIDIA-A100-40G": 0.8,
 			"NVIDIA-A100-80G": 1.2,
 		},
+	}
+}
+
+// SetUnitPrices 合并自定义 GPU 相对单价，仅在初始化阶段调用。非正或非有限值会被忽略。
+func (s *Scorer) SetUnitPrices(overrides map[string]float64) {
+	for model, price := range overrides {
+		model = strings.TrimSpace(model)
+		if model == "" || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+			continue
+		}
+		s.unitPrices[model] = price
+	}
+}
+
+// SetKVThreshold 设置 KV 缓存二次惩罚阈值（0 < threshold < 1），仅在初始化阶段调用。
+func (s *Scorer) SetKVThreshold(threshold float64) {
+	if threshold > 0 && threshold < 1 && !math.IsNaN(threshold) {
+		s.kvThreshold = threshold
 	}
 }
 
@@ -317,8 +338,8 @@ func (s *Scorer) score(b BackendState, req RouteRequest, prefixHit bool) RouteSc
 	case "prefix":
 		w5 = 0
 	}
-	// KV 缓存超过 75% 才计入惩罚，且用平方放大拥堵节点的代价。
-	kvExcess := math.Max(0, b.KVCacheUsagePerc-0.75)
+	// KV 缓存超过阈值才计入惩罚，且用平方放大拥堵节点的代价。
+	kvExcess := math.Max(0, b.KVCacheUsagePerc-s.kvThreshold)
 	unitCost := s.unitPrices[b.Endpoint.GPUModel]
 	if unitCost == 0 {
 		unitCost = 1.0

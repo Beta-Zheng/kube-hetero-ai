@@ -75,6 +75,8 @@ Agent 的节点级指标优先于模型标签，避免多个模型别名重复�
 | `ROUTING_PREFIX_TTL` | `0` | 按最近一次成功记录计时。零值关闭时间淘汰，仍校验地址版本并按 LRU 限制为 4096 条 |
 | `ROUTING_OMIT_FACTOR` | 空 | 设为 `local` 时只用 Agent 上报的运行数，保留在途计数供对照 |
 | `ROUTING_TRACE` | `false` | 仅在隔离实验环境开启。日志包含请求 ID、候选分项、排除原因、上游尝试和最终状态 |
+| `GPU_UNIT_PRICES` | 空 | JSON 对象，覆盖各 GPU 型号的相对单价（如 `{"MetaX-C500-32G":0.45,"H100-80G":2.0}`）；未列出型号回落为 `1.0` |
+| `ROUTING_KV_THRESHOLD` | `0.75` | KV 缓存二次拥堵惩罚的起始阈值（开区间 `0..1`） |
 | `GPU_ALLOCATION_WATCH_ENABLED` | 集群内自动开启 | 开启后通过 `client-go` Dynamic Informer 同步 `GPUAllocation` 声明；设为 `false` 关闭 |
 | `GPU_ALLOCATION_NAMESPACE` | 当前 Pod 命名空间 | 监听 `GPUAllocation` 的命名空间，非集群环境回落为 `kube-hetero-ai` |
 

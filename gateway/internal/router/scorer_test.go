@@ -1,6 +1,7 @@
 package router
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -410,5 +411,86 @@ func TestScorerUsesDeploymentLatencyOverrides(t *testing.T) {
 	bad.Deployments = map[string]ModelDeployment{"m": {RequiredVRAMGB: 16, TPOTMs: -1, PrefillMsPerTok: 0}}
 	if tpot, prefill := estimateLatencies(bad, "m"); tpot != 18.0 || prefill != 0.05 {
 		t.Fatalf("invalid override got (%v, %v), want fallback (18.0, 0.05)", tpot, prefill)
+	}
+}
+
+func TestScorerConfigurableUnitPricesAndKVThreshold(t *testing.T) {
+	s := NewScorer()
+
+	// 默认价格表包含 MetaX-C500-32G (0.45) < MetaX-C500-64G (0.60)。
+	c500_32 := BackendState{
+		Endpoint:     config.BackendEndpoint{NodeID: "c500-32", Vendor: "metax", GPUModel: "MetaX-C500-32G"},
+		Healthy:      true,
+		SlotMode:     "online",
+		VRAMTotalGB:  32,
+		RTTMs:        20,
+		ServedModels: []string{"m"},
+	}
+	c500_64 := c500_32
+	c500_64.Endpoint.NodeID = "c500-64"
+	c500_64.Endpoint.GPUModel = "MetaX-C500-64G"
+	c500_64.VRAMTotalGB = 64
+
+	dec, err := s.Select([]BackendState{c500_64, c500_32}, RouteRequest{Model: "m", PromptTokens: 128})
+	if err != nil || dec.Selected.Endpoint.NodeID != "c500-32" {
+		t.Fatalf("default price: got %s (err=%v), want c500-32", dec.Selected.Endpoint.NodeID, err)
+	}
+
+	// SetUnitPrices 支持覆盖已有型号与新增型号，并忽略非法值。
+	s.SetUnitPrices(map[string]float64{
+		"MetaX-C500-32G": 5.0,
+		"Custom-GPU-16G": 0.1,
+		"MetaX-C500-64G": -1.0,
+		"Bad-NaN":        math.NaN(),
+		"Bad-Inf":        math.Inf(1),
+		"   ":            0.2,
+	})
+	dec, err = s.Select([]BackendState{c500_64, c500_32}, RouteRequest{Model: "m", PromptTokens: 128})
+	if err != nil || dec.Selected.Endpoint.NodeID != "c500-64" {
+		t.Fatalf("overridden price: got %s (err=%v), want c500-64", dec.Selected.Endpoint.NodeID, err)
+	}
+
+	custom := c500_32
+	custom.Endpoint.NodeID = "custom-16"
+	custom.Endpoint.GPUModel = "Custom-GPU-16G"
+	dec, err = s.Select([]BackendState{c500_64, custom}, RouteRequest{Model: "m", PromptTokens: 128})
+	if err != nil || dec.Selected.Endpoint.NodeID != "custom-16" {
+		t.Fatalf("custom model price: got %s (err=%v), want custom-16", dec.Selected.Endpoint.NodeID, err)
+	}
+
+	// SetKVThreshold 下调阈值至 0.50 后，KV=0.60 节点触发二次惩罚并让位于低 KV 节点。
+	kvHigh := BackendState{
+		Endpoint:         config.BackendEndpoint{NodeID: "kv-60", Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
+		Healthy:          true,
+		SlotMode:         "online",
+		VRAMTotalGB:      80,
+		RTTMs:            20,
+		KVCacheUsagePerc: 0.60,
+		ServedModels:     []string{"m"},
+	}
+	kvLow := kvHigh
+	kvLow.Endpoint.NodeID = "kv-10"
+	kvLow.RTTMs = 25
+	kvLow.KVCacheUsagePerc = 0.10
+
+	// 默认阈值 0.75 下，kv-60 无惩罚且 RTT 更低。
+	dec, err = s.Select([]BackendState{kvLow, kvHigh}, RouteRequest{Model: "m", PromptTokens: 128})
+	if err != nil || dec.Selected.Endpoint.NodeID != "kv-60" {
+		t.Fatalf("default kv threshold: got %s (err=%v), want kv-60", dec.Selected.Endpoint.NodeID, err)
+	}
+
+	// 非法阈值必须被忽略，不破坏当前行为。
+	s.SetKVThreshold(0)
+	s.SetKVThreshold(1.0)
+	s.SetKVThreshold(math.NaN())
+	dec, err = s.Select([]BackendState{kvLow, kvHigh}, RouteRequest{Model: "m", PromptTokens: 128})
+	if err != nil || dec.Selected.Endpoint.NodeID != "kv-60" {
+		t.Fatalf("invalid kv threshold altered behavior: got %s (err=%v), want kv-60", dec.Selected.Endpoint.NodeID, err)
+	}
+
+	s.SetKVThreshold(0.50)
+	dec, err = s.Select([]BackendState{kvLow, kvHigh}, RouteRequest{Model: "m", PromptTokens: 128})
+	if err != nil || dec.Selected.Endpoint.NodeID != "kv-10" {
+		t.Fatalf("lowered kv threshold: got %s (err=%v), want kv-10", dec.Selected.Endpoint.NodeID, err)
 	}
 }

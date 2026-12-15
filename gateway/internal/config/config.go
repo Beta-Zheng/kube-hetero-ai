@@ -42,6 +42,8 @@ type Config struct {
 	DefaultRoutingPolicy   string
 	RoutingOmitFactor      string
 	RoutingTrace           bool
+	RoutingKVThreshold     float64
+	GPUUnitPrices          map[string]float64
 	GPUAllocationWatch     bool
 	GPUAllocationNamespace string
 	Backends               []BackendEndpoint
@@ -76,6 +78,21 @@ func Load() Config {
 			images = nil
 		}
 	}
+	var gpuPrices map[string]float64
+	if raw := strings.TrimSpace(os.Getenv("GPU_UNIT_PRICES")); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &gpuPrices); err != nil {
+			log.Print("invalid GPU_UNIT_PRICES, using built-in defaults")
+			gpuPrices = nil
+		}
+	}
+	kvThreshold := 0.75
+	if raw := strings.TrimSpace(os.Getenv("ROUTING_KV_THRESHOLD")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && v < 1 {
+			kvThreshold = v
+		} else {
+			log.Printf("invalid ROUTING_KV_THRESHOLD %q, using 0.75", raw)
+		}
+	}
 	interval := time.Duration(pollMs) * time.Millisecond
 	return Config{
 		CircuitCooldown:      duration("CIRCUIT_COOLDOWN", 0),
@@ -92,6 +109,8 @@ func Load() Config {
 		DefaultRoutingPolicy: policy,
 		RoutingTrace:           strings.EqualFold(getEnv("ROUTING_TRACE", "false"), "true"),
 		RoutingOmitFactor:      strings.ToLower(strings.TrimSpace(os.Getenv("ROUTING_OMIT_FACTOR"))),
+		RoutingKVThreshold:     kvThreshold,
+		GPUUnitPrices:          gpuPrices,
 		GPUAllocationWatch:     gpuAllocationWatchEnabled(),
 		GPUAllocationNamespace: gpuAllocationNamespace(),
 		Backends:               parseBackends(os.Getenv("BACKEND_ENDPOINTS")),
