@@ -7,8 +7,8 @@
 2. Prometheus 指标暴露：按项目提案 §5.1 的统一指标 schema 暴露节点级与
    模型级指标（``/metrics``），供调度器与 KEDA 做弹性伸缩决策。
 3. 推理接口：提供 OpenAI 兼容的 ``/v1/chat/completions``，既可在未接入
-   真实引擎时高保真地模拟生成，也可在配置 ``UPSTREAM_VLLM_URL`` 时把请求
-   透明代理到上游 vLLM。
+   真实引擎时按配置参数模拟生成，也可在配置 ``UPSTREAM_VLLM_URL`` 时把请求
+   转发到上游 vLLM。
 4. 节点状态控制：通过 ``/admin/slot_state`` 暴露在线/离线/休眠、并发数、
    KV 缓存比例、RTT 等状态，供 Gateway / Controller 动态注入与观测。
 
@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import hashlib
 import json
 import math
 import logging
@@ -74,10 +76,12 @@ def _load_deployments() -> Dict[str, Dict[str, Any]]:
             "quantization": spec.get("quantization", ""),
             "offload": spec.get("offload", ""),
         }
-        for key in ("tpot_ms", "prefill_ms_per_tok"):
+        for key in ("tpot_ms", "prefill_ms_per_tok", "tpot_slope_ms"):
             val = spec.get(key)
             if val is not None:
-                if type(val) in (int, float) and 0 < val <= sys.float_info.max:
+                is_num = type(val) in (int, float)
+                min_ok = is_num and ((0 <= val) if key == "tpot_slope_ms" else (0 < val))
+                if min_ok and val <= sys.float_info.max:
                     entry[key] = float(val)
                 else:
                     logger.warning("Invalid %s in MODEL_DEPLOYMENTS for %s", key, alias)
@@ -138,6 +142,12 @@ class AgentConfig:
     default_slot_mode: Literal["online", "offline", "sleeping"] = os.getenv(
         "DEFAULT_SLOT_MODE", "online"
     ).strip().lower()  # type: ignore[assignment]
+    # Mock 模式的可选负载与延迟模拟参数（默认关闭，不影响原有单测）。
+    mock_max_running: int = int(os.getenv("MOCK_MAX_RUNNING", "0"))
+    mock_warmup_seconds: float = float(os.getenv("MOCK_WARMUP_SECONDS", "0"))
+    mock_prefix_discount: float = float(os.getenv("MOCK_PREFIX_DISCOUNT", "0"))
+    mock_kv_capacity_tokens: int = int(os.getenv("MOCK_KV_CAPACITY_TOKENS", "0"))
+    mock_tpot_slope_ms: float = float(os.getenv("MOCK_TPOT_SLOPE_MS", "0"))
 
     def __post_init__(self) -> None:
         if self.default_slot_mode not in VALID_SLOT_MODES:
@@ -176,11 +186,16 @@ class SlotRuntimeState:
     slot_mode: Literal["online", "offline", "sleeping"] = "online"
     active_requests: int = 0
     inflight_requests: int = 0
+    real_waiting: int = 0
+    active_kv_tokens: int = 0
+    ready_after_monotonic: float = 0.0
+    injected_error_code: Optional[int] = None
     injected_waiting: int = 0
     injected_kv_cache_ratio: Optional[float] = None
     sim_rtt_ms: float = 30.0
     slot_count: int = 2
     model_running: Dict[str, int] = field(default_factory=dict)
+    prefix_cache: "OrderedDict[str, int]" = field(default_factory=OrderedDict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -221,7 +236,7 @@ class BaseHardwareCollector:
 
 
 class MockCollector(BaseHardwareCollector):
-    """无 GPU 环境下使用的高保真合成遥测采集器。
+    """无 GPU 环境下使用的合成遥测采集器。
 
     根据槽位状态与并发数合成出随负载变化的利用率、显存与功耗，用于开发、
     测试以及真实采集器不可用时的降级回退。
@@ -239,12 +254,8 @@ class MockCollector(BaseHardwareCollector):
 
         # 权重占用按显存的 35% 估算，但封顶 20GB，防止大显存卡失真。
         base_weights_gb = min(cfg.vram_total_gb * 0.35, 20.0)
-        # 外部注入值优先；否则用并发请求数近似 KV 缓存占用比例并封顶 0.95。
-        kv_ratio = (
-            state.injected_kv_cache_ratio
-            if state.injected_kv_cache_ratio is not None
-            else min(0.95, state.active_requests * 0.08)
-        )
+        # 外部注入值优先；其次按 KV token 容量计算；否则按并发数估算并封顶 0.95。
+        kv_ratio = _compute_mock_kv_ratio(cfg, state)
         # 显存占用 = 权重 + 剩余显存 × KV 比例，并限制在总量的 96% 以内，
         # 为系统预留余量，避免合成出“显存打满”的不真实结果。
         mem_used = min(
@@ -253,7 +264,8 @@ class MockCollector(BaseHardwareCollector):
         )
         # 利用率由基础值 + 并发贡献 + 排队贡献组成，封顶 0.99；功耗随
         # 利用率线性增长（210W 为满载增量）。
-        util = min(0.99, 0.08 + state.active_requests * 0.14 + state.injected_waiting * 0.03)
+        total_waiting = state.real_waiting + state.injected_waiting
+        util = min(0.99, 0.08 + state.active_requests * 0.14 + total_waiting * 0.03)
         power = cfg.base_power_watts + util * 210.0
         return HardwareSample(util, mem_used, total_bytes, power, simulated=True)
 
@@ -444,6 +456,24 @@ collector = build_collector(cfg.mode)
 _last_sample: Optional[HardwareSample] = None
 _last_sample_ts: float = 0.0
 _sample_lock: Optional[asyncio.Lock] = None
+_mock_sem: Optional[asyncio.Semaphore] = None
+
+
+def _compute_mock_kv_ratio(c: AgentConfig, st: SlotRuntimeState) -> float:
+    if st.injected_kv_cache_ratio is not None:
+        return st.injected_kv_cache_ratio
+    if c.mock_kv_capacity_tokens > 0:
+        return min(0.98, st.active_kv_tokens / float(c.mock_kv_capacity_tokens))
+    return min(0.95, st.active_requests * 0.08)
+
+
+def _get_mock_semaphore() -> Optional[asyncio.Semaphore]:
+    global _mock_sem
+    if cfg.mock_max_running <= 0:
+        return None
+    if _mock_sem is None:
+        _mock_sem = asyncio.Semaphore(cfg.mock_max_running)
+    return _mock_sem
 
 
 def _apply_hardware_sample(sample: HardwareSample) -> HardwareSample:
@@ -470,20 +500,17 @@ def _apply_state_metrics() -> None:
         return
 
     # KV 比例与 MockCollector 使用同一套估算规则，确保指标之间自洽。
-    kv_ratio = (
-        state.injected_kv_cache_ratio
-        if state.injected_kv_cache_ratio is not None
-        else min(0.95, state.active_requests * 0.08)
-    )
+    kv_ratio = _compute_mock_kv_ratio(cfg, state)
+    total_waiting = state.real_waiting + state.injected_waiting
     NODE_RUNNING.labels(*n_labels).set(sum(state.model_running.values()))
-    NODE_WAITING.labels(*n_labels).set(state.injected_waiting)
+    NODE_WAITING.labels(*n_labels).set(total_waiting)
     NODE_KV.labels(*n_labels).set(kv_ratio)
     # 同一等待数 / KV 比例会写到每个模型上：单模型节点语义等价，
     # 多模型场景下表示各模型共享节点级拥塞信号。
     for model in cfg.served_models:
         m_labels = (cfg.node_id, cfg.gpu_model, model)
         VLLM_RUNNING.labels(*m_labels).set(state.model_running.get(model, 0))
-        VLLM_WAITING.labels(*m_labels).set(state.injected_waiting)
+        VLLM_WAITING.labels(*m_labels).set(total_waiting)
         VLLM_KV_USAGE.labels(*m_labels).set(kv_ratio)
 
 
@@ -670,9 +697,18 @@ class InferenceDrain:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
             return await self.app(scope, receive, send)
-        # 同一事件循环内检查模式并占用名额，中间不能 await。
+        # 同一事件循环内检查模式与引擎就绪状态并占用名额，中间不能 await。
         if state.slot_mode != "online":
             response = JSONResponse({"detail": f"slot unavailable: {state.slot_mode}"}, status_code=503)
+            return await response(scope, receive, send)
+        if state.injected_error_code is not None:
+            response = JSONResponse(
+                {"detail": f"injected error: {state.injected_error_code}"},
+                status_code=state.injected_error_code,
+            )
+            return await response(scope, receive, send)
+        if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:
+            response = JSONResponse({"detail": "mock engine loading"}, status_code=503)
             return await response(scope, receive, send)
         state.inflight_requests += 1
         try:
@@ -724,6 +760,7 @@ class SlotStatePatch(BaseModel):
     slot_mode: Optional[Literal["online", "offline", "sleeping"]] = None
     injected_waiting: Optional[int] = Field(default=None, ge=0, le=500)
     injected_kv_cache_ratio: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    injected_error_code: Optional[int] = Field(default=None, ge=0, le=599)
     sim_rtt_ms: Optional[float] = Field(default=None, ge=0.0, le=5000.0)
     slot_count: Optional[int] = Field(default=None, ge=1, le=8)
 
@@ -772,6 +809,10 @@ async def _serving_status() -> Tuple[bool, str]:
     """Whether this agent currently serves inference, and why not if it does not."""
     if state.slot_mode != "online":
         return False, f"slot unavailable: {state.slot_mode}"
+    if state.injected_error_code is not None:
+        return False, f"injected error: {state.injected_error_code}"
+    if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:
+        return False, "mock engine loading"
     if cfg.upstream_vllm_url and not await _refresh_upstream_state():
         return False, "upstream vLLM engine not ready"
     return True, ""
@@ -781,7 +822,7 @@ async def _serving_status() -> Tuple[bool, str]:
 async def health() -> JSONResponse:
     """进程存活检查（Liveness）：进程可达即返回 200。
 
-    槽位与上游就绪状态通过响应体中的 `slot_mode` 与 `ready` 字段透出，避免将进程存活探针与槽位所有权绑定，
+    槽位与上游就绪状态通过响应体中的 `slot_mode` 与 `ready` 字段返回，避免将进程存活探针与槽位所有权绑定，
     防止 offline 槽位被 kubelet 误重启后回落默认在线状态。
     """
     ready, reason = await _serving_status()
@@ -847,7 +888,7 @@ async def metrics() -> Response:
 async def list_models() -> Dict[str, Any]:
     """返回 OpenAI 兼容的模型列表。
 
-    代理模式下优先透传上游响应；上游不可达或本地模拟模式下，用
+    代理模式下优先转发上游响应；上游不可达或本地模拟模式下，用
     ``cfg.served_models`` 现场构造列表。``created`` 使用当前时间戳，
     因为模拟模型没有真实的创建时间。
     """
@@ -879,13 +920,17 @@ async def list_models() -> Dict[str, Any]:
 async def get_slot_state() -> Dict[str, Any]:
     """纯读当前槽位状态与最近一次硬件快照（不触发硬件子进程，不改写全局 Gauge）。"""
     sample = _current_sample()
+    ready, _ = await _serving_status()
     return {
         "node_id": cfg.node_id,
         "gpu_model": cfg.gpu_model,
         "slot_mode": state.slot_mode,
+        "ready": ready,
         "active_requests": state.active_requests,
+        "real_waiting": state.real_waiting,
         "injected_waiting": state.injected_waiting,
         "injected_kv_cache_ratio": state.injected_kv_cache_ratio,
+        "injected_error_code": state.injected_error_code,
         "sim_rtt_ms": state.sim_rtt_ms,
         "slot_count": state.slot_count,
         "gpu_util_ratio": round(sample.util_ratio, 4),
@@ -901,11 +946,20 @@ async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
     """
     async with state._lock:
         if patch.slot_mode is not None:
+            prev_mode = state.slot_mode
             state.slot_mode = patch.slot_mode
+            if patch.slot_mode == "online" and prev_mode != "online" and cfg.mock_warmup_seconds > 0:
+                state.ready_after_monotonic = time.monotonic() + cfg.mock_warmup_seconds
+            elif patch.slot_mode != "online":
+                state.ready_after_monotonic = 0.0
+                if patch.slot_mode == "offline":
+                    state.prefix_cache.clear()
         if patch.injected_waiting is not None:
             state.injected_waiting = patch.injected_waiting
         if patch.injected_kv_cache_ratio is not None:
             state.injected_kv_cache_ratio = patch.injected_kv_cache_ratio
+        if patch.injected_error_code is not None:
+            state.injected_error_code = None if patch.injected_error_code == 0 else patch.injected_error_code
         if patch.sim_rtt_ms is not None:
             state.sim_rtt_ms = patch.sim_rtt_ms
         if patch.slot_count is not None:
@@ -937,7 +991,7 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
     target_url = f"{cfg.upstream_vllm_url}/v1/chat/completions"
 
     if not is_stream:
-        # 非流式：一次性转发并透传状态码与 Content-Type，超时/网络错误转为 504/502。
+        # 非流式：一次性转发并返回原始状态码与 Content-Type，超时/网络错误转为 504/502。
         try:
             r = await upstream_client.post(
                 target_url,
@@ -972,7 +1026,7 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
         raise HTTPException(status_code=502, detail=f"upstream error: {exc}") from exc
 
     if resp.status_code != 200:
-        # 先读取并透传真实 HTTP 状态码与错误体，避免被 StreamingResponse 默认包成 200。
+        # 先读取并返回原始 HTTP 状态码与错误体，避免被 StreamingResponse 默认包成 200。
         try:
             err = await resp.aread()
         finally:
@@ -997,22 +1051,46 @@ async def _proxy_chat_completions(raw_request: Request) -> Any:
     return StreamingResponse(upstream_sse(), media_type="text/event-stream")
 
 
+def _prefix_key_and_tokens(model: str, messages: List[ChatMessage]) -> Tuple[str, int]:
+    if not messages:
+        return "", 0
+    first = messages[0]
+    text = first.content if isinstance(first.content, str) else json.dumps(first.content, ensure_ascii=False)
+    if not text.strip():
+        return "", 0
+    h = hashlib.sha256(f"{len(model)}:{model}{len(first.role)}:{first.role}{len(text)}:{text}".encode("utf-8")).hexdigest()[:32]
+    return h, max(8, len(text) // 3)
+
+
+def _lookup_and_record_prefix(key: str, prefix_tokens: int, prompt_tokens: int) -> int:
+    if not key or cfg.mock_prefix_discount <= 0:
+        return 0
+    cached = state.prefix_cache.get(key)
+    if cached is not None:
+        state.prefix_cache.move_to_end(key)
+        return min(cached, prompt_tokens)
+    state.prefix_cache[key] = min(prefix_tokens, prompt_tokens)
+    while len(state.prefix_cache) > 2048:
+        state.prefix_cache.popitem(last=False)
+    return 0
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(raw_request: Request) -> Any:
     """OpenAI 兼容的聊天补全接口（节点本地模拟 / 上游代理二选一）。
 
-    处理顺序：校验槽位在线 → 若配置上游则透明代理 → 否则解析请求、校验
-    模型、登记并发占用、按模拟时序生成响应。
-
-    :param raw_request: 原始请求，用于读取 body 与检测客户端断开。
-    :return: 非流式返回 JSON；流式返回 SSE ``StreamingResponse``。
+    处理顺序：校验槽位在线 → 若配置上游则转发 → 否则解析请求、校验
+    模型、等待并发名额、按配置延迟生成响应。
 
     关键约束：无论正常结束、异常还是客户端中途断开，都必须在 ``finally``
-    中调用 ``release_slot`` 归还并发占用，否则状态会永久泄漏。
+    中归还等待计数、并发信号量与 KV 占用，避免状态泄漏。
     """
-    # 离线 / 休眠时拒绝新请求：休眠态不接流，离线态完全不可用。
     if state.slot_mode != "online":
         raise HTTPException(status_code=503, detail=f"slot unavailable: {state.slot_mode}")
+    if state.injected_error_code is not None:
+        raise HTTPException(status_code=state.injected_error_code, detail=f"injected error: {state.injected_error_code}")
+    if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:
+        raise HTTPException(status_code=503, detail="mock engine loading")
     # 代理模式：直接把请求交给上游，本地不做任何模拟生成。
     if cfg.upstream_vllm_url and upstream_client is not None:
         return await _proxy_chat_completions(raw_request)
@@ -1023,39 +1101,81 @@ async def chat_completions(raw_request: Request) -> Any:
 
     req_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
     prompt_tokens = _estimate_prompt_tokens(req.messages)
-    # 输出长度封顶 64：模拟生成为 sleep 循环，限制上限避免长请求长时间
-    # 占用槽位，同时仍让 TTFT / TPOT 两个指标可被观测到。
     out_tokens_target = min(req.max_tokens, 64)
     tokens = _synthesize_tokens(req.model, out_tokens_target)
+    kv_tokens = prompt_tokens + out_tokens_target
 
-    # 在锁内同时更新总并发与按模型计数，保证两者一致。
+    sem = _get_mock_semaphore()
+    acquired_sem = False
+    if sem is not None:
+        async with state._lock:
+            state.real_waiting += 1
+        _apply_state_metrics()
+        try:
+            await sem.acquire()
+            acquired_sem = True
+        finally:
+            async with state._lock:
+                state.real_waiting = max(0, state.real_waiting - 1)
+            _apply_state_metrics()
+
+    # 在锁内同时更新总并发、模型计数、KV 占用与前缀缓存命中。
+    prefix_key, prefix_tokens = _prefix_key_and_tokens(req.model, req.messages)
     async with state._lock:
         state.active_requests += 1
         state.model_running[req.model] = state.model_running.get(req.model, 0) + 1
+        state.active_kv_tokens += kv_tokens
+        running_now = state.active_requests
+        cached_tokens = _lookup_and_record_prefix(prefix_key, prefix_tokens, prompt_tokens)
     _apply_state_metrics()
 
-    # 首 token 延迟 = 网络 RTT + prefill（按提示词长度线性增长但封顶 1.5s）
-    # + 并发排队惩罚，用来模拟真实引擎在负载升高时首包变慢的现象。
-    prefill_delay_s = (
-        state.sim_rtt_ms / 1000.0
-        + min(1.5, prompt_tokens / 12000.0)
-        + max(0, state.active_requests - 1) * 0.015
-    )
-    # 每输出 token 的间隔由配置给出，同时作为 TPOT 直方图的观测值。
-    tpot_s = cfg.tpot_ms / 1000.0
+    dep = cfg.deployments.get(req.model, {})
+    base_tpot_ms = float(dep.get("tpot_ms", cfg.tpot_ms))
+    tpot_slope_ms = float(dep.get("tpot_slope_ms", cfg.mock_tpot_slope_ms))
+    prefill_ms_per_tok = dep.get("prefill_ms_per_tok")
+    effective_prompt = max(0, prompt_tokens - int(cached_tokens * cfg.mock_prefix_discount))
+
+    if prefill_ms_per_tok is not None or cfg.mock_prefix_discount > 0 or cfg.mock_max_running > 0:
+        slope = float(prefill_ms_per_tok) if prefill_ms_per_tok is not None else (0.05 if cfg.vendor == "nvidia" else 0.09)
+        prefill_delay_s = state.sim_rtt_ms / 1000.0 + min(3.0, (effective_prompt * slope) / 1000.0)
+    else:
+        prefill_delay_s = (
+            state.sim_rtt_ms / 1000.0
+            + min(1.5, prompt_tokens / 12000.0)
+            + max(0, running_now - 1) * 0.015
+        )
+    tpot_s = (base_tpot_ms + max(0, running_now - 1) * tpot_slope_ms) / 1000.0
     m_labels = (cfg.node_id, cfg.gpu_model, req.model)
 
+    def _build_usage(completion_count: int) -> Dict[str, Any]:
+        u: Dict[str, Any] = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_count,
+            "total_tokens": prompt_tokens + completion_count,
+        }
+        if cfg.mock_prefix_discount > 0:
+            u["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
+        return u
+
+    released = False
+
     async def release_slot() -> None:
-        """归还本次请求占用的并发额度并刷新状态指标（max(0, ...) 防重复扣减）。"""
+        """归还本次请求占用的并发额度、KV 占用与信号量。"""
+        nonlocal released
+        if released:
+            return
+        released = True
         async with state._lock:
             state.active_requests = max(0, state.active_requests - 1)
             state.model_running[req.model] = max(0, state.model_running.get(req.model, 1) - 1)
+            state.active_kv_tokens = max(0, state.active_kv_tokens - kv_tokens)
+        if acquired_sem and sem is not None:
+            sem.release()
         _apply_state_metrics()
 
     if not req.stream:
         try:
             t0 = time.perf_counter()
-            # 用 perf_counter 而非 time.time：单调递增，适合测量耗时。
             await asyncio.sleep(prefill_delay_s)
             VLLM_TTFT.labels(*m_labels).observe(time.perf_counter() - t0)
             await asyncio.sleep(tpot_s * len(tokens))
@@ -1072,16 +1192,11 @@ async def chat_completions(raw_request: Request) -> Any:
                         "finish_reason": "stop",
                     }
                 ],
-                "usage": {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": len(tokens),
-                    "total_tokens": prompt_tokens + len(tokens),
-                },
+                "usage": _build_usage(len(tokens)),
                 "x_hetero_node": cfg.node_id,
                 "x_gpu_model": cfg.gpu_model,
             }
         finally:
-            # 异常路径同样释放槽位，避免状态泄漏。
             await release_slot()
 
     include_usage = bool(req.stream_options and req.stream_options.include_usage)
@@ -1094,10 +1209,8 @@ async def chat_completions(raw_request: Request) -> Any:
             VLLM_TTFT.labels(*m_labels).observe(time.perf_counter() - t0)
             created = int(time.time())
             for idx, tok in enumerate(tokens):
-                # 客户端断开后直接结束流（finally 仍会释放槽位），不再输出收尾数据块。
                 if await raw_request.is_disconnected():
                     return
-                # 首个 token 在 prefill 后立即发出，后续 token 之间才等待 TPOT。
                 if idx > 0:
                     await asyncio.sleep(tpot_s)
                     VLLM_TPOT.labels(*m_labels).observe(tpot_s)
@@ -1115,12 +1228,7 @@ async def chat_completions(raw_request: Request) -> Any:
                     ],
                 }
                 if include_usage and req.stream_options.continuous_usage_stats:
-                    chunk["usage"] = {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": idx + 1,
-                        "total_tokens": prompt_tokens + idx + 1,
-                    }
-                # ensure_ascii=False 保留中文，符合 OpenAI 流式 JSON 格式。
+                    chunk["usage"] = _build_usage(idx + 1)
                 yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
             finish_chunk = {
@@ -1132,7 +1240,6 @@ async def chat_completions(raw_request: Request) -> Any:
             }
             yield f"data: {json.dumps(finish_chunk, ensure_ascii=False)}\n\n"
 
-            # usage 块为可选，遵循 OpenAI stream_options.include_usage 约定。
             if include_usage:
                 usage_chunk = {
                     "id": req_id,
@@ -1140,18 +1247,12 @@ async def chat_completions(raw_request: Request) -> Any:
                     "created": created,
                     "model": req.model,
                     "choices": [],
-                    "usage": {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": len(tokens),
-                        "total_tokens": prompt_tokens + len(tokens),
-                    },
+                    "usage": _build_usage(len(tokens)),
                 }
                 yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
 
-            # [DONE] 是 OpenAI 流式协议约定的结束标志。
             yield "data: [DONE]\n\n"
         finally:
-            # 流被提前关闭（客户端断开）时也要释放槽位。
             await release_slot()
 
     return StreamingResponse(sse_stream(), media_type="text/event-stream")

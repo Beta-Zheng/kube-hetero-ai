@@ -18,7 +18,17 @@ from pathlib import Path
 AGENT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(AGENT_DIR))
 
-_BASE_ENV = {"AGENT_MODE": "mock", "NODE_ID": "test-slot", "DEFAULT_SLOT_MODE": "online", "UPSTREAM_VLLM_URL": ""}
+_BASE_ENV = {
+    "AGENT_MODE": "mock",
+    "NODE_ID": "test-slot",
+    "DEFAULT_SLOT_MODE": "online",
+    "UPSTREAM_VLLM_URL": "",
+    "MOCK_MAX_RUNNING": "0",
+    "MOCK_WARMUP_SECONDS": "0",
+    "MOCK_PREFIX_DISCOUNT": "0",
+    "MOCK_KV_CAPACITY_TOKENS": "0",
+    "MOCK_TPOT_SLOPE_MS": "0",
+}
 
 
 def _load_agent(**env_overrides):
@@ -344,3 +354,70 @@ def test_hardware_fallback_is_marked_as_simulated(monkeypatch):
     assert mod.refresh_metrics().simulated
     labels = (mod.cfg.node_id, mod.cfg.gpu_model, mod.cfg.vendor, mod.cfg.mode)
     assert mod.HETERO_GPU_REAL.labels(*labels)._value.get() == 0
+
+
+def test_mock_warmup_window_blocks_serving_until_ready():
+    import time
+
+    mod = _load_agent(DEFAULT_SLOT_MODE="offline", MOCK_WARMUP_SECONDS="0.25")
+    c = _client(mod)
+    assert c.post("/admin/slot_state", json={"slot_mode": "online"}).status_code == 200
+    h = c.get("/health")
+    assert h.status_code == 200
+    assert h.json()["slot_mode"] == "online" and h.json()["ready"] is False
+    assert "loading" in h.json()["not_ready_reason"]
+    chat = c.post("/v1/chat/completions", json={"model": mod.cfg.served_models[0], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 2})
+    assert chat.status_code == 503
+    time.sleep(0.3)
+    h2 = c.get("/health")
+    assert h2.status_code == 200 and h2.json()["ready"] is True
+
+
+def test_mock_injected_error_code_and_recovery():
+    mod = _load_agent(DEFAULT_SLOT_MODE="online")
+    c = _client(mod)
+    assert c.post("/admin/slot_state", json={"injected_error_code": 503}).status_code == 200
+    assert c.get("/health").status_code == 200
+    assert c.get("/health").json()["ready"] is False
+    chat = c.post("/v1/chat/completions", json={"model": mod.cfg.served_models[0], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 2})
+    assert chat.status_code == 503
+    assert c.post("/admin/slot_state", json={"injected_error_code": 0}).status_code == 200
+    assert c.get("/health").json()["ready"] is True
+
+
+def test_mock_prefix_cache_reports_cached_tokens():
+    mod = _load_agent(DEFAULT_SLOT_MODE="online", MOCK_PREFIX_DISCOUNT="0.7", SIM_RTT_MS="0", TPOT_MS="1")
+    c = _client(mod)
+    payload = {
+        "model": mod.cfg.served_models[0],
+        "messages": [{"role": "system", "content": "shared prefix " * 40}, {"role": "user", "content": "q1"}],
+        "max_tokens": 2,
+    }
+    r1 = c.post("/v1/chat/completions", json=payload)
+    assert r1.status_code == 200
+    assert r1.json()["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+    r2 = c.post("/v1/chat/completions", json=payload)
+    assert r2.status_code == 200
+    assert r2.json()["usage"]["prompt_tokens_details"]["cached_tokens"] > 0
+
+
+def test_mock_max_running_tracks_real_waiting():
+    import asyncio
+    import httpx
+
+    mod = _load_agent(DEFAULT_SLOT_MODE="online", MOCK_MAX_RUNNING="1", SIM_RTT_MS="80", TPOT_MS="10")
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=mod.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            body = {"model": mod.cfg.served_models[0], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}
+            t1 = asyncio.create_task(client.post("/v1/chat/completions", json=body))
+            t2 = asyncio.create_task(client.post("/v1/chat/completions", json=body))
+            await asyncio.sleep(0.03)
+            saw_waiting = mod.state.real_waiting >= 1
+            r1, r2 = await asyncio.gather(t1, t2)
+            assert r1.status_code == 200 and r2.status_code == 200
+            assert saw_waiting
+            assert mod.state.real_waiting == 0 and mod.state.active_requests == 0
+
+    asyncio.run(exercise())
