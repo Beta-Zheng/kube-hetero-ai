@@ -71,7 +71,7 @@ type SurgeJobSpec struct {
 }
 
 // SlotPhase is the coarse lifecycle state of the slot.
-// +kubebuilder:validation:Enum=Offline;Surging;Online
+// +kubebuilder:validation:Enum=Offline;Surging;Online;Draining
 type SlotPhase string
 
 const (
@@ -81,6 +81,8 @@ const (
 	SlotPhaseSurging SlotPhase = "Surging"
 	// SlotPhaseOnline means the slot is registered in the gateway and serving online traffic.
 	SlotPhaseOnline SlotPhase = "Online"
+	// SlotPhaseDraining retains the reservation until the offline agent reports zero requests.
+	SlotPhaseDraining SlotPhase = "Draining"
 )
 
 // SlotLeaseStatus defines the observed state of SlotLease.

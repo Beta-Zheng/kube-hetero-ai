@@ -141,7 +141,12 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	if lease.DeletionTimestamp != nil {
 		if controllerutil.ContainsFinalizer(&lease, cleanupFinalizer) {
+			orig := lease.DeepCopy()
 			if err := r.endSurge(ctx, &lease); err != nil {
+				recordDrainStatus(&lease, err)
+				if patchErr := r.Status().Patch(ctx, &lease, client.MergeFrom(orig)); patchErr != nil {
+					return ctrl.Result{}, patchErr
+				}
 				if errors.Is(err, errDraining) {
 					return ctrl.Result{RequeueAfter: requeueWhilePreempting}, nil
 				}
@@ -183,6 +188,10 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	case surge && phase == heterov1.SlotPhaseOffline:
 		res, cond, err = r.beginSurge(ctx, &lease)
 
+	case surge && phase == heterov1.SlotPhaseDraining:
+		// 缩容撤销时重新检查准入和离线 Pod，不能直接恢复接流。
+		res, cond, err = r.beginSurge(ctx, &lease)
+
 	case surge && phase == heterov1.SlotPhaseSurging:
 		res, cond, err = r.completeSurge(ctx, &lease)
 
@@ -207,11 +216,11 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			res, cond, err = r.reconcileSteady(ctx, &lease, remotenode.ModeOnline, interval)
 		}
 
-	case !surge && (phase == heterov1.SlotPhaseOnline || phase == heterov1.SlotPhaseSurging):
+	case !surge && (phase == heterov1.SlotPhaseOnline || phase == heterov1.SlotPhaseSurging || phase == heterov1.SlotPhaseDraining):
 		err = r.endSurge(ctx, &lease)
 		if errors.Is(err, errDraining) {
 			err = nil
-			cond = newCondition(metav1.ConditionFalse, "Draining", "waiting for Agent to confirm zero in-flight requests")
+			cond = drainCondition(errDraining)
 			res.RequeueAfter = requeueWhilePreempting
 			break
 		}
@@ -521,16 +530,34 @@ var (
 	kueueJobUIDLabel = "kueue.x-k8s.io/job-uid"
 )
 
+func drainCondition(err error) metav1.Condition {
+	if errors.Is(err, errDraining) {
+		return newCondition(metav1.ConditionFalse, "Draining", "waiting for Agent to confirm zero in-flight requests")
+	}
+	return newCondition(metav1.ConditionFalse, "DrainFailed", err.Error())
+}
+
+func recordDrainStatus(lease *heterov1.SlotLease, err error) {
+	cond := drainCondition(err)
+	cond.ObservedGeneration = lease.Generation
+	meta.SetStatusCondition(&lease.Status.Conditions, cond)
+}
+
 // endSurge drains the slot and withdraws the surge so Kueue can re-admit offline workloads.
 func (r *SlotLeaseReconciler) endSurge(ctx context.Context, lease *heterov1.SlotLease) error {
 	if err := r.Remote.SetSlotMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline); err != nil {
 		return fmt.Errorf("drain slot offline: %w", err)
 	}
+	lease.Status.Phase = heterov1.SlotPhaseDraining
+	lease.Status.AgentReady = nil
+	lease.Status.ObservedSlotMode = ""
 	state, err := r.Remote.GetSlotState(ctx, lease.Spec.Node.AgentURL)
 	if err != nil {
 		return err
 	}
-	if state.SlotMode != remotenode.ModeOffline || state.Inflight == nil || *state.Inflight != 0 {
+	lease.Status.ObservedSlotMode = state.SlotMode
+	lease.Status.AgentReady = &state.Ready
+	if state.SlotMode != remotenode.ModeOffline || state.Ready || state.Inflight == nil || *state.Inflight != 0 {
 		return errDraining
 	}
 	if err := r.deleteSurge(ctx, lease); err != nil {

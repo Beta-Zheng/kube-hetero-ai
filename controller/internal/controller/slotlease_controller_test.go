@@ -95,7 +95,7 @@ func (f *fakeRemote) GetSlotState(_ context.Context, _ string) (remotenode.SlotS
 		return remotenode.SlotState{}, f.stateErr
 	}
 	n := f.inflight
-	return remotenode.SlotState{SlotMode: f.agentMode, Ready: f.agentReady, Inflight: &n}, nil
+	return remotenode.SlotState{SlotMode: f.agentMode, Ready: f.agentReady && f.agentMode == remotenode.ModeOnline, Inflight: &n}, nil
 }
 
 func (f *fakeRemote) GatewayState(_ context.Context, _ string, _ heterov1.NodeRegistration) (bool, bool, error) {
@@ -783,6 +783,13 @@ func TestDrainBeforeReleaseOrDeletion(t *testing.T) {
 	for _, deleting := range []bool{false, true} {
 		h := newHarness(t, newLease(), newDeployment(2))
 		h.bringOnline()
+		h.remote.agentReady = true
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if ready := h.lease().Status.AgentReady; ready == nil || !*ready {
+			t.Fatal("expected online read-back before drain")
+		}
 		ctx := context.Background()
 		h.remote.inflight = 1
 		if deleting {
@@ -797,6 +804,11 @@ func TestDrainBeforeReleaseOrDeletion(t *testing.T) {
 		}
 		if _, err := h.surgeJob(); err != nil || h.remote.agentMode != "offline" {
 			t.Fatal(err, h.remote.agentMode)
+		}
+		st := h.lease().Status
+		cond := meta.FindStatusCondition(st.Conditions, ConditionSurgeReady)
+		if st.Phase != heterov1.SlotPhaseDraining || st.ObservedSlotMode != "offline" || st.AgentReady == nil || *st.AgentReady || cond == nil || cond.Reason != "Draining" || cond.Status != metav1.ConditionFalse {
+			t.Fatalf("stale drain status: %+v", st)
 		}
 		h.remote.inflight = 0
 		if _, err := h.reconcile(); err != nil {

@@ -37,7 +37,7 @@ KEDA 缩 2 -> 1
 | `spec.slotResource` | 代表弹性槽位的扩展资源（如 `hetero.ai/gpu-slot`），ClusterQueue 配额须为 **1** 才会真正争抢 |
 | `spec.node` | 远端 agent 地址 + 向网关注册的节点信息 |
 | `spec.surgeJob` | surge Job 镜像与网关地址 |
-| `status.phase` | `Offline` / `Surging` / `Online` |
+| `status.phase` | `Offline` / `Surging` / `Online` / `Draining` |
 | `status.preemptions` / `status.lastSwitchoverMs` | 抢占次数与最近一次切换耗时 |
 
 状态全部落在 CRD `status` 中（而不是进程内存），Pod 重启或 leader 切换后直接从 API server 恢复。

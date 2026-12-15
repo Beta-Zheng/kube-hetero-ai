@@ -260,6 +260,7 @@ spec:
                 - Offline
                 - Surging
                 - Online
+                - Draining
                 type: string
               preemptions:
                 description: preemptions counts completed offline-to-online switches.
