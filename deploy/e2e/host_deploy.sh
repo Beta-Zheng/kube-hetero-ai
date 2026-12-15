@@ -40,21 +40,21 @@ uv pip install --python .venv/bin/python -r agent/requirements.txt 2>&1 | tail -
 # Two copies of the CRD exist (generated one and the deploy one). If they disagree the API server
 # silently prunes every status field that is only in the generated one, and the controller looks
 # like it stores nothing. Observed once; make it impossible to miss again.
-if ! cmp -s controller/config/crd/bases/hetero.ai_slotleases.yaml deploy/crd/hetero.ai_slotleases.yaml; then
-  echo "CRD copies differ: controller/config/crd/bases/hetero.ai_slotleases.yaml vs deploy/crd/" >&2
-  diff controller/config/crd/bases/hetero.ai_slotleases.yaml deploy/crd/hetero.ai_slotleases.yaml | head -20 >&2
+if ! cmp -s controller/config/crd/bases/hetero.ai_gpuallocations.yaml deploy/crd/hetero.ai_gpuallocations.yaml; then
+  echo "CRD copies differ: controller/config/crd/bases/hetero.ai_gpuallocations.yaml vs deploy/crd/" >&2
+  diff controller/config/crd/bases/hetero.ai_gpuallocations.yaml deploy/crd/hetero.ai_gpuallocations.yaml | head -20 >&2
   exit 1
 fi
 
 echo "=== [3/5] Apply manifests"
 manifest deploy/k8s/03-mock-agents.yaml | kubectl apply -f -
 manifest deploy/k8s/04-gateway.yaml | kubectl apply -f -
-kubectl apply -f deploy/crd/hetero.ai_slotleases.yaml
+kubectl apply -f deploy/crd/hetero.ai_gpuallocations.yaml
 kubectl apply -f deploy/kueue/01-queues.yaml
 kubectl apply -f deploy/keda/01-scaledobject.yaml
 bash deploy/scripts/advertise_gpu_slot.sh
 manifest deploy/k8s/05-controller.yaml | kubectl apply -f -
-kubectl apply -f deploy/k8s/06-slotlease.yaml
+kubectl apply -f deploy/k8s/06-gpuallocation.yaml
 
 echo "=== [4/5] Roll pods that mount hostPath code/binaries"
 if [ "${RESTART:-1}" = "1" ]; then

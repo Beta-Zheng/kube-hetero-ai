@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Advertise the extended resource hetero.ai/gpu-slot on the control-plane node.
+# Advertise the extended resource hetero.ai/elastic-gpu on the control-plane node.
 #
 # Kueue only tracks quota; kube-scheduler additionally needs a node that reports capacity for
 # the resource before a pod requesting it can run. This is the documented way to advertise a
@@ -7,7 +7,7 @@
 # deploy_runtime_k8s.sh re-runs this script on every deploy.
 set -euo pipefail
 
-SLOT_RESOURCE="${SLOT_RESOURCE:-hetero.ai/gpu-slot}"
+SLOT_RESOURCE="${SLOT_RESOURCE:-hetero.ai/elastic-gpu}"
 SLOT_CAPACITY="${SLOT_CAPACITY:-2}"
 NODE="${SLOT_NODE:-$(kubectl get node -l node-role.kubernetes.io/control-plane -o jsonpath='{.items[0].metadata.name}')}"
 # JSON Pointer escapes "/" as "~1".

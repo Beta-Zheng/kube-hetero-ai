@@ -51,11 +51,11 @@ SM_NS_SEL=$(kubectl get prometheus -n monitoring -o jsonpath='{.items[0].spec.se
 echo "Prometheus serviceMonitorSelector: ${SM_SEL}"
 echo "Prometheus serviceMonitorNamespaceSelector: ${SM_NS_SEL}"
 
-echo "=== [5/6] Applying Kueue queues, SlotLease CRD, Mock GPU Agents, and ServiceMonitor ==="
+echo "=== [5/6] Applying Kueue queues, GPUAllocation CRD, Mock GPU Agents, and ServiceMonitor ==="
 kubectl apply -f "${BASE_DIR}/deploy/kueue/01-queues.yaml"
 # The generated CRD is the source of truth; deploy/crd/ keeps an identical copy for reference.
-kubectl apply -f "${BASE_DIR}/controller/config/crd/bases/hetero.ai_slotleases.yaml"
-# Kueue tracks quota for hetero.ai/gpu-slot; kube-scheduler also needs the node to report it.
+kubectl apply -f "${BASE_DIR}/controller/config/crd/bases/hetero.ai_gpuallocations.yaml"
+# Kueue tracks quota for hetero.ai/elastic-gpu; kube-scheduler also needs the node to report it.
 bash "${BASE_DIR}/deploy/scripts/advertise_gpu_slot.sh"
 sed -e "s|/opt/kube-hetero-ai/.venv|${HOST_VENV_DIR}|g" -e "s|/opt/kube-hetero-ai|${HOST_REPO_DIR}|g" \
   "${BASE_DIR}/deploy/k8s/03-mock-agents.yaml" | kubectl apply -f -

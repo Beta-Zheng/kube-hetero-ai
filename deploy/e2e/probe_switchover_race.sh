@@ -5,7 +5,7 @@
 # remote calls (SetSlotMode, RegisterNode) and only then writes phase=Online. Can a pod that
 # appears inside that window survive into Online without being observed?
 #
-# Method: inject a pod carrying the offline-batch label (no Kueue queue, no gpu-slot request, so
+# Method: inject a pod carrying the offline-batch label (no Kueue queue, no elastic-gpu request, so
 # it is a control-plane-only "ghost"), scale the lease to 2, sample phase / condition /
 # status.offlinePodsActive / actual pods every 200ms, remove the injected pod at three different
 # times, and record whether phase=Online was ever sampled while the injected pod was still alive.
@@ -29,17 +29,17 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
 C-2-C1 probe: command list (DRY_RUN=1, no cluster writes performed)
   0. flock -n /tmp/kha_switchover_probe.lock; fail with 91 if busy
   1. preflight (read only): no run_e2e.sh / kha_e2e_* wrapper, offline jobs=0, offline pods=0,
-     surge pods=0, online-slot-lease replicas=1, KEDA paused=true, slotlease phase=Offline
+     surge pods=0, online-slot-lease replicas=1, KEDA paused=true, gpuallocation phase=Offline
   2. per round r (hold = 2s / 8s / 25s):
      kubectl apply -f -   (Pod kha-probe-offline-rN, ns kube-hetero-ai,
                            label hetero.ai/workload=offline-batch, image python:3.10-slim,
-                           command sleep, no gpu-slot request, restartPolicy Never)
+                           command sleep, no elastic-gpu request, restartPolicy Never)
      wait for pod phase=Running (max 30s)
      start 200ms sampler -> /tmp/kha_probe_rN.log
        (phase / SurgeReady message / status.offlinePodsActive / pod name:phase list)
      kubectl scale deploy/online-slot-lease --replicas=2
      sleep <hold>; kubectl delete pod kha-probe-offline-rN --wait=false
-     wait for slotlease phase=Online (max 75s), then sample 3s more
+     wait for gpuallocation phase=Online (max 75s), then sample 3s more
      kubectl scale deploy/online-slot-lease --replicas=1; wait for phase=Offline
      wait for surge-pod cascade to drain (max 40s)
      kubectl delete pod kha-probe-offline-rN --wait=false; wait until NotFound
@@ -55,7 +55,7 @@ exec 9>"$LOCK"
 flock -n 9 || { echo "another probe holds $LOCK" >&2; exit 91; }
 
 log() { echo "$*" >&2; }
-phase_now() { kubectl -n "$NS" get slotlease "$LEASE" -o jsonpath='{.status.phase}' 2>/dev/null; }
+phase_now() { kubectl -n "$NS" get gpuallocation "$LEASE" -o jsonpath='{.status.phase}' 2>/dev/null; }
 SP=""
 
 cleanup() {
@@ -88,8 +88,8 @@ sampler() {
   : >"$out"
   while true; do
     p=$(phase_now)
-    c=$(kubectl -n "$NS" get slotlease "$LEASE" -o jsonpath='{.status.conditions[?(@.type=="SurgeReady")].message}' 2>/dev/null)
-    a=$(kubectl -n "$NS" get slotlease "$LEASE" -o jsonpath='{.status.offlinePodsActive}' 2>/dev/null)
+    c=$(kubectl -n "$NS" get gpuallocation "$LEASE" -o jsonpath='{.status.conditions[?(@.type=="SurgeReady")].message}' 2>/dev/null)
+    a=$(kubectl -n "$NS" get gpuallocation "$LEASE" -o jsonpath='{.status.offlinePodsActive}' 2>/dev/null)
     pods=$(kubectl -n "$NS" get pods -l hetero.ai/workload=offline-batch \
       -o jsonpath='{range .items[*]}{.metadata.name}:{.status.phase}{","}{end}' 2>/dev/null)
     key="$p|$c|$a|$pods"
@@ -213,7 +213,7 @@ with open(sys.argv[1]) as f:
 print(json.dumps({
     "stage": "C-2-C1: switchover window probe (injected offline-labelled pod)",
     "head": "probe_switchover_race.sh",
-    "method": "3 rounds with injection hold 2/8/25s; 200ms sampling of phase, SurgeReady message, status.offlinePodsActive and actual pod phases; injected pod carries only the offline-batch label (no Kueue queue, no gpu-slot request).",
+    "method": "3 rounds with injection hold 2/8/25s; 200ms sampling of phase, SurgeReady message, status.offlinePodsActive and actual pod phases; injected pod carries only the offline-batch label (no Kueue queue, no elastic-gpu request).",
     "rounds": rows,
     "reproduced": reproduced,
     "window_note": "completeSurge checks offlinePodsActive==0, then calls SetSlotMode/RegisterNode, then writes phase=Online in the SAME reconcile. There is no externally visible intermediate state, so an external probe cannot reliably inject inside that window; unit-level injection into fakeRemote would be required to force it.",

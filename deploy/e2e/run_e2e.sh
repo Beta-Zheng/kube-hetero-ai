@@ -31,7 +31,7 @@ fail()  { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
 expect_eq() { local desc="$1" want="$2" got="$3"; if [ "$want" = "$got" ]; then pass "$desc (= $got)"; else fail "$desc: want '$want', got '$got'"; fi; }
 expect_le() { local desc="$1" max="$2" got="$3"; if [ "${got:-999999}" -le "$max" ]; then pass "$desc ($got <= $max)"; else fail "$desc: $got > $max"; fi; }
 
-status() { kubectl -n "$NS" get slotlease "$LEASE" -o "jsonpath={$1}" 2>/dev/null; }
+status() { kubectl -n "$NS" get gpuallocation "$LEASE" -o "jsonpath={$1}" 2>/dev/null; }
 phase()  { status '.status.phase'; }
 cond_msg(){ status '.status.conditions[?(@.type=="SurgeReady")].message'; }
 # An absent numeric status field is treated as 0 for comparisons (decision 2026-11-28).
@@ -87,7 +87,7 @@ else:
 # Count offline pods that still hold the slot. Read .status.phase, not kubectl's STATUS column:
 # the column renders phase=Succeeded as "Completed" and phase=Failed as "Error", so filtering on
 # the literal strings Succeeded/Failed never matched anything and finished pods were counted as
-# active. Keep this in sync with controller/internal/controller/slotlease_controller.go:571-575,
+# active. Keep this in sync with controller/internal/controller/gpuallocation_controller.go,
 # which counts a pod as active unless its phase is PodSucceeded/PodFailed.
 offline_active() {
   kubectl -n "$NS" get pods -l hetero.ai/workload=offline-batch \
@@ -128,7 +128,7 @@ slot1_pod()     { kubectl -n "$NS" get pods -l node-role=mock-c500-slot1 -o json
 
 # Background sampler of the lease condition, so transient "Preempting" messages are not missed.
 # Record a line when either the condition or the phase changes: the switchover window is bounded
-# by a phase change (Surging -> Online), which a condition-only key would not capture.
+# by a phase change (Preempting -> Online), which a condition-only key would not capture.
 ( last=""
   while true; do
     m=$(cond_msg); p=$(phase)
@@ -146,7 +146,7 @@ kubectl -n "$NS" scale deploy/"$DEP" --replicas=1 >/dev/null
 # Offline Jobs from earlier runs are experiment leftovers (generateName offline-batch-infer-*).
 # --wait=true only waits for the Job object: its pod is removed by the garbage collector and
 # then spends up to 30s in the termination grace window. Delete the pods explicitly so cycle 1
-# never inherits a pod from an earlier run (observed: offlineActive=2 during Surging).
+# never inherits a pod from an earlier run (observed: offlineActive=2 during Preempting).
 for j in $(kubectl -n "$NS" get jobs -l hetero.ai/workload=offline-batch -o name 2>/dev/null); do
   kubectl -n "$NS" delete "$j" --wait=true --ignore-not-found >/dev/null 2>&1 && echo "removed leftover $j"
 done
@@ -358,7 +358,7 @@ kubectl -n "$NS" scale deploy/"$DEP" --replicas=1 >/dev/null
 wait_phase Offline 60 >/dev/null
 
 step "Summary"
-echo "SlotLease status:"; kubectl -n "$NS" get slotlease "$LEASE" -o jsonpath='{.status}' | python3 -m json.tool | sed 's/^/    /'
+echo "GPUAllocation status:"; kubectl -n "$NS" get gpuallocation "$LEASE" -o jsonpath='{.status}' | python3 -m json.tool | sed 's/^/    /'
 echo "controller error lines in the last 10 minutes: $(kubectl -n "$NS" logs deploy/slot-bridge-controller --since=10m 2>/dev/null | grep -c '"level":"error"')"
 echo "final: surge pods=$(surge_pods) surge workloads=$(surge_workloads) offline pods active=$(offline_active)"
 echo "failures: $FAILS"

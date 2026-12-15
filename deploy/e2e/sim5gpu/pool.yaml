@@ -1,0 +1,723 @@
+# 5-card whole-GPU heterogeneous simulation pool calibrated strictly from clean real-GPU JSONs:
+#   - benchmark/results/real_c500_exp1.json
+#   - benchmark/results/real_3c500_cluster.json
+#   - benchmark/results/real_a100_exp1.json
+#   - benchmark/results/real_a100_qwen35_4b.json
+#   - benchmark/results/real_a100_prefix_pairs.json
+#   - benchmark/results/real_a100_80g_qwen4_capacity_cudagraph.json
+#   - benchmark/results/real_a100_qwen4_v2_ablation.json
+#
+# Always-on cards (3): c500-64g-base, c500-32g-base, a100-40g-spot
+# Elastic whole-GPU cards (2, managed by GPUAllocation + Kueue): c500-64g-elastic, a100-80g-elastic
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: c500-64g-base
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-64g-base
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hetero-node-agent
+      node-role: c500-64g-base
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: hetero-node-agent
+        node-role: c500-64g-base
+    spec:
+      containers:
+        - name: agent
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "uvicorn", "hetero_node_agent:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: PYTHONPATH
+              value: "/app:/opt/venv/lib/python3.10/site-packages"
+            - name: AGENT_MODE
+              value: "mock"
+            - name: NODE_ID
+              value: "c500-64g-base"
+            - name: GPU_MODEL
+              value: "MetaX-C500-64G"
+            - name: VENDOR
+              value: "metax"
+            - name: VRAM_TOTAL_GB
+              value: "64"
+            - name: SIM_RTT_MS
+              value: "30"
+            - name: SERVED_MODELS
+              value: "Qwen3.5-9B,Qwen3.5-4B"
+            - name: MODEL_DEPLOYMENTS
+              value: '{"Qwen3.5-9B":{"required_vram_gb":29,"quantization":"BF16","tpot_ms":15.1,"prefill_ms_per_tok":0.020,"tpot_slope_ms":0.30},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":9.2,"prefill_ms_per_tok":0.015,"tpot_slope_ms":0.15}}'
+            - name: SLOT_COUNT
+              value: "1"
+            - name: TPOT_MS
+              value: "15.1"
+            - name: MOCK_MAX_RUNNING
+              value: "8"
+            - name: MOCK_PREFIX_DISCOUNT
+              value: "0.65"
+            - name: MOCK_KV_CAPACITY_TOKENS
+              value: "32000"
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: agent-code, mountPath: /app, readOnly: true}
+            - {name: python-venv, mountPath: /opt/venv, readOnly: true}
+      volumes:
+        - name: agent-code
+          hostPath: {path: /opt/kube-hetero-ai/agent, type: Directory}
+        - name: python-venv
+          hostPath: {path: /opt/kube-hetero-ai/.venv, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: c500-64g-base
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-64g-base
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-64g-base
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: c500-32g-base
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-32g-base
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hetero-node-agent
+      node-role: c500-32g-base
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: hetero-node-agent
+        node-role: c500-32g-base
+    spec:
+      containers:
+        - name: agent
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "uvicorn", "hetero_node_agent:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: PYTHONPATH
+              value: "/app:/opt/venv/lib/python3.10/site-packages"
+            - name: AGENT_MODE
+              value: "mock"
+            - name: NODE_ID
+              value: "c500-32g-base"
+            - name: GPU_MODEL
+              value: "MetaX-C500-32G"
+            - name: VENDOR
+              value: "metax"
+            - name: VRAM_TOTAL_GB
+              value: "31.25"
+            - name: SIM_RTT_MS
+              value: "30"
+            - name: SERVED_MODELS
+              value: "Qwen3.5-9B,Qwen3.5-4B,Qwen4-35B-A3B-AWQ"
+            - name: MODEL_DEPLOYMENTS
+              value: '{"Qwen3.5-9B":{"required_vram_gb":29,"quantization":"BF16","tpot_ms":15.1,"prefill_ms_per_tok":0.020,"tpot_slope_ms":0.30},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":9.2,"prefill_ms_per_tok":0.015,"tpot_slope_ms":0.15},"Qwen4-35B-A3B-AWQ":{"required_vram_gb":36,"quantization":"AWQ-W4A16","tpot_ms":9.3,"prefill_ms_per_tok":0.035}}'
+            - name: SLOT_COUNT
+              value: "1"
+            - name: TPOT_MS
+              value: "15.1"
+            - name: MOCK_MAX_RUNNING
+              value: "8"
+            - name: MOCK_PREFIX_DISCOUNT
+              value: "0.65"
+            - name: MOCK_KV_CAPACITY_TOKENS
+              value: "24000"
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: agent-code, mountPath: /app, readOnly: true}
+            - {name: python-venv, mountPath: /opt/venv, readOnly: true}
+      volumes:
+        - name: agent-code
+          hostPath: {path: /opt/kube-hetero-ai/agent, type: Directory}
+        - name: python-venv
+          hostPath: {path: /opt/kube-hetero-ai/.venv, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: c500-32g-base
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-32g-base
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-32g-base
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: a100-40g-spot
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: a100-40g-spot
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hetero-node-agent
+      node-role: a100-40g-spot
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: hetero-node-agent
+        node-role: a100-40g-spot
+    spec:
+      containers:
+        - name: agent
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "uvicorn", "hetero_node_agent:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: PYTHONPATH
+              value: "/app:/opt/venv/lib/python3.10/site-packages"
+            - name: AGENT_MODE
+              value: "mock"
+            - name: NODE_ID
+              value: "a100-40g-spot"
+            - name: GPU_MODEL
+              value: "NVIDIA-A100-40G"
+            - name: VENDOR
+              value: "nvidia"
+            - name: VRAM_TOTAL_GB
+              value: "40"
+            - name: SIM_RTT_MS
+              value: "120"
+            - name: SERVED_MODELS
+              value: "Qwen3.5-9B,Qwen3.5-4B,Qwen4-35B-A3B-AWQ"
+            - name: MODEL_DEPLOYMENTS
+              value: '{"Qwen3.5-9B":{"required_vram_gb":33,"quantization":"BF16","tpot_ms":13.8,"prefill_ms_per_tok":0.064,"tpot_slope_ms":0.10},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":8.3,"prefill_ms_per_tok":0.030,"tpot_slope_ms":0.09},"Qwen4-35B-A3B-AWQ":{"required_vram_gb":36,"quantization":"AWQ-W4A16","offload":"engram-cpu","tpot_ms":9.3,"prefill_ms_per_tok":0.035,"tpot_slope_ms":0.85}}'
+            - name: SLOT_COUNT
+              value: "1"
+            - name: TPOT_MS
+              value: "13.8"
+            - name: MOCK_MAX_RUNNING
+              value: "12"
+            - name: MOCK_PREFIX_DISCOUNT
+              value: "0.75"
+            - name: MOCK_KV_CAPACITY_TOKENS
+              value: "48000"
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: agent-code, mountPath: /app, readOnly: true}
+            - {name: python-venv, mountPath: /opt/venv, readOnly: true}
+      volumes:
+        - name: agent-code
+          hostPath: {path: /opt/kube-hetero-ai/agent, type: Directory}
+        - name: python-venv
+          hostPath: {path: /opt/kube-hetero-ai/.venv, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: a100-40g-spot
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: a100-40g-spot
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: a100-40g-spot
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: c500-64g-elastic
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-64g-elastic
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hetero-node-agent
+      node-role: c500-64g-elastic
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: hetero-node-agent
+        node-role: c500-64g-elastic
+    spec:
+      containers:
+        - name: agent
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "uvicorn", "hetero_node_agent:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: PYTHONPATH
+              value: "/app:/opt/venv/lib/python3.10/site-packages"
+            - name: AGENT_MODE
+              value: "mock"
+            - name: NODE_ID
+              value: "c500-64g-elastic"
+            - name: DEFAULT_SLOT_MODE
+              value: "offline"
+            - name: GPU_MODEL
+              value: "MetaX-C500-64G"
+            - name: VENDOR
+              value: "metax"
+            - name: VRAM_TOTAL_GB
+              value: "64"
+            - name: SIM_RTT_MS
+              value: "35"
+            - name: SERVED_MODELS
+              value: "Qwen3.5-9B,Qwen3.5-4B"
+            - name: MODEL_DEPLOYMENTS
+              value: '{"Qwen3.5-9B":{"required_vram_gb":29,"quantization":"BF16","tpot_ms":15.1,"prefill_ms_per_tok":0.020,"tpot_slope_ms":0.30},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":9.2,"prefill_ms_per_tok":0.015,"tpot_slope_ms":0.15}}'
+            - name: SLOT_COUNT
+              value: "1"
+            - name: TPOT_MS
+              value: "15.1"
+            - name: MOCK_MAX_RUNNING
+              value: "8"
+            - name: MOCK_WARMUP_SECONDS
+              value: "15"
+            - name: MOCK_PREFIX_DISCOUNT
+              value: "0.65"
+            - name: MOCK_KV_CAPACITY_TOKENS
+              value: "32000"
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: agent-code, mountPath: /app, readOnly: true}
+            - {name: python-venv, mountPath: /opt/venv, readOnly: true}
+      volumes:
+        - name: agent-code
+          hostPath: {path: /opt/kube-hetero-ai/agent, type: Directory}
+        - name: python-venv
+          hostPath: {path: /opt/kube-hetero-ai/.venv, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: c500-64g-elastic
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-64g-elastic
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: c500-64g-elastic
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: a100-80g-elastic
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: a100-80g-elastic
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hetero-node-agent
+      node-role: a100-80g-elastic
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: hetero-node-agent
+        node-role: a100-80g-elastic
+    spec:
+      containers:
+        - name: agent
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "uvicorn", "hetero_node_agent:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            - name: PYTHONPATH
+              value: "/app:/opt/venv/lib/python3.10/site-packages"
+            - name: AGENT_MODE
+              value: "mock"
+            - name: NODE_ID
+              value: "a100-80g-elastic"
+            - name: DEFAULT_SLOT_MODE
+              value: "offline"
+            - name: GPU_MODEL
+              value: "NVIDIA-A100-80G"
+            - name: VENDOR
+              value: "nvidia"
+            - name: VRAM_TOTAL_GB
+              value: "80"
+            - name: SIM_RTT_MS
+              value: "160"
+            - name: SERVED_MODELS
+              value: "Qwen3.5-9B,Qwen4-35B-A3B-AWQ"
+            - name: MODEL_DEPLOYMENTS
+              value: '{"Qwen3.5-9B":{"required_vram_gb":33,"quantization":"BF16","tpot_ms":13.0,"prefill_ms_per_tok":0.050,"tpot_slope_ms":0.08},"Qwen4-35B-A3B-AWQ":{"required_vram_gb":69,"quantization":"AWQ-W4A16","offload":"engram-cpu","tpot_ms":6.56,"prefill_ms_per_tok":0.032,"tpot_slope_ms":0.45}}'
+            - name: SLOT_COUNT
+              value: "1"
+            - name: TPOT_MS
+              value: "6.56"
+            - name: MOCK_MAX_RUNNING
+              value: "16"
+            - name: MOCK_WARMUP_SECONDS
+              value: "15"
+            - name: MOCK_PREFIX_DISCOUNT
+              value: "0.78"
+            - name: MOCK_KV_CAPACITY_TOKENS
+              value: "96000"
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: agent-code, mountPath: /app, readOnly: true}
+            - {name: python-venv, mountPath: /opt/venv, readOnly: true}
+      volumes:
+        - name: agent-code
+          hostPath: {path: /opt/kube-hetero-ai/agent, type: Directory}
+        - name: python-venv
+          hostPath: {path: /opt/kube-hetero-ai/.venv, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: a100-80g-elastic
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: a100-80g-elastic
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hetero-node-agent
+    node-role: a100-80g-elastic
+  ports:
+    - {name: http, port: 8000, targetPort: 8000}
+---
+# Independent Kueue ClusterQueues + LocalQueues for the 2 elastic whole-GPU pools
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: cq-elastic-c500
+spec:
+  cohort: hetero-ai-cohort
+  namespaceSelector: {}
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "pods", "hetero.ai/elastic-gpu"]
+      flavors:
+        - name: flavor-metax-c500
+          resources:
+            - {name: "cpu", nominalQuota: "4"}
+            - {name: "memory", nominalQuota: "8Gi"}
+            - {name: "pods", nominalQuota: "8"}
+            - {name: "hetero.ai/elastic-gpu", nominalQuota: "1"}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: lq-elastic-c500
+  namespace: kube-hetero-ai
+spec:
+  clusterQueue: cq-elastic-c500
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: cq-elastic-a100
+spec:
+  cohort: hetero-ai-cohort
+  namespaceSelector: {}
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "pods", "hetero.ai/elastic-gpu"]
+      flavors:
+        - name: flavor-nvidia-a100
+          resources:
+            - {name: "cpu", nominalQuota: "4"}
+            - {name: "memory", nominalQuota: "8Gi"}
+            - {name: "pods", nominalQuota: "8"}
+            - {name: "hetero.ai/elastic-gpu", nominalQuota: "1"}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: lq-elastic-a100
+  namespace: kube-hetero-ai
+spec:
+  clusterQueue: cq-elastic-a100
+---
+# Lease Deployments scaled by KEDA from REAL waiting queues on the base cards
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elastic-lease-c500
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: elastic-lease
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: elastic-lease
+      elastic-pool: c500
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: elastic-lease
+        elastic-pool: c500
+    spec:
+      containers:
+        - name: lease-holder
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-c", "import time; time.sleep(3600000)"]
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {cpu: 20m, memory: 32Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elastic-lease-a100
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    app.kubernetes.io/component: elastic-lease
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: elastic-lease
+      elastic-pool: a100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: kube-hetero-ai
+        app.kubernetes.io/component: elastic-lease
+        elastic-pool: a100
+    spec:
+      containers:
+        - name: lease-holder
+          image: python:3.10-slim
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-c", "import time; time.sleep(3600000)"]
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {cpu: 20m, memory: 32Mi}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: elastic-c500-scaler
+  namespace: kube-hetero-ai
+spec:
+  scaleTargetRef:
+    name: elastic-lease-c500
+  minReplicaCount: 1
+  maxReplicaCount: 2
+  pollingInterval: 5
+  cooldownPeriod: 20
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+        scaleDown:
+          stabilizationWindowSeconds: 20
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-server.monitoring.svc.cluster.local:80
+        metricName: c500_base_real_waiting
+        query: max(hetero_node_requests_waiting{node_id="c500-64g-base"}) or vector(0)
+        threshold: "4"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: elastic-a100-scaler
+  namespace: kube-hetero-ai
+spec:
+  scaleTargetRef:
+    name: elastic-lease-a100
+  minReplicaCount: 1
+  maxReplicaCount: 2
+  pollingInterval: 5
+  cooldownPeriod: 20
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+        scaleDown:
+          stabilizationWindowSeconds: 20
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-server.monitoring.svc.cluster.local:80
+        metricName: a100_spot_real_waiting
+        query: max(hetero_node_requests_waiting{node_id="a100-40g-spot"}) or vector(0)
+        threshold: "4"
+---
+apiVersion: hetero.ai/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: gpu-alloc-c500
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+spec:
+  leaseDeployment: elastic-lease-c500
+  surgeReplicas: 2
+  offlineJobLabel: hetero.ai/workload=offline-batch-c500
+  queueName: lq-elastic-c500
+  gpuResource: hetero.ai/elastic-gpu
+  node:
+    agentURL: http://c500-64g-elastic.kube-hetero-ai.svc.cluster.local:8000
+    registration:
+      node_id: c500-64g-elastic
+      url: http://c500-64g-elastic.kube-hetero-ai.svc.cluster.local:8000
+      vendor: metax
+      gpu_model: MetaX-C500-64G
+      region: cn-east
+      preemptible: true
+  surgeJob:
+    image: python:3.10-slim
+    gatewayURL: http://gateway.kube-hetero-ai.svc.cluster.local:8080
+---
+apiVersion: hetero.ai/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: gpu-alloc-a100
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+spec:
+  leaseDeployment: elastic-lease-a100
+  surgeReplicas: 2
+  offlineJobLabel: hetero.ai/workload=offline-batch-a100
+  queueName: lq-elastic-a100
+  gpuResource: hetero.ai/elastic-gpu
+  node:
+    agentURL: http://a100-80g-elastic.kube-hetero-ai.svc.cluster.local:8000
+    registration:
+      node_id: a100-80g-elastic
+      url: http://a100-80g-elastic.kube-hetero-ai.svc.cluster.local:8000
+      vendor: nvidia
+      gpu_model: NVIDIA-A100-80G
+      region: us-central-spot
+      preemptible: true
+  surgeJob:
+    image: python:3.10-slim
+    gatewayURL: http://gateway.kube-hetero-ai.svc.cluster.local:8080

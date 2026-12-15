@@ -1,0 +1,34 @@
+# GPUAllocation for the elastic MetaX C500 GPU unit.
+#
+# Who owns the elastic GPU is decided by Kueue: offline-batch Jobs and the controller-created
+# preemption placeholder Job both request one unit of hetero.ai/elastic-gpu, whose ClusterQueue
+# nominal quota is 1, so they contend. KEDA scales online-slot-lease 1 -> 2 on vLLM queue pressure,
+# the controller submits the high-priority placeholder Job, Kueue preempts offline-batch-low, and
+# only then is the remote agent switched to online and registered across gateway replicas.
+apiVersion: hetero.ai/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: c500-slot-1
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+spec:
+  leaseDeployment: online-slot-lease
+  surgeReplicas: 2
+  offlineJobLabel: hetero.ai/workload=offline-batch
+  queueName: hetero-local-queue
+  gpuResource: hetero.ai/elastic-gpu
+  node:
+    # Mock cluster: mock-c500-slot1 is a dedicated agent for the elastic GPU node.
+    # Real cluster: point this at the tunnel to the elastic remote hetero-node-agent.
+    agentURL: http://mock-c500-slot1.kube-hetero-ai.svc.cluster.local:8000
+    registration:
+      node_id: moark-c500-slot1
+      url: http://mock-c500-slot1.kube-hetero-ai.svc.cluster.local:8000
+      vendor: metax
+      gpu_model: MetaX-C500-64G
+      region: cn-east
+      preemptible: true
+  surgeJob:
+    image: python:3.10-slim
+    gatewayURL: http://gateway.kube-hetero-ai.svc.cluster.local:8080

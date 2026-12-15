@@ -1,4 +1,4 @@
-# Offline batch inference Job. It occupies the elastic C500 slot (hetero.ai/gpu-slot) while
+# Offline batch inference Job. It occupies an elastic GPU unit (hetero.ai/elastic-gpu) while
 # there is no online surge. Kueue admits it against hetero-local-queue; when the controller
 # submits the higher-priority surge Job, Kueue preempts this Job (spec.suspend=true) and
 # re-admits it once the surge is released. Progress lives in Redis so a preempted pod resumes
@@ -57,8 +57,8 @@ spec:
             requests:
               cpu: 100m
               memory: 128Mi
-              hetero.ai/gpu-slot: "1"
+              hetero.ai/elastic-gpu: "1"
             limits:
               cpu: 500m
               memory: 256Mi
-              hetero.ai/gpu-slot: "1"
+              hetero.ai/elastic-gpu: "1"
