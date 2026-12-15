@@ -32,7 +32,7 @@ def ready_ids(pods):
 async def switch(args, client, report):
     ns = args.namespace
     dep = "deploy/" + args.lease_deployment
-    lease = await kubectl(ns, "get", "slotlease", args.slotlease)
+    lease = await kubectl(ns, "get", "gpuallocation", args.gpu_allocation)
     spec = lease["spec"]
     initial = (await kubectl(ns, "get", dep))["spec"]["replicas"]
     if (spec["leaseDeployment"] != args.lease_deployment or lease["status"]["phase"] != "Offline"
@@ -80,9 +80,9 @@ async def switch(args, client, report):
                 mark("t1_offline_suspended")
             if not pods:
                 mark("t2_offline_pod_exited")
-            status = (await kubectl(ns, "get", "slotlease", args.slotlease))["status"]
+            status = (await kubectl(ns, "get", "gpuallocation", args.gpu_allocation))["status"]
             if status["phase"] == "Online":
-                mark("t3b_slotlease_online")
+                mark("t3b_gpuallocation_online")
                 report["surge_job_uid"] = status["surgeJobUID"]
             health, ready = await routing()
             online = health["slot_mode"] == "online" and health["ready"]
@@ -103,7 +103,7 @@ async def switch(args, client, report):
             raise RuntimeError("Replica count changed outside the experiment")
         while True:
             suspended, pods = await offline()
-            status = (await kubectl(ns, "get", "slotlease", args.slotlease))["status"]
+            status = (await kubectl(ns, "get", "gpuallocation", args.gpu_allocation))["status"]
             health, ready = await routing()
             current = ready_ids(pods)
             resumed = set(current) - set(original)
@@ -158,7 +158,7 @@ def main():
     parser.add_argument("--lease-deployment", default="e4-lease-dep")
     parser.add_argument("--surge-replicas", type=int, default=2)
     parser.add_argument("--offline-job", default="e4-offline-job")
-    parser.add_argument("--slotlease", default="e4-a100-lease")
+    parser.add_argument("--gpu-allocation", dest="gpu_allocation", default="e4-a100-lease")
     parser.add_argument("--agent-url", default="http://127.0.0.1:19002")
     parser.add_argument("--gw-url", default="http://127.0.0.1:18089")
     parser.add_argument("--node-id", default="colab-a100-real")

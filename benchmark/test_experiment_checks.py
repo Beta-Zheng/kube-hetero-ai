@@ -68,7 +68,7 @@ def test_terminating_pod_is_active():
 
 def test_restore_after_wrong_inference_node(monkeypatch):
     scales = []
-    args = SimpleNamespace(namespace="ns", lease_deployment="dep", slotlease="slot", offline_job="offline",
+    args = SimpleNamespace(namespace="ns", lease_deployment="dep", gpu_allocation="slot", offline_job="offline",
                            surge_replicas=4, node_id="a", agent_url="http://agent", gw_url="http://gw",
                            api_key="test", model="m")
 
@@ -76,7 +76,7 @@ def test_restore_after_wrong_inference_node(monkeypatch):
         active = scales == [4]
         if action == "scale":
             scales.append(int(params[0].split("=")[1]))
-        elif kind == "slotlease":
+        elif kind == "gpuallocation":
             spec = dict(leaseDeployment="dep", surgeReplicas=4, offlineJobLabel="test=y",
                         node={"registration": {"node_id": "a"}})
             return dict(spec=spec, status=dict(phase="Online" if active else "Offline", surgeJobUID="u"))
