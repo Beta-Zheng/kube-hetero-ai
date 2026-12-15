@@ -12,12 +12,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const cleanupFinalizer = "hetero.ai/slotlease-cleanup"
+const cleanupFinalizer = "hetero.ai/gpuallocation-cleanup"
 
 var errDraining = errors.New("slot drain pending")
 
 // 同名 Job 可被重建。只接受当前 UID 唯一对应的、未被撤销的准入记录。
-func (r *SlotLeaseReconciler) admitted(ctx context.Context, l *heterov1.SlotLease) (bool, error) {
+func (r *GPUAllocationReconciler) admitted(ctx context.Context, l *heterov1.GPUAllocation) (bool, error) {
 	var job batchv1.Job
 	err := r.Get(ctx, client.ObjectKey{Namespace: l.Namespace, Name: surgeJobName(l)}, &job)
 	if apierrors.IsNotFound(err) {

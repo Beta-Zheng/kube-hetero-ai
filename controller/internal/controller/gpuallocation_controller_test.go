@@ -33,11 +33,11 @@ import (
 
 const (
 	testNamespace    = "kube-hetero-ai"
-	testSlotLease    = "c500-slot-1"
-	testSlotRes      = "hetero.ai/gpu-slot"
+	testGPUAllocation    = "c500-slot-1"
+	testSlotRes      = "hetero.ai/elastic-gpu"
 	testOfflineLbl   = "hetero.ai/workload=offline-batch"
 	testQueue        = "hetero-local-queue"
-	testSurgeJobName = testSlotLease + surgeJobSuffix
+	testSurgeJobName = testGPUAllocation + surgeJobSuffix
 )
 
 // fakeRemote records the side effects the reconciler performs on the agent and gateway, and
@@ -125,15 +125,15 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func newLease() *heterov1.SlotLease {
-	return &heterov1.SlotLease{
-		ObjectMeta: metav1.ObjectMeta{Name: testSlotLease, Namespace: testNamespace, Generation: 1},
-		Spec: heterov1.SlotLeaseSpec{
+func newLease() *heterov1.GPUAllocation {
+	return &heterov1.GPUAllocation{
+		ObjectMeta: metav1.ObjectMeta{Name: testGPUAllocation, Namespace: testNamespace, Generation: 1},
+		Spec: heterov1.GPUAllocationSpec{
 			LeaseDeployment: "online-slot-lease",
 			OfflineJobLabel: testOfflineLbl,
 			QueueName:       testQueue,
-			SlotResource:    testSlotRes,
-			Node: heterov1.SlotNode{
+			GPUResource:    testSlotRes,
+			Node: heterov1.AllocationNode{
 				AgentURL:     "http://c500-slot1:8000",
 				Registration: heterov1.NodeRegistration{NodeID: "moark-c500-slot1", URL: "http://c500-slot1:8000", Vendor: "metax", GPUModel: "MetaX-C500-64G"},
 			},
@@ -185,7 +185,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	t.Helper()
 	// The agent boots offline, as the elastic slot's agent does (DEFAULT_SLOT_MODE=offline).
 	h := &harness{t: t, remote: &fakeRemote{agentMode: remotenode.ModeOffline}, clock: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
-	h.req = reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: testSlotLease}}
+	h.req = reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: testGPUAllocation}}
 	recordDeletes := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 		d := client.DeleteOptions{}
 		d.ApplyOptions(opts)
@@ -204,12 +204,12 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		WithScheme(testScheme(t)).
 		WithObjects(objs...).
 		WithInterceptorFuncs(recordDeletes).
-		WithStatusSubresource(&heterov1.SlotLease{}).
+		WithStatusSubresource(&heterov1.GPUAllocation{}).
 		Build()
 	return h
 }
 
-func (h *harness) reconciler() *SlotLeaseReconciler {
+func (h *harness) reconciler() *GPUAllocationReconciler {
 	// 模拟 API Server 分配 UID 和 Kueue 在下一次协调前准入。
 	if !h.manualAdmission {
 		if j, err := h.surgeJob(); err == nil && j.UID == "" {
@@ -227,7 +227,7 @@ func (h *harness) reconciler() *SlotLeaseReconciler {
 			}
 		}
 	}
-	return &SlotLeaseReconciler{Client: h.kclient, Scheme: testScheme(h.t), Remote: h.remote, Recorder: h.events, Now: func() time.Time { return h.clock }}
+	return &GPUAllocationReconciler{Client: h.kclient, Scheme: testScheme(h.t), Remote: h.remote, Recorder: h.events, Now: func() time.Time { return h.clock }}
 }
 
 func (h *harness) reconcile() (reconcile.Result, error) {
@@ -235,9 +235,9 @@ func (h *harness) reconcile() (reconcile.Result, error) {
 	return h.reconciler().Reconcile(context.Background(), h.req)
 }
 
-func (h *harness) lease() *heterov1.SlotLease {
+func (h *harness) lease() *heterov1.GPUAllocation {
 	h.t.Helper()
-	var lease heterov1.SlotLease
+	var lease heterov1.GPUAllocation
 	if err := h.kclient.Get(context.Background(), h.req.NamespacedName, &lease); err != nil {
 		h.t.Fatalf("get lease: %v", err)
 	}
@@ -276,7 +276,7 @@ func (h *harness) kueuePreemptsOffline(name string) {
 	}
 }
 
-func (h *harness) assertPhase(want heterov1.SlotPhase) {
+func (h *harness) assertPhase(want heterov1.AllocationPhase) {
 	h.t.Helper()
 	lease := h.lease()
 	if lease.Status.Phase != want {
@@ -292,7 +292,7 @@ func TestReconcileSteadyOfflineDoesNothing(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	if modes, regs := h.remote.calls(); len(modes) != 0 || regs != 0 {
 		t.Fatalf("steady state must not touch agent/gateway, got modes=%v regs=%d", modes, regs)
 	}
@@ -310,7 +310,7 @@ func TestReconcileSurgeCreatesKueueManagedPriorityJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if res.RequeueAfter != requeueWhilePreempting {
 		t.Fatalf("must requeue while waiting for Kueue, got %v", res.RequeueAfter)
 	}
@@ -338,8 +338,8 @@ func TestReconcileSurgeCreatesKueueManagedPriorityJob(t *testing.T) {
 	if req.String() != "1" {
 		t.Fatalf("surge job must request 1 %s, got %q", testSlotRes, req.String())
 	}
-	if len(job.OwnerReferences) != 1 || !*job.OwnerReferences[0].Controller || job.OwnerReferences[0].Kind != "SlotLease" {
-		t.Fatalf("surge job must be owned by the SlotLease, got %+v", job.OwnerReferences)
+	if len(job.OwnerReferences) != 1 || !*job.OwnerReferences[0].Controller || job.OwnerReferences[0].Kind != "GPUAllocation" {
+		t.Fatalf("surge job must be owned by the GPUAllocation, got %+v", job.OwnerReferences)
 	}
 	if h.lease().Status.SurgeJobName != testSurgeJobName {
 		t.Fatalf("status.surgeJobName = %q", h.lease().Status.SurgeJobName)
@@ -351,7 +351,7 @@ func TestReconcileSurgeCreatesKueueManagedPriorityJob(t *testing.T) {
 
 func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", false), newOfflineJob("offline-2", false))
-	if _, err := h.reconcile(); err != nil { // -> Surging
+	if _, err := h.reconcile(); err != nil { // -> Preempting
 		t.Fatal(err)
 	}
 
@@ -360,7 +360,7 @@ func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if modes, _ := h.remote.calls(); len(modes) != 0 {
 		t.Fatalf("slot must not go online while offline-2 still runs, modes=%v", modes)
 	}
@@ -374,7 +374,7 @@ func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	modes, regs := h.remote.calls()
 	if len(modes) != 1 || modes[0] != remotenode.ModeOnline || regs != 1 {
 		t.Fatalf("expected one online switch + one gateway registration, got modes=%v regs=%d", modes, regs)
@@ -404,10 +404,10 @@ func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 		t.Fatalf("preemptions must not grow on idempotent reconcile, got %d", h.lease().Status.Preemptions)
 	}
 	// Metrics mirror persisted status exactly (regression: an earlier inline counter hit 2 here).
-	if got := testutil.ToFloat64(preemptionsGauge.WithLabelValues(testSlotLease)); got != 1 {
+	if got := testutil.ToFloat64(preemptionsGauge.WithLabelValues(testGPUAllocation)); got != 1 {
 		t.Fatalf("preemptions gauge = %v, want 1", got)
 	}
-	if got := testutil.ToFloat64(switchoverGauge.WithLabelValues(testSlotLease)); got != 1500 {
+	if got := testutil.ToFloat64(switchoverGauge.WithLabelValues(testGPUAllocation)); got != 1500 {
 		t.Fatalf("switchover gauge = %v, want 1500", got)
 	}
 }
@@ -429,14 +429,14 @@ func TestReconcileSurgeWaitsForOfflinePodsToExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := h.reconcile(); err != nil { // -> Surging
+	if _, err := h.reconcile(); err != nil { // -> Preempting
 		t.Fatal(err)
 	}
 	res, err := h.reconcile()
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if res.RequeueAfter != requeueWhilePreempting {
 		t.Fatalf("must keep polling while the pod drains, got %v", res.RequeueAfter)
 	}
@@ -459,7 +459,7 @@ func TestReconcileSurgeWaitsForOfflinePodsToExit(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	if modes, _ := h.remote.calls(); len(modes) != 1 || modes[0] != remotenode.ModeOnline {
 		t.Fatalf("expected exactly one online switch, got %v", modes)
 	}
@@ -483,12 +483,12 @@ func TestReconcileSurgeIgnoresFinishedOfflinePods(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 2; i++ { // Offline -> Surging -> Online
+	for i := 0; i < 2; i++ { // Offline -> Preempting -> Online
 		if _, err := h.reconcile(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	if lease := h.lease(); lease.Status.OfflinePodsActive != 0 {
 		t.Fatalf("finished pods must not count as active, got %d", lease.Status.OfflinePodsActive)
 	}
@@ -503,7 +503,7 @@ func TestReconcileScaleDownReleasesSlotAndDeletesSurgeJob(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 
 	// Kueue leaves no ownerReference on the surge Workload, so it must be deleted explicitly;
 	// the offline Workload must be left alone for Kueue to re-admit.
@@ -520,7 +520,7 @@ func TestReconcileScaleDownReleasesSlotAndDeletesSurgeJob(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	if _, err := h.surgeJob(); !apierrors.IsNotFound(err) {
 		t.Fatalf("surge job must be deleted on scale-down so Kueue re-admits offline, err=%v", err)
 	}
@@ -576,7 +576,7 @@ func TestReconcileScaleDownDeletesSurgeWorkloadByJobUID(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	var jobDelete *recordedDelete
 	for i := range h.deletes {
 		if h.deletes[i].kind == "Job" && h.deletes[i].name == testSurgeJobName {
@@ -623,14 +623,14 @@ func newWorkload(name string, labels map[string]string) *unstructured.Unstructur
 
 func TestReconcileScaleDownDuringPreemptionCancelsSurge(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", false))
-	if _, err := h.reconcile(); err != nil { // Surging, Kueue has not acted yet
+	if _, err := h.reconcile(); err != nil { // Preempting, Kueue has not acted yet
 		t.Fatal(err)
 	}
 	h.setReplicas(1)
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	if _, err := h.surgeJob(); !apierrors.IsNotFound(err) {
 		t.Fatalf("surge job must be withdrawn when surge is cancelled, err=%v", err)
 	}
@@ -660,16 +660,16 @@ func TestReconcileIgnoresCompletedAndAlreadySuspendedOfflineJobs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Verifying" {
 		t.Fatalf("condition = %+v", c)
 	}
 }
 
-func TestReconcileAgentFailureKeepsSurgingAndReportsCondition(t *testing.T) {
+func TestReconcileAgentFailureKeepsPreemptingAndReportsCondition(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
 	h.remote.slotErr = errors.New("dial tcp: i/o timeout")
-	// Pass 1: Offline -> Surging (surge Job submitted). Pass 2: Kueue already suspended offline,
+	// Pass 1: Offline -> Preempting (surge Job submitted). Pass 2: Kueue already suspended offline,
 	// so the agent is called and fails.
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
@@ -678,7 +678,7 @@ func TestReconcileAgentFailureKeepsSurgingAndReportsCondition(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected reconcile error when the agent is unreachable")
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	lease := h.lease()
 	if c := meta.FindStatusCondition(lease.Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != "AgentCallFailed" || c.Status != metav1.ConditionFalse {
 		t.Fatalf("condition = %+v", c)
@@ -694,13 +694,13 @@ func TestReconcileAgentFailureKeepsSurgingAndReportsCondition(t *testing.T) {
 func TestReconcileGatewayFailureDoesNotCountPreemption(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
 	h.remote.registerErr = errors.New("gateway 503")
-	if _, err := h.reconcile(); err != nil { // -> Surging
+	if _, err := h.reconcile(); err != nil { // -> Preempting
 		t.Fatal(err)
 	}
 	if _, err := h.reconcile(); err == nil {
 		t.Fatalf("expected reconcile error when gateway registration fails")
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != "GatewayCallFailed" {
 		t.Fatalf("condition = %+v", c)
 	}
@@ -711,12 +711,12 @@ func TestReconcileGatewayFailureDoesNotCountPreemption(t *testing.T) {
 
 func TestReconcileRecreatesMissingSurgeJobWhileOnline(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
-	for i := 0; i < 2; i++ { // Offline -> Surging -> Online
+	for i := 0; i < 2; i++ { // Offline -> Preempting -> Online
 		if _, err := h.reconcile(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 
 	job, _ := h.surgeJob()
 	if err := h.kclient.Delete(context.Background(), job); err != nil {
@@ -728,7 +728,7 @@ func TestReconcileRecreatesMissingSurgeJobWhileOnline(t *testing.T) {
 	if _, err := h.surgeJob(); err != nil {
 		t.Fatalf("surge job must be recreated while replicas still request surge: %v", err)
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if modes, regs := h.remote.calls(); len(modes) != 2 || modes[1] != "offline" || regs != 1 {
 		t.Fatalf("lost admission must stop traffic, got modes=%v regs=%d", modes, regs)
 	}
@@ -807,7 +807,7 @@ func TestDrainBeforeReleaseOrDeletion(t *testing.T) {
 		}
 		st := h.lease().Status
 		cond := meta.FindStatusCondition(st.Conditions, ConditionSurgeReady)
-		if st.Phase != heterov1.SlotPhaseDraining || st.ObservedSlotMode != "offline" || st.AgentReady == nil || *st.AgentReady || cond == nil || cond.Reason != "Draining" || cond.Status != metav1.ConditionFalse {
+		if st.Phase != heterov1.AllocationPhaseDraining || st.ObservedSlotMode != "offline" || st.AgentReady == nil || *st.AgentReady || cond == nil || cond.Reason != "Draining" || cond.Status != metav1.ConditionFalse {
 			t.Fatalf("stale drain status: %+v", st)
 		}
 		h.remote.inflight = 0
@@ -818,11 +818,11 @@ func TestDrainBeforeReleaseOrDeletion(t *testing.T) {
 			t.Fatal(err)
 		}
 		if deleting {
-			if err := h.kclient.Get(ctx, h.req.NamespacedName, &heterov1.SlotLease{}); !apierrors.IsNotFound(err) {
+			if err := h.kclient.Get(ctx, h.req.NamespacedName, &heterov1.GPUAllocation{}); !apierrors.IsNotFound(err) {
 				t.Fatal(err)
 			}
 		} else {
-			h.assertPhase(heterov1.SlotPhaseOffline)
+			h.assertPhase(heterov1.AllocationPhaseOffline)
 		}
 	}
 }
@@ -832,7 +832,7 @@ func TestSurgeJobNameAndOfflineLabelParsing(t *testing.T) {
 	lease.Spec.OfflineJobLabel = "hetero.ai/workload"
 	// Label without a value: MatchingLabels{"hetero.ai/workload": ""} matches nothing; that is a
 	// misconfiguration the operator must fix, but it must not panic.
-	r := &SlotLeaseReconciler{Client: fake.NewClientBuilder().WithScheme(testScheme(t)).Build(), Scheme: testScheme(t), Remote: &fakeRemote{}}
+	r := &GPUAllocationReconciler{Client: fake.NewClientBuilder().WithScheme(testScheme(t)).Build(), Scheme: testScheme(t), Remote: &fakeRemote{}}
 	pending, suspended, err := r.offlineJobStates(context.Background(), lease)
 	if err != nil || len(pending) != 0 || len(suspended) != 0 {
 		t.Fatalf("empty label value: pending=%v suspended=%v err=%v", pending, suspended, err)
@@ -849,15 +849,15 @@ func TestWatchMappings(t *testing.T) {
 	idx := fake.NewClientBuilder().
 		WithScheme(testScheme(t)).
 		WithObjects(lease, other).
-		WithIndex(&heterov1.SlotLease{}, ".spec.leaseDeployment", func(obj client.Object) []string {
-			return []string{obj.(*heterov1.SlotLease).Spec.LeaseDeployment}
+		WithIndex(&heterov1.GPUAllocation{}, ".spec.leaseDeployment", func(obj client.Object) []string {
+			return []string{obj.(*heterov1.GPUAllocation).Spec.LeaseDeployment}
 		}).
 		Build()
-	r := &SlotLeaseReconciler{Client: idx, Scheme: testScheme(t), Remote: &fakeRemote{}}
+	r := &GPUAllocationReconciler{Client: idx, Scheme: testScheme(t), Remote: &fakeRemote{}}
 
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "online-slot-lease", Namespace: testNamespace}}
 	reqs := r.leasesForDeployment(context.Background(), dep)
-	if len(reqs) != 1 || reqs[0].Name != testSlotLease {
+	if len(reqs) != 1 || reqs[0].Name != testGPUAllocation {
 		t.Fatalf("deployment mapping = %+v", reqs)
 	}
 
@@ -873,7 +873,7 @@ func TestWatchMappings(t *testing.T) {
 		Name: testSurgeJobName, Namespace: testNamespace, Labels: map[string]string{"hetero.ai/workload": "online-surge"},
 	}}
 	reqs = r.leasesForJob(context.Background(), surge)
-	if len(reqs) != 1 || reqs[0].Name != testSlotLease {
+	if len(reqs) != 1 || reqs[0].Name != testGPUAllocation {
 		t.Fatalf("surge job mapping = %+v", reqs)
 	}
 
@@ -883,7 +883,7 @@ func TestWatchMappings(t *testing.T) {
 	}
 }
 
-// bringOnline drives Offline -> Surging -> Online with Kueue having suspended the offline Job.
+// bringOnline drives Offline -> Preempting -> Online with Kueue having suspended the offline Job.
 func (h *harness) bringOnline(offline ...*batchv1.Job) {
 	h.t.Helper()
 	for i := 0; i < 2; i++ {
@@ -891,7 +891,7 @@ func (h *harness) bringOnline(offline ...*batchv1.Job) {
 			h.t.Fatal(err)
 		}
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 }
 
 func drainEvents(h *harness) []string {
@@ -926,7 +926,7 @@ func TestReconcileSteadyOnlineCorrectsAgentDrift(t *testing.T) {
 	if res.RequeueAfter != resyncInterval {
 		t.Fatalf("steady phase must resync, got %v", res.RequeueAfter)
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	modes, regs := h.remote.calls()
 	if len(modes) != 2 || modes[1] != remotenode.ModeOnline {
 		t.Fatalf("expected the online switch to be re-applied once, got %v", modes)
@@ -945,7 +945,7 @@ func TestReconcileSteadyOnlineCorrectsAgentDrift(t *testing.T) {
 	if len(events) != 1 || !strings.Contains(events[0], "Warning SlotDriftCorrected") || !strings.Contains(events[0], "agent reported slot_mode=offline, re-applied online") {
 		t.Fatalf("a drift must be published as one Warning event, got %q", events)
 	}
-	if got := testutil.ToFloat64(driftCorrectionsGauge.WithLabelValues(testSlotLease)); got != 1 {
+	if got := testutil.ToFloat64(driftCorrectionsGauge.WithLabelValues(testGPUAllocation)); got != 1 {
 		t.Fatalf("drift corrections gauge = %v, want 1", got)
 	}
 
@@ -989,7 +989,7 @@ func TestReconcileSteadyOfflineCorrectsAgentDrift(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 
 	h.remote.agentMode = "online"
 	if _, err := h.reconcile(); err != nil {
@@ -1032,7 +1032,7 @@ func TestReconcileSteadyReportsUnreachableAgent(t *testing.T) {
 // includes loading the engine; lastSwitchoverMs only covers the control-plane handover.
 func TestReconcileOnlineRecordsTimeToReady(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
-	if _, err := h.reconcile(); err != nil { // -> Surging
+	if _, err := h.reconcile(); err != nil { // -> Preempting
 		t.Fatal(err)
 	}
 	h.clock = h.clock.Add(1500 * time.Millisecond)
@@ -1041,7 +1041,7 @@ func TestReconcileOnlineRecordsTimeToReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	if res.RequeueAfter != resyncAfterTransition {
 		t.Fatalf("going online must schedule the first read-back, got %v", res.RequeueAfter)
 	}
@@ -1077,7 +1077,7 @@ func TestReconcileOnlineRecordsTimeToReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.setReplicas(2)
-	if _, err := h.reconcile(); err != nil { // -> Surging
+	if _, err := h.reconcile(); err != nil { // -> Preempting
 		t.Fatal(err)
 	}
 	if got := h.lease().Status.LastReadyMs; got != 0 {
@@ -1129,7 +1129,7 @@ func TestReconcileSteadyOfflineRemovesLeftoverSurgeObjects(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(orphanWL), orphanWL); !apierrors.IsNotFound(err) {
 		t.Fatalf("leftover surge Workload must be removed, err=%v", err)
 	}
@@ -1183,7 +1183,7 @@ func TestReconcileReleaseCleanupIsNotDrift(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	if got := h.lease().Status.DriftCorrections; got != base {
 		t.Fatalf("a clean release must not count as drift: driftCorrections = %d, want %d", got, base)
 	}
@@ -1225,8 +1225,8 @@ func TestReconcileReleaseCleanupIsNotDrift(t *testing.T) {
 // whenever it was zero, so offlinePodsActive could never be read back from the CR and the
 // E2E assertion had to guess "absent means 0". This test guards the serialization contract
 // that the fake-client based tests cannot see (they read the Go struct directly).
-func TestSlotLeaseStatusSerializesZeroOfflinePodsActive(t *testing.T) {
-	raw, err := json.Marshal(heterov1.SlotLeaseStatus{Phase: heterov1.SlotPhaseOffline})
+func TestGPUAllocationStatusSerializesZeroOfflinePodsActive(t *testing.T) {
+	raw, err := json.Marshal(heterov1.GPUAllocationStatus{Phase: heterov1.AllocationPhaseOffline})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1245,10 +1245,10 @@ func TestSlotLeaseStatusSerializesZeroOfflinePodsActive(t *testing.T) {
 
 func TestReconcileRepeatedOnlineScaleIdempotency(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2))
-	h.reconcile() // Offline -> Surging
-	h.reconcile() // Surging -> Online (no offline jobs)
+	h.reconcile() // Offline -> Preempting
+	h.reconcile() // Preempting -> Online (no offline jobs)
 
-	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOnline {
+	if got := h.lease().Status.Phase; got != heterov1.AllocationPhaseOnline {
 		t.Fatalf("phase = %s, want Online", got)
 	}
 	if got := h.lease().Status.Preemptions; got != 1 {
@@ -1269,9 +1269,9 @@ func TestReconcileRepeatedOnlineScaleIdempotency(t *testing.T) {
 
 func TestReconcileScaleDownAgentFailureKeepsPhaseOnline(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2))
-	h.reconcile() // Offline -> Surging
-	h.reconcile() // Surging -> Online
-	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOnline {
+	h.reconcile() // Offline -> Preempting
+	h.reconcile() // Preempting -> Online
+	if got := h.lease().Status.Phase; got != heterov1.AllocationPhaseOnline {
 		t.Fatalf("phase = %s, want Online", got)
 	}
 
@@ -1281,14 +1281,14 @@ func TestReconcileScaleDownAgentFailureKeepsPhaseOnline(t *testing.T) {
 	if _, err := h.reconciler().Reconcile(context.Background(), h.req); err == nil {
 		t.Fatal("expected reconcile error when SetSlotMode(offline) fails")
 	}
-	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOnline {
+	if got := h.lease().Status.Phase; got != heterov1.AllocationPhaseOnline {
 		t.Fatalf("phase must stay Online on drain failure so next reconcile retries, got %s", got)
 	}
 
 	// Once agent recovers, the next reconcile completes the scale-down to Offline.
 	h.remote.slotErr = nil
 	h.reconcile()
-	if got := h.lease().Status.Phase; got != heterov1.SlotPhaseOffline {
+	if got := h.lease().Status.Phase; got != heterov1.AllocationPhaseOffline {
 		t.Fatalf("phase after recovery = %s, want Offline", got)
 	}
 }
@@ -1311,20 +1311,20 @@ func TestRestartAfterRemoteSwitchAndStatusConflict(t *testing.T) {
 	r := h.reconciler()
 	r.Client = interceptor.NewClient(h.kclient.(client.WithWatch), interceptor.Funcs{
 		SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-			if sub != "status" || obj.(*heterov1.SlotLease).Status.Phase != heterov1.SlotPhaseOnline {
+			if sub != "status" || obj.(*heterov1.GPUAllocation).Status.Phase != heterov1.AllocationPhaseOnline {
 				t.Fatal(sub, obj)
 			}
-			return apierrors.NewConflict(heterov1.GroupVersion.WithResource("slotleases").GroupResource(), obj.GetName(), errors.New("status changed"))
+			return apierrors.NewConflict(heterov1.GroupVersion.WithResource("gpuallocations").GroupResource(), obj.GetName(), errors.New("status changed"))
 		},
 	})
 	if _, err := r.Reconcile(ctx, h.req); !apierrors.IsConflict(err) {
 		t.Fatalf("expected conflict, got %v", err)
 	}
-	h.assertPhase(heterov1.SlotPhaseSurging)
+	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if modes, regs := h.remote.calls(); len(modes) != 1 || regs != 1 {
 		t.Fatal(modes, regs)
 	}
-	if n := testutil.ToFloat64(onlineSlotsGauge.WithLabelValues(testSlotLease)); n != 1 {
+	if n := testutil.ToFloat64(onlineSlotsGauge.WithLabelValues(testGPUAllocation)); n != 1 {
 		t.Fatal(n)
 	}
 	// 每次重新构造控制器，仅保留 API 对象和远端状态。
@@ -1334,7 +1334,7 @@ func TestRestartAfterRemoteSwitchAndStatusConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h.assertPhase(heterov1.SlotPhaseOnline)
+	h.assertPhase(heterov1.AllocationPhaseOnline)
 	status := h.lease().Status
 	if status.Preemptions != 1 || status.LastSwitchoverMs != 0 || status.LastReadyMs != 0 || status.ReadyObservedAt == nil {
 		t.Fatal(status)
@@ -1383,7 +1383,7 @@ func TestCancelAfterRestartPreservesReplacementJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h.assertPhase(heterov1.SlotPhaseOffline)
+	h.assertPhase(heterov1.AllocationPhaseOffline)
 	if err := h.kclient.Get(ctx, client.ObjectKeyFromObject(old), old); !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}

@@ -53,9 +53,17 @@ rules:
   - update
   - watch
 - apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - hetero.ai
   resources:
-  - slotleases
+  - gpuallocations
   verbs:
   - create
   - delete
@@ -67,7 +75,14 @@ rules:
 - apiGroups:
   - hetero.ai
   resources:
-  - slotleases/status
+  - gpuallocations/finalizers
+  verbs:
+  - patch
+  - update
+- apiGroups:
+  - hetero.ai
+  resources:
+  - gpuallocations/status
   verbs:
   - get
   - patch

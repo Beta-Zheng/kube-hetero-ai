@@ -13,7 +13,7 @@ var (
 
 	// SchemeBuilder registers the API types into a scheme.
 	SchemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
-		s.AddKnownTypes(GroupVersion, &SlotLease{}, &SlotLeaseList{})
+		s.AddKnownTypes(GroupVersion, &GPUAllocation{}, &GPUAllocationList{})
 		metav1.AddToGroupVersion(s, GroupVersion)
 		return nil
 	})

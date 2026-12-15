@@ -1,11 +1,11 @@
-// Package controller implements the Slot-Bridge External Resource Reconciler for SlotLease CRDs,
+// Package controller implements the Slot-Bridge External Resource Reconciler for GPUAllocation CRDs,
 // translating Kueue scheduling decisions (offline Job suspension) into remote slot transitions.
 //
 // Project-specific terminology mapping:
 //   - Slot-0 / Slot-1: application-layer logical capacity slots (no MIG/vGPU hardware partitioning).
-//   - Slot-Bridge (SlotLease): External Resource Reconciler syncing K8s scheduling with remote node state.
+//   - Slot-Bridge (GPUAllocation): External Resource Reconciler syncing K8s scheduling with remote node state.
 //   - Surge Job: high-priority Preemption Placeholder Job triggering Kueue preemption.
-//   - Surging phase: PendingAdmission stage waiting for Kueue admission and offline Pod termination.
+//   - Preempting phase: PendingAdmission stage waiting for Kueue admission and offline Pod termination.
 package controller
 
 import (
@@ -75,32 +75,57 @@ var (
 	onlineSlotsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_online_slots",
 		Help: "Online slots managed by Slot-Bridge for a lease (1 = base slot only, 2 = surge slot online).",
-	}, []string{"slot_lease"})
-	// preemptionsGauge mirrors SlotLease.status.preemptions. It is derived from persisted status
+	}, []string{"gpu_allocation"})
+	// preemptionsGauge mirrors GPUAllocation.status.preemptions. It is derived from persisted status
 	// rather than incremented inline, so a reconcile that is retried after a failed status write
 	// cannot double-count (observed on the cluster: status=1, counter=2).
 	preemptionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_preemptions",
-		Help: "Completed offline-to-online slot preemption transitions, as persisted in SlotLease status.",
-	}, []string{"slot_lease"})
-	// driftCorrectionsGauge mirrors SlotLease.status.driftCorrections, derived from persisted status.
+		Help: "Completed offline-to-online slot preemption transitions, as persisted in GPUAllocation status.",
+	}, []string{"gpu_allocation"})
+	// driftCorrectionsGauge mirrors GPUAllocation.status.driftCorrections, derived from persisted status.
 	driftCorrectionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_drift_corrections",
-		Help: "Times the controller found the agent or gateway out of step with the lease and re-applied the desired state, as persisted in SlotLease status.",
-	}, []string{"slot_lease"})
+		Help: "Times the controller found the agent or gateway out of step with the lease and re-applied the desired state, as persisted in GPUAllocation status.",
+	}, []string{"gpu_allocation"})
 	switchoverGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_switchover_ms",
 		Help: "Duration of the most recent surge-request-to-online transition in milliseconds.",
-	}, []string{"slot_lease"})
+	}, []string{"gpu_allocation"})
+	gatewayReplicasReadyGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hetero_slot_bridge_gateway_replicas_ready",
+		Help: "Number of ready gateway replicas observed for a GPUAllocation.",
+	}, []string{"gpu_allocation"})
+	gatewayReplicasRegisteredGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hetero_slot_bridge_gateway_replicas_registered",
+		Help: "Number of ready gateway replicas that have the GPUAllocation node registered.",
+	}, []string{"gpu_allocation"})
+	gatewayReplicasRoutableGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hetero_slot_bridge_gateway_replicas_routable",
+		Help: "Number of ready gateway replicas reporting the GPUAllocation node as routable.",
+	}, []string{"gpu_allocation"})
+	gatewayConvergenceGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hetero_slot_bridge_gateway_convergence_ms",
+		Help: "Duration in milliseconds from surge request until all ready gateway replicas report the slot routable.",
+	}, []string{"gpu_allocation"})
 )
 
 func init() {
-	metrics.Registry.MustRegister(onlineSlotsGauge, preemptionsGauge, driftCorrectionsGauge, switchoverGauge)
+	metrics.Registry.MustRegister(
+		onlineSlotsGauge,
+		preemptionsGauge,
+		driftCorrectionsGauge,
+		switchoverGauge,
+		gatewayReplicasReadyGauge,
+		gatewayReplicasRegisteredGauge,
+		gatewayReplicasRoutableGauge,
+		gatewayConvergenceGauge,
+	)
 }
 
-// SlotLeaseReconciler reconciles SlotLease objects against the KEDA-scaled lease Deployment,
+// GPUAllocationReconciler reconciles GPUAllocation objects against the KEDA-scaled lease Deployment,
 // Kueue-managed offline Jobs and the remote agent/gateway.
-type SlotLeaseReconciler struct {
+type GPUAllocationReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
@@ -114,17 +139,18 @@ type SlotLeaseReconciler struct {
 	Recorder record.EventRecorder
 }
 
-//+kubebuilder:rbac:groups=hetero.ai,resources=slotleases,verbs=get;list;watch;create;update;patch;delete
-//+kubebuilder:rbac:groups=hetero.ai,resources=slotleases/status,verbs=get;update;patch
-//+kubebuilder:rbac:groups=hetero.ai,resources=slotleases/finalizers,verbs=update;patch
+//+kubebuilder:rbac:groups=hetero.ai,resources=gpuallocations,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=hetero.ai,resources=gpuallocations/status,verbs=get;update;patch
+//+kubebuilder:rbac:groups=hetero.ai,resources=gpuallocations/finalizers,verbs=update;patch
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 //+kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=kueue.x-k8s.io,resources=workloads,verbs=get;list;watch;delete
+//+kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
 //+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
-// Reconcile drives one SlotLease towards the state requested by the lease Deployment's replica count.
+// Reconcile drives one GPUAllocation towards the state requested by the lease Deployment's replica count.
 //
 // Online surge: KEDA scales the lease Deployment to surgeReplicas -> the controller creates a
 // suspended, high-priority surge Job carrying the Kueue queue/priority labels -> Kueue admits it
@@ -132,10 +158,10 @@ type SlotLeaseReconciler struct {
 // once every offline Job is suspended and its pods have exited the controller switches the remote
 // agent to online and registers the slot in the gateway. Releasing the surge deletes the surge
 // Job and its Workload; Kueue then re-admits the offline workload on its own.
-func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	var lease heterov1.SlotLease
+	var lease heterov1.GPUAllocation
 	if err := r.Get(ctx, req.NamespacedName, &lease); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -175,7 +201,7 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	phase := lease.Status.Phase
 	if phase == "" {
 		// First reconcile: normalise an unset phase so the steady-state branch persists it.
-		phase = heterov1.SlotPhaseOffline
+		phase = heterov1.AllocationPhaseOffline
 		lease.Status.Phase = phase
 	}
 
@@ -185,24 +211,24 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// drifted). Right after a switch the first read-back follows quickly; afterwards on a resync.
 	interval := resyncInterval
 	switch {
-	case surge && phase == heterov1.SlotPhaseOffline:
+	case surge && phase == heterov1.AllocationPhaseOffline:
 		res, cond, err = r.beginSurge(ctx, &lease)
 
-	case surge && phase == heterov1.SlotPhaseDraining:
+	case surge && phase == heterov1.AllocationPhaseDraining:
 		// 缩容撤销时重新检查准入和离线 Pod，不能直接恢复接流。
 		res, cond, err = r.beginSurge(ctx, &lease)
 
-	case surge && phase == heterov1.SlotPhaseSurging:
+	case surge && phase == heterov1.AllocationPhasePreempting:
 		res, cond, err = r.completeSurge(ctx, &lease)
 
-	case surge && phase == heterov1.SlotPhaseOnline:
+	case surge && phase == heterov1.AllocationPhaseOnline:
 		var admitted bool
 		admitted, err = r.admitted(ctx, &lease)
 		if err == nil && !admitted {
 			err = r.Remote.SetSlotMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline)
 			cond = newCondition(metav1.ConditionFalse, "AdmissionLost", "stop routing until Kueue admits the current job")
 			if err == nil {
-				lease.Status.Phase = heterov1.SlotPhaseSurging
+				lease.Status.Phase = heterov1.AllocationPhasePreempting
 				lease.Status.ReadyObservedAt = nil
 				err = r.ensureSurgeJob(ctx, &lease)
 			}
@@ -216,7 +242,7 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			res, cond, err = r.reconcileSteady(ctx, &lease, remotenode.ModeOnline, interval)
 		}
 
-	case !surge && (phase == heterov1.SlotPhaseOnline || phase == heterov1.SlotPhaseSurging || phase == heterov1.SlotPhaseDraining):
+	case !surge && (phase == heterov1.AllocationPhaseOnline || phase == heterov1.AllocationPhasePreempting || phase == heterov1.AllocationPhaseDraining):
 		err = r.endSurge(ctx, &lease)
 		if errors.Is(err, errDraining) {
 			err = nil
@@ -239,13 +265,13 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	cond.ObservedGeneration = lease.Generation
 	meta.SetStatusCondition(&lease.Status.Conditions, cond)
 	if statusErr := r.Status().Patch(ctx, &lease, client.MergeFrom(orig)); statusErr != nil {
-		logger.Error(statusErr, "failed to patch SlotLease status")
+		logger.Error(statusErr, "failed to patch GPUAllocation status")
 		if err == nil {
 			err = statusErr
 		}
 	} else {
 		// Export only what has been persisted, so metrics can never run ahead of status.
-		if lease.Status.Phase == heterov1.SlotPhaseOnline && cond.Status == metav1.ConditionTrue {
+		if lease.Status.Phase == heterov1.AllocationPhaseOnline && cond.Status == metav1.ConditionTrue {
 			onlineSlotsGauge.WithLabelValues(lease.Name).Set(2)
 		} else {
 			onlineSlotsGauge.WithLabelValues(lease.Name).Set(1)
@@ -263,7 +289,7 @@ func (r *SlotLeaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // surgeRequested reads the lease Deployment and reports whether online surge is wanted.
-func (r *SlotLeaseReconciler) surgeRequested(ctx context.Context, lease *heterov1.SlotLease) (bool, error) {
+func (r *GPUAllocationReconciler) surgeRequested(ctx context.Context, lease *heterov1.GPUAllocation) (bool, error) {
 	var dep appsv1.Deployment
 	if err := r.Get(ctx, types.NamespacedName{Namespace: lease.Namespace, Name: lease.Spec.LeaseDeployment}, &dep); err != nil {
 		return false, fmt.Errorf("get lease deployment %s: %w", lease.Spec.LeaseDeployment, err)
@@ -279,8 +305,8 @@ func (r *SlotLeaseReconciler) surgeRequested(ctx context.Context, lease *heterov
 	return replicas >= threshold, nil
 }
 
-// beginSurge creates the high-priority surge Job so Kueue preempts offline workloads, then moves to Surging.
-func (r *SlotLeaseReconciler) beginSurge(ctx context.Context, lease *heterov1.SlotLease) (ctrl.Result, metav1.Condition, error) {
+// beginSurge creates the high-priority surge Job so Kueue preempts offline workloads, then moves to Preempting.
+func (r *GPUAllocationReconciler) beginSurge(ctx context.Context, lease *heterov1.GPUAllocation) (ctrl.Result, metav1.Condition, error) {
 	if err := r.ensureSurgeJob(ctx, lease); err != nil {
 		return ctrl.Result{}, metav1.Condition{}, err
 	}
@@ -288,15 +314,15 @@ func (r *SlotLeaseReconciler) beginSurge(ctx context.Context, lease *heterov1.Sl
 	lease.Status.SurgeRequestedAt = &now
 	lease.Status.LastReadyMs = 0
 	lease.Status.ReadyObservedAt = nil
-	lease.Status.Phase = heterov1.SlotPhaseSurging
+	lease.Status.Phase = heterov1.AllocationPhasePreempting
 	return ctrl.Result{RequeueAfter: requeueWhilePreempting},
 		newCondition(metav1.ConditionFalse, "Preempting", "surge Job submitted; waiting for Kueue to suspend offline workloads"),
 		nil
 }
 
-// completeSurge promotes Surging to Online once every offline Job is suspended by Kueue and no
+// completeSurge promotes Preempting to Online once every offline Job is suspended by Kueue and no
 // offline pod holds the slot any more.
-func (r *SlotLeaseReconciler) completeSurge(ctx context.Context, lease *heterov1.SlotLease) (ctrl.Result, metav1.Condition, error) {
+func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *heterov1.GPUAllocation) (ctrl.Result, metav1.Condition, error) {
 	if err := r.ensureSurgeJob(ctx, lease); err != nil {
 		return ctrl.Result{}, metav1.Condition{}, err
 	}
@@ -341,7 +367,17 @@ func (r *SlotLeaseReconciler) completeSurge(ctx context.Context, lease *heterov1
 	if err := r.Remote.SetSlotMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOnline); err != nil {
 		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("enable slot online: %w", err)
 	}
-	if err := r.Remote.RegisterNode(ctx, lease.Spec.SurgeJob.GatewayURL, lease.Spec.Node.Registration); err != nil {
+	targets, _, err := r.gatewayTargets(ctx, lease)
+	if err != nil {
+		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "GatewayDiscoveryFailed", err.Error()), err
+	}
+	if len(targets) == 0 {
+		gatewayReplicasReadyGauge.WithLabelValues(lease.Name).Set(0)
+		gatewayReplicasRegisteredGauge.WithLabelValues(lease.Name).Set(0)
+		gatewayReplicasRoutableGauge.WithLabelValues(lease.Name).Set(0)
+		return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "GatewayNotReady", "no ready gateway replicas"), nil
+	}
+	if err := r.registerAcrossGateways(ctx, targets, lease.Spec.Node.Registration); err != nil {
 		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("register slot in gateway: %w", err)
 	}
 
@@ -351,7 +387,7 @@ func (r *SlotLeaseReconciler) completeSurge(ctx context.Context, lease *heterov1
 	if start := lease.Status.SurgeRequestedAt; start != nil {
 		lease.Status.LastSwitchoverMs = r.now().Sub(start.Time).Milliseconds()
 	}
-	lease.Status.Phase = heterov1.SlotPhaseOnline
+	lease.Status.Phase = heterov1.AllocationPhaseOnline
 	// Nothing in the cluster changes when the engine finishes loading, so the first read-back
 	// that records lastReadyMs has to be scheduled by us.
 	return ctrl.Result{RequeueAfter: resyncAfterTransition}, newCondition(metav1.ConditionFalse, "Verifying", "waiting for Agent and Gateway read-back"), nil
@@ -365,7 +401,7 @@ func (r *SlotLeaseReconciler) completeSurge(ctx context.Context, lease *heterov1
 //
 // The Workload is matched by Kueue's naming scheme (job-<jobname>-<hash>): the Job is gone, so
 // there is no UID to match on.
-func (r *SlotLeaseReconciler) enforceOfflineInvariants(ctx context.Context, lease *heterov1.SlotLease) (int, error) {
+func (r *GPUAllocationReconciler) enforceOfflineInvariants(ctx context.Context, lease *heterov1.GPUAllocation) (int, error) {
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{surgeJobLabel: surgeJobValue}); err != nil {
 		return 0, fmt.Errorf("list surge pods: %w", err)
@@ -404,7 +440,7 @@ func (r *SlotLeaseReconciler) enforceOfflineInvariants(ctx context.Context, leas
 	return n, nil
 }
 
-func (r *SlotLeaseReconciler) surgeJobExists(ctx context.Context, lease *heterov1.SlotLease) (bool, error) {
+func (r *GPUAllocationReconciler) surgeJobExists(ctx context.Context, lease *heterov1.GPUAllocation) (bool, error) {
 	var job batchv1.Job
 	err := r.Get(ctx, client.ObjectKey{Namespace: lease.Namespace, Name: surgeJobName(lease)}, &job)
 	if apierrors.IsNotFound(err) {
@@ -420,8 +456,8 @@ func (r *SlotLeaseReconciler) surgeJobExists(ctx context.Context, lease *heterov
 // after the switch to online, and for as long as the slot is online without its engine having
 // been seen ready. Bounded by readinessProbeWindow so a slot that never becomes ready falls back
 // to the normal resync.
-func (r *SlotLeaseReconciler) probingReadiness(lease *heterov1.SlotLease) bool {
-	if lease.Status.Phase == heterov1.SlotPhaseOnline && lease.Status.ReadyObservedAt != nil {
+func (r *GPUAllocationReconciler) probingReadiness(lease *heterov1.GPUAllocation) bool {
+	if lease.Status.Phase == heterov1.AllocationPhaseOnline && lease.Status.ReadyObservedAt != nil {
 		return false
 	}
 	if lease.Status.SurgeRequestedAt == nil {
@@ -438,7 +474,7 @@ func (r *SlotLeaseReconciler) probingReadiness(lease *heterov1.SlotLease) bool {
 //
 // An unreachable agent is reported, not treated as drift: there is nothing to compare against,
 // and the next resync looks again.
-func (r *SlotLeaseReconciler) reconcileSteady(ctx context.Context, lease *heterov1.SlotLease, want string, resync time.Duration) (ctrl.Result, metav1.Condition, error) {
+func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *heterov1.GPUAllocation, want string, resync time.Duration) (ctrl.Result, metav1.Condition, error) {
 	res := ctrl.Result{RequeueAfter: resync}
 	steadyReason, steadyMsg := "Offline", "no surge requested"
 	if want == remotenode.ModeOnline {
@@ -477,31 +513,53 @@ func (r *SlotLeaseReconciler) reconcileSteady(ctx context.Context, lease *hetero
 		corrected = append(corrected, fmt.Sprintf("agent reported slot_mode=%s, re-applied %s", observed.SlotMode, want))
 	}
 	if want == remotenode.ModeOnline {
-		registered, routable, err := r.Remote.GatewayState(ctx, lease.Spec.SurgeJob.GatewayURL, lease.Spec.Node.Registration)
+		targets, _, err := r.gatewayTargets(ctx, lease)
 		if err != nil {
-			return res, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("read gateway routing table: %w", err)
+			return res, newCondition(metav1.ConditionFalse, "GatewayDiscoveryFailed", err.Error()), err
 		}
-		if !registered {
-			if err := r.Remote.RegisterNode(ctx, lease.Spec.SurgeJob.GatewayURL, lease.Spec.Node.Registration); err != nil {
+		if len(targets) == 0 {
+			gatewayReplicasReadyGauge.WithLabelValues(lease.Name).Set(0)
+			gatewayReplicasRegisteredGauge.WithLabelValues(lease.Name).Set(0)
+			gatewayReplicasRoutableGauge.WithLabelValues(lease.Name).Set(0)
+			return res, newCondition(metav1.ConditionFalse, "GatewayNotReady", "no ready gateway replicas"), nil
+		}
+		summary := r.inspectGateways(ctx, targets, lease.Spec.Node.Registration)
+		gatewayReplicasReadyGauge.WithLabelValues(lease.Name).Set(float64(summary.ready))
+		gatewayReplicasRegisteredGauge.WithLabelValues(lease.Name).Set(float64(summary.registered))
+		gatewayReplicasRoutableGauge.WithLabelValues(lease.Name).Set(float64(summary.routable))
+		if summary.firstErr != nil {
+			return res, newCondition(metav1.ConditionFalse, "GatewayCallFailed", summary.firstErr.Error()), fmt.Errorf("read gateway routing table: %w", summary.firstErr)
+		}
+		if len(summary.missing) > 0 {
+			if err := r.registerAcrossGateways(ctx, summary.missing, lease.Spec.Node.Registration); err != nil {
 				return res, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("re-register slot in gateway: %w", err)
 			}
-			corrected = append(corrected, "slot was missing from the gateway routing table, registered again")
+			if len(targets) == 1 {
+				corrected = append(corrected, "slot was missing from the gateway routing table, registered again")
+			} else {
+				corrected = append(corrected, fmt.Sprintf("slot was missing from %d/%d gateway replica(s), registered again", len(summary.missing), len(targets)))
+			}
 		}
-		if len(corrected) == 0 && (!observed.Ready || !routable) {
+		if len(corrected) == 0 && (!observed.Ready || summary.routable < summary.ready) {
 			reason := "GatewayNotRoutable"
+			msg := fmt.Sprintf("waiting for serving capacity (%d/%d gateway replicas routable)", summary.routable, summary.ready)
 			if !observed.Ready {
 				reason = "AgentNotReady"
+				msg = "waiting for serving capacity"
 			}
-			return res, newCondition(metav1.ConditionFalse, reason, "waiting for serving capacity"), nil
+			return res, newCondition(metav1.ConditionFalse, reason, msg), nil
 		}
-		if len(corrected) == 0 && observed.Ready && routable && lease.Status.ReadyObservedAt == nil {
+		if len(corrected) == 0 && observed.Ready && summary.routable == summary.ready && lease.Status.ReadyObservedAt == nil {
 			now := metav1.NewTime(r.now())
 			lease.Status.ReadyObservedAt = &now
 			lease.Status.LastReadyMs = 0
 			if start := lease.Status.SurgeRequestedAt; start != nil {
 				lease.Status.LastReadyMs = now.Sub(start.Time).Milliseconds()
 			}
+			gatewayConvergenceGauge.WithLabelValues(lease.Name).Set(float64(lease.Status.LastReadyMs))
 		}
+	} else {
+		gatewayReplicasRoutableGauge.WithLabelValues(lease.Name).Set(0)
 	}
 
 	if len(cleanupNotes) > 0 && r.Recorder != nil {
@@ -537,18 +595,18 @@ func drainCondition(err error) metav1.Condition {
 	return newCondition(metav1.ConditionFalse, "DrainFailed", err.Error())
 }
 
-func recordDrainStatus(lease *heterov1.SlotLease, err error) {
+func recordDrainStatus(lease *heterov1.GPUAllocation, err error) {
 	cond := drainCondition(err)
 	cond.ObservedGeneration = lease.Generation
 	meta.SetStatusCondition(&lease.Status.Conditions, cond)
 }
 
 // endSurge drains the slot and withdraws the surge so Kueue can re-admit offline workloads.
-func (r *SlotLeaseReconciler) endSurge(ctx context.Context, lease *heterov1.SlotLease) error {
+func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.GPUAllocation) error {
 	if err := r.Remote.SetSlotMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline); err != nil {
 		return fmt.Errorf("drain slot offline: %w", err)
 	}
-	lease.Status.Phase = heterov1.SlotPhaseDraining
+	lease.Status.Phase = heterov1.AllocationPhaseDraining
 	lease.Status.AgentReady = nil
 	lease.Status.ObservedSlotMode = ""
 	state, err := r.Remote.GetSlotState(ctx, lease.Spec.Node.AgentURL)
@@ -567,22 +625,22 @@ func (r *SlotLeaseReconciler) endSurge(ctx context.Context, lease *heterov1.Slot
 	lease.Status.SurgeJobUID = ""
 	lease.Status.OfflineJobsSuspended = nil
 	lease.Status.OfflinePodsActive = 0
-	lease.Status.Phase = heterov1.SlotPhaseOffline
+	lease.Status.Phase = heterov1.AllocationPhaseOffline
 	return nil
 }
 
 // deleteSurge removes the surge Job together with its lease-holder pod, and its Kueue Workload.
 //
 // Kueue does not set an ownerReference on the Workload of a Job that is already owned by
-// another controller (this SlotLease), so deleting the Job alone leaves an admitted Workload
+// another controller (this GPUAllocation), so deleting the Job alone leaves an admitted Workload
 // holding the slot quota and the offline workload is never re-admitted. Observed on the
 // cluster: offline Job stayed suspended for minutes after the surge Job was gone.
 // The Job is deleted first so Kueue's job controller does not recreate the Workload in between.
 //
 // The propagation policy must be explicit: an API-side delete that omits it (kubectl's default
 // differs) preserves child pods on Kubernetes >= 1.30. Observed on the cluster: the surge pod kept
-// Running after its Job was deleted and held one hetero.ai/gpu-slot of node capacity.
-func (r *SlotLeaseReconciler) deleteSurge(ctx context.Context, lease *heterov1.SlotLease) error {
+// Running after its Job was deleted and held one hetero.ai/elastic-gpu of node capacity.
+func (r *GPUAllocationReconciler) deleteSurge(ctx context.Context, lease *heterov1.GPUAllocation) error {
 	name := surgeJobName(lease)
 	var job batchv1.Job
 	jobUID := lease.Status.SurgeJobUID
@@ -614,13 +672,13 @@ func (r *SlotLeaseReconciler) deleteSurge(ctx context.Context, lease *heterov1.S
 // Ownership is re-checked on every item before deletion (defence in depth): the label selector only
 // narrows the list, and deletion must never depend on it alone, because the offline Workload that
 // shares the namespace is the one object here that has to survive.
-func (r *SlotLeaseReconciler) deleteSurgeWorkloads(ctx context.Context, lease *heterov1.SlotLease, jobUID string) error {
+func (r *GPUAllocationReconciler) deleteSurgeWorkloads(ctx context.Context, lease *heterov1.GPUAllocation, jobUID string) error {
 	_, err := r.listAndDeleteSurgeWorkloads(ctx, lease, jobUID)
 	return err
 }
 
 // listAndDeleteSurgeWorkloads does the work of deleteSurgeWorkloads and returns how many it removed.
-func (r *SlotLeaseReconciler) listAndDeleteSurgeWorkloads(ctx context.Context, lease *heterov1.SlotLease, jobUID string) (int, error) {
+func (r *GPUAllocationReconciler) listAndDeleteSurgeWorkloads(ctx context.Context, lease *heterov1.GPUAllocation, jobUID string) (int, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(kueueWorkloadListGVK)
 	opts := []client.ListOption{client.InNamespace(lease.Namespace)}
@@ -658,12 +716,12 @@ func (r *SlotLeaseReconciler) listAndDeleteSurgeWorkloads(ctx context.Context, l
 }
 
 // ensureSurgeJob creates the surge Job if it does not exist yet.
-func (r *SlotLeaseReconciler) ensureSurgeJob(ctx context.Context, lease *heterov1.SlotLease) error {
+func (r *GPUAllocationReconciler) ensureSurgeJob(ctx context.Context, lease *heterov1.GPUAllocation) error {
 	var existing batchv1.Job
 	err := r.Get(ctx, types.NamespacedName{Namespace: lease.Namespace, Name: surgeJobName(lease)}, &existing)
 	if err == nil {
 		if !metav1.IsControlledBy(&existing, lease) {
-			return fmt.Errorf("Job %s is not owned by SlotLease %s", existing.Name, lease.Name)
+			return fmt.Errorf("Job %s is not owned by GPUAllocation %s", existing.Name, lease.Name)
 		}
 		lease.Status.SurgeJobName = existing.Name
 		lease.Status.SurgeJobUID = string(existing.UID)
@@ -686,7 +744,7 @@ func (r *SlotLeaseReconciler) ensureSurgeJob(ctx context.Context, lease *heterov
 
 // offlineJobStates splits the lease's offline Jobs into still-running and Kueue-suspended ones.
 // Completed or failed Jobs are ignored.
-func (r *SlotLeaseReconciler) offlineJobStates(ctx context.Context, lease *heterov1.SlotLease) (pending, suspended []string, err error) {
+func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *heterov1.GPUAllocation) (pending, suspended []string, err error) {
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var jobs batchv1.JobList
 	if err := r.List(ctx, &jobs, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
@@ -708,7 +766,7 @@ func (r *SlotLeaseReconciler) offlineJobStates(ctx context.Context, lease *heter
 // offlinePodsActive counts offline pods that have not terminated yet. A pod counts from Pending
 // through terminated: one with a deletionTimestamp is still on the node, still holding the slot,
 // until the kubelet confirms it is gone.
-func (r *SlotLeaseReconciler) offlinePodsActive(ctx context.Context, lease *heterov1.SlotLease) (int, error) {
+func (r *GPUAllocationReconciler) offlinePodsActive(ctx context.Context, lease *heterov1.GPUAllocation) (int, error) {
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
@@ -726,7 +784,7 @@ func (r *SlotLeaseReconciler) offlinePodsActive(ctx context.Context, lease *hete
 }
 
 // surgeJob builds the high-priority, Kueue-managed placeholder Job that contends for the slot.
-func (r *SlotLeaseReconciler) surgeJob(lease *heterov1.SlotLease) *batchv1.Job {
+func (r *GPUAllocationReconciler) surgeJob(lease *heterov1.GPUAllocation) *batchv1.Job {
 	image := lease.Spec.SurgeJob.Image
 	if image == "" {
 		image = defaultSurgeImage
@@ -763,12 +821,12 @@ func (r *SlotLeaseReconciler) surgeJob(lease *heterov1.SlotLease) *batchv1.Job {
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:                           resource.MustParse("10m"),
 								corev1.ResourceMemory:                        resource.MustParse("16Mi"),
-								corev1.ResourceName(lease.Spec.SlotResource): resource.MustParse("1"),
+								corev1.ResourceName(lease.Spec.GPUResource): resource.MustParse("1"),
 							},
 							Limits: corev1.ResourceList{
 								corev1.ResourceCPU:                           resource.MustParse("50m"),
 								corev1.ResourceMemory:                        resource.MustParse("32Mi"),
-								corev1.ResourceName(lease.Spec.SlotResource): resource.MustParse("1"),
+								corev1.ResourceName(lease.Spec.GPUResource): resource.MustParse("1"),
 							},
 						},
 					}},
@@ -778,13 +836,13 @@ func (r *SlotLeaseReconciler) surgeJob(lease *heterov1.SlotLease) *batchv1.Job {
 	}
 }
 
-func surgeJobName(lease *heterov1.SlotLease) string { return lease.Name + surgeJobSuffix }
+func surgeJobName(lease *heterov1.GPUAllocation) string { return lease.Name + surgeJobSuffix }
 
 func newCondition(status metav1.ConditionStatus, reason, msg string) metav1.Condition {
 	return metav1.Condition{Type: ConditionSurgeReady, Status: status, Reason: reason, Message: msg}
 }
 
-func (r *SlotLeaseReconciler) now() time.Time {
+func (r *GPUAllocationReconciler) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
 	}
@@ -792,16 +850,16 @@ func (r *SlotLeaseReconciler) now() time.Time {
 }
 
 // SetupWithManager wires watches: the lease itself, its lease Deployment, and Jobs in its namespace.
-func (r *SlotLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &heterov1.SlotLease{}, ".spec.leaseDeployment", func(obj client.Object) []string {
-		return []string{obj.(*heterov1.SlotLease).Spec.LeaseDeployment}
+func (r *GPUAllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &heterov1.GPUAllocation{}, ".spec.leaseDeployment", func(obj client.Object) []string {
+		return []string{obj.(*heterov1.GPUAllocation).Spec.LeaseDeployment}
 	}); err != nil {
 		return err
 	}
 	wl := &unstructured.Unstructured{}
 	wl.SetGroupVersionKind(kueueWorkloadGVK)
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&heterov1.SlotLease{}).
+		For(&heterov1.GPUAllocation{}).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.leasesForDeployment)).
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(r.leasesForJob)).
 		Watches(wl, handler.EnqueueRequestsFromMapFunc(r.leasesForJob)).
@@ -809,8 +867,8 @@ func (r *SlotLeaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func (r *SlotLeaseReconciler) leasesForDeployment(ctx context.Context, obj client.Object) []reconcile.Request {
-	var leases heterov1.SlotLeaseList
+func (r *GPUAllocationReconciler) leasesForDeployment(ctx context.Context, obj client.Object) []reconcile.Request {
+	var leases heterov1.GPUAllocationList
 	if err := r.List(ctx, &leases, client.InNamespace(obj.GetNamespace()), client.MatchingFields{".spec.leaseDeployment": obj.GetName()}); err != nil {
 		return nil
 	}
@@ -822,8 +880,8 @@ func (r *SlotLeaseReconciler) leasesForDeployment(ctx context.Context, obj clien
 }
 
 // leasesForJob enqueues the lease that owns the surge Job, or every lease whose offline label matches.
-func (r *SlotLeaseReconciler) leasesForJob(ctx context.Context, obj client.Object) []reconcile.Request {
-	var leases heterov1.SlotLeaseList
+func (r *GPUAllocationReconciler) leasesForJob(ctx context.Context, obj client.Object) []reconcile.Request {
+	var leases heterov1.GPUAllocationList
 	if err := r.List(ctx, &leases, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}

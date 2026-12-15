@@ -1,5 +1,5 @@
-// Command controller runs the Slot-Bridge controller: it reconciles SlotLease objects,
-// letting Kueue decide online/offline preemption and translating that into remote slot switches.
+// Command controller runs the GPUAllocation reconciler: it reconciles GPUAllocation objects,
+// letting Kueue decide online/offline preemption and translating that into remote node switches.
 package main
 
 import (
@@ -79,13 +79,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&controller.SlotLeaseReconciler{
+	if err := (&controller.GPUAllocationReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		Remote:   remotenode.NewHTTPClient(),
 		Recorder: mgr.GetEventRecorderFor("slot-bridge-controller"),
 	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "SlotLease")
+		setupLog.Error(err, "unable to create controller", "controller", "GPUAllocation")
 		os.Exit(1)
 	}
 

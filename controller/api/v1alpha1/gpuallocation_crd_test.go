@@ -11,13 +11,13 @@ import (
 
 // The controller writes status with client.MergeFrom(orig), a JSON merge patch. In steady state
 // orig and new both serialize offlinePodsActive as 0, so the patch carries no diff for that key.
-// The CRD default is what makes GET return 0 before the first surge; without it the field is
-// absent on a freshly created/recreated lease. This test guards both CRD copies against
+// The CRD default is what makes GET return 0 before the first preemption; without it the field is
+// absent on a freshly created/recreated allocation. This test guards both CRD copies against
 // `controller-gen` regeneration losing the marker (and against the field becoming required,
 // which would reject status patches with `offlinePodsActive: Required value`).
-var slotLeaseCRDPaths = []string{
-	filepath.Join("..", "..", "config", "crd", "bases", "hetero.ai_slotleases.yaml"),
-	filepath.Join("..", "..", "..", "deploy", "crd", "hetero.ai_slotleases.yaml"),
+var gpuAllocationCRDPaths = []string{
+	filepath.Join("..", "..", "config", "crd", "bases", "hetero.ai_gpuallocations.yaml"),
+	filepath.Join("..", "..", "..", "deploy", "crd", "hetero.ai_gpuallocations.yaml"),
 }
 
 func crdMap(t *testing.T, value interface{}, at string) map[string]interface{} {
@@ -38,9 +38,9 @@ func crdKey(t *testing.T, m map[string]interface{}, key, at string) interface{} 
 	return value
 }
 
-func TestSlotLeaseCRDDefaultsOfflinePodsActiveToZero(t *testing.T) {
+func TestGPUAllocationCRDDefaultsOfflinePodsActiveToZero(t *testing.T) {
 	var generated []byte
-	for i, path := range slotLeaseCRDPaths {
+	for i, path := range gpuAllocationCRDPaths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)

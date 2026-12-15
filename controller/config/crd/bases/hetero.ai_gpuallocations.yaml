@@ -4,16 +4,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-  name: slotleases.hetero.ai
+  name: gpuallocations.hetero.ai
 spec:
   group: hetero.ai
   names:
-    kind: SlotLease
-    listKind: SlotLeaseList
-    plural: slotleases
+    kind: GPUAllocation
+    listKind: GPUAllocationList
+    plural: gpuallocations
     shortNames:
-    - slot
-    singular: slotlease
+    - gpualloc
+    singular: gpuallocation
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -32,7 +32,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: SlotLease binds one remote GPU slot to Kueue-managed online/offline
+        description: GPUAllocation binds one remote elastic GPU to Kueue-managed online/offline
           contention.
         properties:
           apiVersion:
@@ -53,15 +53,20 @@ spec:
           metadata:
             type: object
           spec:
-            description: SlotLeaseSpec defines the desired state of SlotLease.
+            description: GPUAllocationSpec defines the desired state of GPUAllocation.
             properties:
+              gpuResource:
+                description: |-
+                  gpuResource is the extended resource that represents one elastic GPU unit (e.g.
+                  "hetero.ai/elastic-gpu"). Its ClusterQueue nominal quota governs online/offline contention.
+                type: string
               leaseDeployment:
                 description: |-
                   leaseDeployment is the KEDA-scaled Deployment whose replica count signals online surge:
-                  replicas >= surgeReplicas means slot-1 must serve online traffic.
+                  replicas >= surgeReplicas means the elastic GPU must serve online traffic.
                 type: string
               node:
-                description: node describes the remote agent that owns the slot.
+                description: node describes the remote agent that owns the elastic GPU.
                 properties:
                   agentURL:
                     description: agentURL is the base URL of the remote agent (e.g.
@@ -97,18 +102,12 @@ spec:
                 type: object
               offlineJobLabel:
                 description: |-
-                  offlineJobLabel selects the Kueue-managed offline Jobs that occupy the slot when not surging
+                  offlineJobLabel selects the Kueue-managed offline Jobs that occupy the GPU when not serving online
                   (e.g. "hetero.ai/workload=offline-batch").
                 type: string
               queueName:
                 description: queueName is the Kueue LocalQueue both the offline Jobs
-                  and the surge Job are submitted to.
-                type: string
-              slotResource:
-                description: |-
-                  slotResource is the extended resource that represents the single elastic slot (e.g.
-                  "hetero.ai/gpu-slot"). Its ClusterQueue nominal quota must be 1 so that online and
-                  offline workloads actually contend for it.
+                  and the preemption placeholder Job are submitted to.
                 type: string
               surgeJob:
                 description: |-
@@ -118,7 +117,7 @@ spec:
                 properties:
                   gatewayURL:
                     description: gatewayURL is the gateway base URL used to register
-                      the slot when it comes online.
+                      and verify the node when it comes online.
                     type: string
                   image:
                     description: image is the container image for the lease-holder
@@ -135,18 +134,18 @@ spec:
                 minimum: 1
                 type: integer
             required:
+            - gpuResource
             - leaseDeployment
             - node
             - offlineJobLabel
             - queueName
-            - slotResource
             type: object
           status:
             description: |-
-              SlotLeaseStatus defines the observed state of SlotLease.
-              SlotLeaseStatus is written with a JSON merge patch, which leaves out every field at its zero
+              GPUAllocationStatus defines the observed state of GPUAllocation.
+              GPUAllocationStatus is written with a JSON merge patch, which leaves out every field at its zero
               value. A status field that is "required" in the CRD therefore rejects the patch whenever it is
-              zero (observed on the cluster: `driftCorrections: Required value` on a lease that had never
+              zero (observed on the cluster: `driftCorrections: Required value` on an allocation that had never
               drifted). Keep status fields optional.
             properties:
               agentReady:
@@ -211,18 +210,18 @@ spec:
               driftCorrections:
                 description: |-
                   driftCorrections counts times the controller read the agent or gateway back in a steady
-                  phase, found them out of step with the lease, and re-applied the desired state.
+                  phase, found them out of step with the allocation, and re-applied the desired state.
                 format: int64
                 type: integer
               lastReadyMs:
                 description: |-
-                  lastReadyMs is how long after the surge request the agent first reported that it can serve.
+                  lastReadyMs is how long after the scale-out request serving capacity first converged.
                   Unlike lastSwitchoverMs this includes engine load time. 0 means "not seen ready yet";
                   readyObservedAt is the authoritative marker.
                 format: int64
                 type: integer
               lastSwitchoverMs:
-                description: lastSwitchoverMs is the duration of the most recent surge-request-to-online
+                description: lastSwitchoverMs is the duration of the most recent preemption-request-to-online
                   transition.
                 format: int64
                 type: integer
@@ -244,21 +243,21 @@ spec:
               offlinePodsActive:
                 default: 0
                 description: |-
-                  offlinePodsActive is the number of offline pods that still held the slot at the last
-                  reconcile while the surge was waiting for them to exit. A suspended Job can leave its pod
-                  terminating for seconds, and until it is gone the slot is not free.
+                  offlinePodsActive is the number of offline pods that still held the GPU at the last
+                  reconcile while preemption was waiting for them to exit. A suspended Job can leave its pod
+                  terminating for seconds, and until it is gone the GPU is not free.
                   No omitempty: status is written with a JSON merge patch, so omitting the zero value made
-                  this field permanently unobservable on the CR (it must be readable as 0 when the slot is free).
-                  The CRD default keeps it observable even before the first surge: in steady state orig and
+                  this field permanently unobservable on the CR (it must be readable as 0 when the GPU is free).
+                  The CRD default keeps it observable even before the first preemption: in steady state orig and
                   new both serialize as 0, so the merge patch carries no diff and the API server's defaulting
                   is what makes GET return 0. Keep the field optional - a required status field breaks the
                   merge patch with `Required value` whenever it is zero.
                 type: integer
               phase:
-                description: phase is the current slot lifecycle state.
+                description: phase is the current GPU allocation lifecycle state.
                 enum:
                 - Offline
-                - Surging
+                - Preempting
                 - Online
                 - Draining
                 type: string
@@ -268,18 +267,18 @@ spec:
                 type: integer
               readyObservedAt:
                 description: |-
-                  readyObservedAt is when the agent was first seen ready (slot online and the upstream engine
-                  loaded) for the latest surge; unset until then.
+                  readyObservedAt is when the agent and all ready gateway replicas were first seen ready
+                  for the latest scale-out; unset until then.
                 format: date-time
+                type: string
+              surgeJobName:
+                description: surgeJobName is the name of the preemption placeholder Job when one exists.
                 type: string
               surgeJobUID:
                 description: surgeJobUID distinguishes the recorded Job from a later Job with the same name.
                 type: string
-              surgeJobName:
-                description: surgeJobName is the name of the surge Job when one exists.
-                type: string
               surgeRequestedAt:
-                description: surgeRequestedAt records when the current (or last) surge
+                description: surgeRequestedAt records when the current (or last) scale-out
                   was first observed.
                 format: date-time
                 type: string
