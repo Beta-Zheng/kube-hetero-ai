@@ -29,10 +29,8 @@ func (r *GPUAllocationReconciler) admitted(ctx context.Context, l *heterov1.GPUA
 	if job.UID == "" || string(job.UID) != l.Status.SurgeJobUID || !metav1.IsControlledBy(&job, l) || job.DeletionTimestamp != nil || job.Spec.Suspend == nil || *job.Spec.Suspend {
 		return false, nil
 	}
-	for _, c := range job.Status.Conditions {
-		if c.Status == "True" && (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) {
-			return false, nil
-		}
+	if jobFinished(&job) {
+		return false, nil
 	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(kueueWorkloadListGVK)

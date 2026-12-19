@@ -742,8 +742,16 @@ func (r *GPUAllocationReconciler) ensureSurgeJob(ctx context.Context, lease *het
 	return nil
 }
 
-// offlineJobStates splits the lease's offline Jobs into still-running and Kueue-suspended ones.
-// Completed or failed Jobs are ignored.
+// Pod counters can be nonzero between retries or while a parallel Job is unfinished.
+func jobFinished(job *batchv1.Job) bool {
+	for _, c := range job.Status.Conditions {
+		if c.Status == corev1.ConditionTrue && (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *heterov1.GPUAllocation) (pending, suspended []string, err error) {
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var jobs batchv1.JobList
@@ -751,7 +759,7 @@ func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *h
 		return nil, nil, fmt.Errorf("list offline jobs: %w", err)
 	}
 	for _, j := range jobs.Items {
-		if j.Status.Succeeded > 0 || j.Status.Failed > 0 {
+		if jobFinished(&j) {
 			continue
 		}
 		if j.Spec.Suspend != nil && *j.Spec.Suspend {

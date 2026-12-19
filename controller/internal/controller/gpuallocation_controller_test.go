@@ -642,27 +642,53 @@ func TestReconcileScaleDownDuringPreemptionCancelsSurge(t *testing.T) {
 	}
 }
 
-func TestReconcileIgnoresCompletedAndAlreadySuspendedOfflineJobs(t *testing.T) {
-	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-done", false), newOfflineJob("offline-idle", true))
-	// Mark offline-done as finished.
-	var done batchv1.Job
-	if err := h.kclient.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: "offline-done"}, &done); err != nil {
-		t.Fatal(err)
-	}
-	done.Status.Succeeded = 1
-	if err := h.kclient.Status().Update(context.Background(), &done); err != nil {
-		t.Fatal(err)
-	}
-
-	// 已完成的离线任务不阻止已准入的槽位切换。
-	for i := 0; i < 2; i++ {
-		if _, err := h.reconcile(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h.assertPhase(heterov1.AllocationPhaseOnline)
-	if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Verifying" {
-		t.Fatalf("condition = %+v", c)
+func TestReconcileOfflineJobTermination(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		succeeded, failed int32
+		condition         batchv1.JobConditionType
+		status            corev1.ConditionStatus
+		terminal          bool
+	}{
+		{"retry gap", 0, 1, "", "", false},
+		{"partial parallel completion", 1, 0, "", "", false},
+		{"failed false", 0, 1, batchv1.JobFailed, corev1.ConditionFalse, false},
+		{"complete unknown", 1, 0, batchv1.JobComplete, corev1.ConditionUnknown, false},
+		{"failure target", 0, 1, batchv1.JobFailureTarget, corev1.ConditionTrue, false},
+		{"success criteria met", 2, 0, batchv1.JobSuccessCriteriaMet, corev1.ConditionTrue, false},
+		{"completed", 2, 0, batchv1.JobComplete, corev1.ConditionTrue, true},
+		{"failed", 0, 1, batchv1.JobFailed, corev1.ConditionTrue, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// No active Pods: a retry or the next parallel Pod may still be scheduled.
+			job := newOfflineJob("offline", false)
+			n := int32(2)
+			job.Spec.Parallelism, job.Spec.Completions = &n, &n
+			job.Status.Succeeded, job.Status.Failed = tc.succeeded, tc.failed
+			if tc.condition != "" {
+				job.Status.Conditions = []batchv1.JobCondition{{Type: tc.condition, Status: tc.status}}
+			}
+			h := newHarness(t, newLease(), newDeployment(2), job, newOfflineJob("offline-idle", true))
+			for i := 0; i < 2; i++ {
+				if _, err := h.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.terminal {
+				h.assertPhase(heterov1.AllocationPhasePreempting)
+				if modes, regs := h.remote.calls(); len(modes) != 0 || regs != 0 {
+					t.Fatalf("premature activation: modes=%v registrations=%d", modes, regs)
+				}
+				h.kueuePreemptsOffline(job.Name)
+				if _, err := h.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.assertPhase(heterov1.AllocationPhaseOnline)
+			if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Verifying" {
+				t.Fatalf("condition = %+v", c)
+			}
+		})
 	}
 }
 

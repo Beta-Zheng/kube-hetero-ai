@@ -16,13 +16,15 @@ KEDA 缩 2 -> 1
   └─ Agent offline 拒绝新请求 -> 等待在途请求归零 -> 后台删除占位 Job 并清理 Workload
 ```
 
+控制器只将 `Complete=True` 或 `Failed=True` 视为 Job 终态。失败重试间隙和并行任务部分完成时，即使没有活跃 Pod，也要等待所有未结束的离线 Job 显式设置 `spec.suspend=true`。`FailureTarget` 和 `SuccessCriteriaMet` 不能替代终态条件。控制器单独统计匹配标签且未进入 Succeeded 或 Failed 的 Pod，包括正在删除的 Pod。
+
 控制器不改写离线 Job 的 `suspend`。控制器用当前占位 Job 的 UID 匹配同命名空间的唯一 Workload，检查队列、准入和撤销状态。失去准入时先请求 Agent 下线，再等待重新准入。控制器监听 Workload、Pod、Job 和扩缩容 Deployment 的变化。
 
 ## 升级和排空
 
 1. 先升级单进程 Agent，确认 `/health` 始终返回 200，正文包含 `slot_mode`、`ready` 和 `inflight_requests`。更新 Gateway 后再应用 Controller RBAC 和新控制器。
 2. 在线容量同时要求 `phase=Online` 和当前 generation 的 `SurgeReady=True`。控制器核对 Agent 就绪、Gateway 中的 NodeID 和地址、在线状态、健康状态及熔断状态。只完成注册时原因是 `Verifying`。地址不一致时重新注册，下次读回再确认。离线时该 Condition 表示期望的离线状态已达成。
-3. 缩容时 `Draining` 表示 Agent 已收到停止接流请求，控制器仍在等待 offline 与零在途请求的回读。删除 `GPUAllocation` 时，`hetero.ai/gpuallocation-cleanup` 使用相同的排空与清理流程。旧 Agent 缺少计数或 Agent 不可达时保留占位资源，先恢复 Agent 和网络，再等待重试。
+3. 缩容时 `Draining` 表示 Agent 已收到停止接流请求，控制器仍在等待回读确认 offline、ready=false 且在途计数存在并为零。删除 `GPUAllocation` 时，`hetero.ai/gpuallocation-cleanup` 使用相同的排空与清理流程。旧 Agent 缺少计数或 Agent 不可达时保留占位资源，先恢复 Agent 和网络，再等待重试。
 4. 计数覆盖经过该 Agent 的模拟和代理请求，持续至 ASGI 响应结束或取消清理。它无法证明绕过 Agent 的请求已停止、上游已卸载模型或显存已释放。共享真实 GPU 前还需验证引擎资源释放或独立隔离机制。
 
 `REQUIRES_CLUSTER` 使用隔离测试槽位验证未准入、准入撤销、长 SSE 缩容和带 Finalizer 删除。记录 Workload UID、Agent 在途数、Gateway 路由状态及占位 Job 删除时间。请求未结束时不得由控制器提前删除占位 Job。
@@ -60,4 +62,4 @@ controller-gen rbac:roleName=slot-bridge-controller-role paths="./internal/contr
 go vet ./... && go test ./...
 ```
 
-测试使用 controller-runtime 的 fake client，覆盖：稳态无副作用 → 创建 Kueue 托管的高优先级占位 Job → Kueue 挂起全部离线 Job 前不切换节点 → 切换 online 并记录切换耗时 → 缩容释放并删除占位 Job → 抢占中途取消 → 忽略已完成/已挂起的离线 Job → agent / gateway 调用失败不计数且保持 Preempting → 占位 Job 被误删后自愈 → 多副本 Gateway 收敛校验 → Deployment/Job 事件到 GPUAllocation 的 watch 映射。
+测试使用 controller-runtime 的 fake client，覆盖：稳态无副作用 → 创建 Kueue 托管的高优先级占位 Job → 等待未结束的离线 Job 挂起 → 切换 online 并记录切换耗时 → 缩容释放并删除占位 Job → 抢占中途取消 → 忽略已完成/已挂起的离线 Job → agent / gateway 调用失败不计数且保持 Preempting → 占位 Job 被误删后自愈 → 多副本 Gateway 收敛校验 → Deployment/Job 事件到 GPUAllocation 的 watch 映射。
