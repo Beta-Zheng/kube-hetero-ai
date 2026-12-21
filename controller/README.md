@@ -63,3 +63,26 @@ go vet ./... && go test ./...
 ```
 
 测试使用 controller-runtime 的 fake client，覆盖：稳态无副作用 → 创建 Kueue 托管的高优先级占位 Job → 等待未结束的离线 Job 挂起 → 切换 online 并记录切换耗时 → 缩容释放并删除占位 Job → 抢占中途取消 → 忽略已完成/已挂起的离线 Job → agent / gateway 调用失败不计数且保持 Preempting → 占位 Job 被误删后自愈 → 多副本 Gateway 收敛校验 → Deployment/Job 事件到 GPUAllocation 的 watch 映射。
+
+## 受管推理引擎
+
+默认不设置 `spec.node.deviceUUID`，原有外部引擎继续自行管理进程。以下配置只适用于 Linux 单机、单进程 Agent、独占 NVIDIA 整卡和单个本地推理模型。禁止把共享 GPU 的常驻后端或 MetaX 设备直接套入此模式。
+
+### 部署条件
+
+`REQUIRES_CLUSTER` 先更新 [GPUAllocation CRD](../deploy/crd/hetero.ai_gpuallocations.yaml) 和控制器，再新建受管 GPUAllocation。已有对象不能原地切换绑定。为每个设备指定唯一的 Agent 地址，令 `spec.node.agentURL` 和 `spec.node.registration.url` 相同。控制器在命名空间内检查重复 UUID，Agent 按设备加主机文件锁并核对指定的资源名。
+
+- 将实际整卡 UUID 同时写入 `spec.node.deviceUUID` 和 Agent 的 `ENGINE_GPU_UUID`。在节点执行 `nvidia-smi --query-gpu=uuid,memory.used --format=csv` 核对。Agent 需要访问相同的主机 PID 视图、设备和共享锁目录 `/run/lock`。使用独立可信节点，避免授予不可信容器主机进程访问权限。
+- 将 `ENGINE_ALLOCATION` 设为 `命名空间/GPUAllocation名称`。给控制器和 Agent 注入相同的 `ENGINE_CONTROL_TOKEN`，使用 Secret 管理。限制管理接口的网络访问，使用可信加密通道。控制请求携带消息签名和一次性版本，健康响应依赖传输通道的可信性。
+- Agent 配置 `AGENT_MODE=nvidia`、`DEFAULT_SLOT_MODE=offline`、`SERVED_MODELS` 单一模型名及 `UPSTREAM_VLLM_URL=http://127.0.0.1:8181`。示例端口须与实际引擎匹配。弹性 Agent 的 Service 不使用 `/ready`。
+- `ENGINE_ARGV` 为本地固定的 JSON 参数数组，例如 `["vllm","serve","/models/model","--served-model-name","model","--host","127.0.0.1","--port","8181"]`。Agent 直接启动子进程，设置 `CUDA_VISIBLE_DEVICES`，不接受远程传入命令。需另行提供兼容的引擎、模型、驱动和 nvidia-smi，仓库的轻量 Agent 镜像不包含这些依赖。
+- 实测设备空闲基线后配置 `ENGINE_IDLE_MAX_MIB`。加载前与释放时均需连续三次读到显存不超过上限且没有计算进程，间隔 0.5 秒。阶段超时 `ENGINE_TIMEOUT_SECONDS` 默认为 600 秒。终止只向受管进程组发送 SIGTERM。进程残留、采样失败或超时会阻止正常交接，需检查 Agent 日志和设备进程。
+- Kueue 扩展资源仍负责配额，离线任务必须由部署侧绑定同一物理设备。控制器不会自动为离线 Pod 注入 UUID。真实集群须验证设备映射、异常退出、抢占撤销和在途 SSE 排空。外部强制删除占位任务或撤销准入可能使配额提前失效。
+
+### 验证与观测
+
+`/health` 报告 `device_uuid`、`engine_phase`、`engine_used_mib`、`engine_idle_max_mib`。显存值是阶段采样，不能替代连续监控。GPUAllocation 状态保存 `observedDeviceUUID` 和 `enginePhase`。收到 Released 后，控制器检查显存读数、空闲上限、接流状态和在途数。Idle 仅表示 Agent 初始状态。
+
+Prometheus 直方图 `agent_engine_stage_seconds` 按 `stage=loading|warming|releasing` 与 `result=success|error` 区分。加载含设备空闲等待、进程启动和模型可用检查，预热含一次实际推理和 GPU 进程组校验，释放含进程退出与连续显存采样。请求排空发生在释放计时之前。
+
+本地运行 `make test-unit` 和 `make test-race`。控制器测试模拟 Kueue 和 Agent 状态，Python 测试用 CPU 子进程模拟推理接口，另行注入显存和进程组样本。测试不代表真机显存已经释放。

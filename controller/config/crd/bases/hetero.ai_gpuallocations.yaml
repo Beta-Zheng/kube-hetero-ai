@@ -66,8 +66,14 @@ spec:
                   replicas >= surgeReplicas means the elastic GPU must serve online traffic.
                 type: string
               node:
+                x-kubernetes-validations:
+                - rule: "has(self.deviceUUID) == has(oldSelf.deviceUUID) && (!has(self.deviceUUID) || (self.deviceUUID == oldSelf.deviceUUID && self.agentURL == oldSelf.agentURL && self.registration.url == self.agentURL))"
+                  message: managed device and agent binding is immutable
                 description: node describes the remote agent that owns the elastic GPU.
                 properties:
+                  deviceUUID:
+                    type: string
+                    pattern: '^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
                   agentURL:
                     description: agentURL is the base URL of the remote agent (e.g.
                       "http://c500-slot1:8000").
@@ -230,6 +236,10 @@ spec:
                   by the controller.
                 format: int64
                 type: integer
+              enginePhase:
+                type: string
+              observedDeviceUUID:
+                type: string
               observedSlotMode:
                 description: observedSlotMode and agentReady are the last state read
                   back from the agent.

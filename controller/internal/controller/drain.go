@@ -14,7 +14,7 @@ import (
 
 func drainCondition(err error) metav1.Condition {
 	if errors.Is(err, errDraining) {
-		return newCondition(metav1.ConditionFalse, "Draining", "waiting for Agent to confirm zero in-flight requests")
+		return newCondition(metav1.ConditionFalse, "Draining", "waiting for request drain and any managed GPU release")
 	}
 	return newCondition(metav1.ConditionFalse, "DrainFailed", err.Error())
 }
@@ -28,19 +28,22 @@ func recordDrainStatus(lease *heterov1.GPUAllocation, err error) {
 // endSurge drains the backend and withdraws the surge so Kueue can re-admit offline workloads.
 func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.GPUAllocation) error {
 	defer measureStage("drain_step")()
-	if err := r.setAgentMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline); err != nil {
+	if err := r.setAgentMode(ctx, lease, remotenode.ModeOffline); err != nil {
 		return fmt.Errorf("disable new inference requests: %w", err)
 	}
 	lease.Status.Phase = heterov1.AllocationPhaseDraining
 	lease.Status.AgentReady = nil
 	lease.Status.ObservedSlotMode = ""
-	state, err := r.readAgent(ctx, lease.Spec.Node.AgentURL)
+	state, err := r.engineState(ctx, lease)
 	if err != nil {
 		return err
 	}
 	lease.Status.ObservedSlotMode = state.SlotMode
 	lease.Status.AgentReady = &state.Ready
 	if state.SlotMode != remotenode.ModeOffline || state.Ready || state.Inflight == nil || *state.Inflight != 0 {
+		return errDraining
+	}
+	if lease.Spec.Node.DeviceUUID != "" && state.Phase != "Released" {
 		return errDraining
 	}
 	if err := r.deleteSurge(ctx, lease); err != nil {

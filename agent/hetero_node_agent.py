@@ -294,7 +294,8 @@ class NvidiaCollector(BaseHardwareCollector):
         """采集 NVIDIA GPU 遥测；全程失败时回退到 MockCollector。"""
         if self._nvml is not None:
             try:
-                handle = self._nvml.nvmlDeviceGetHandleByIndex(0)
+                handle = (self._nvml.nvmlDeviceGetHandleByUUID(engine.device)
+                          if engine else self._nvml.nvmlDeviceGetHandleByIndex(0))
                 # NVML 返回百分比 / 毫瓦，这里统一换算为比率与瓦特。
                 util = self._nvml.nvmlDeviceGetUtilizationRates(handle).gpu / 100.0
                 mem = self._nvml.nvmlDeviceGetMemoryInfo(handle)
@@ -310,6 +311,7 @@ class NvidiaCollector(BaseHardwareCollector):
             out = subprocess.check_output(
                 [
                     "nvidia-smi",
+                    *(["-i", engine.device] if engine else []),
                     "--query-gpu=utilization.gpu,memory.used,memory.total,power.draw",
                     "--format=csv,noheader,nounits",
                 ],
@@ -446,6 +448,15 @@ VLLM_TPOT = Histogram(
 # 进程级单例：配置在导入时读取；运行状态以配置为初值，并按预置模型
 # 初始化每个模型的运行请求数为 0。
 cfg = AgentConfig()
+engine = None
+if os.getenv("ENGINE_GPU_UUID"):
+    import hmac
+    import secrets
+    if __package__:
+        from .managed_engine import ManagedEngine
+    else:
+        from managed_engine import ManagedEngine
+    engine = ManagedEngine(cfg)
 state = SlotRuntimeState(
     slot_mode=cfg.default_slot_mode,
     sim_rtt_ms=cfg.sim_rtt_ms,
@@ -641,8 +652,12 @@ async def _refresh_upstream_state() -> bool:
         if m_resp.status_code == 200:
             models = [d.get("id") for d in m_resp.json().get("data", []) if d.get("id")]
             # 仅在上游确实返回模型时才覆盖，避免空列表误清空本地服务列表。
+            if engine:
+                return engine.model in models
             if models:
                 cfg.served_models = models
+        elif engine:
+            return False
         return True
     except Exception as exc:
         # 网络抖动等异常一律视为上游不可用，并记录告警便于排查。
@@ -664,6 +679,8 @@ async def _hardware_poll_loop() -> None:
 async def lifespan(_: FastAPI):
     """FastAPI 生命周期钩子：启动时准备代理客户端、初始化指标并启动后台采样，关闭时释放资源。"""
     global upstream_client
+    if engine:
+        engine.acquire()
     if cfg.upstream_vllm_url:
         upstream_client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0))
     refresh_metrics()
@@ -673,6 +690,8 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        if engine:
+            await engine.close()
         if poll_task is not None:
             poll_task.cancel()
             try:
@@ -698,7 +717,7 @@ class InferenceDrain:
         if scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
             return await self.app(scope, receive, send)
         # 同一事件循环内检查模式与引擎就绪状态并占用名额，中间不能 await。
-        if state.slot_mode != "online":
+        if state.slot_mode != "online" or (engine and engine.snapshot()["engine_phase"] != "Ready"):
             response = JSONResponse({"detail": f"inference unavailable: {state.slot_mode}"}, status_code=503)
             return await response(scope, receive, send)
         if state.injected_error_code is not None:
@@ -807,6 +826,8 @@ def _synthesize_tokens(model: str, count: int) -> List[str]:
 
 async def _serving_status() -> Tuple[bool, str]:
     """Whether this agent currently serves inference, and why not if it does not."""
+    if engine and engine.snapshot()["engine_phase"] != "Ready":
+        return False, "engine not ready"
     if state.slot_mode != "online":
         return False, f"inference unavailable: {state.slot_mode}"
     if state.injected_error_code is not None:
@@ -844,6 +865,8 @@ async def health() -> JSONResponse:
             name: cfg.deployments[name] for name in cfg.served_models if name in cfg.deployments
         },
     }
+    if engine:
+        body.update(engine.snapshot())
     if reason:
         body["not_ready_reason"] = reason
     return JSONResponse(body)
@@ -870,7 +893,8 @@ async def metrics() -> Response:
     ``CONTENT_TYPE_LATEST`` 保证返回正确的文本格式 Content-Type。
     """
     await refresh_metrics_async()
-    if cfg.upstream_vllm_url:
+    # 引擎停止或加载时仍需抓取本地阶段耗时。
+    if cfg.upstream_vllm_url and (not engine or engine.snapshot()["engine_phase"] == "Ready"):
         # 网关并行请求 /health 和 /metrics，只有后者触发上游指标抓取。
         if upstream_client is None:
             raise HTTPException(status_code=503, detail="upstream client unavailable")
@@ -937,6 +961,23 @@ async def get_slot_state() -> Dict[str, Any]:
     }
 
 
+@app.post("/admin/engine")
+async def reconcile_engine(request: Request):
+    if engine is None:
+        raise HTTPException(409, "unmanaged agent")
+    raw = await request.body()
+    signature = hmac.digest(engine.token.encode(), raw, "sha256").hex()
+    if not secrets.compare_digest(request.headers.get("x-engine-signature", ""), signature):
+        raise HTTPException(403, "invalid engine signature")
+    body = await request.json()
+    if (body.get("device_uuid") != engine.device or body.get("allocation") != engine.owner
+            or body.get("revision") != engine.revision or body.get("mode") not in ("online", "offline")):
+        raise HTTPException(409, "invalid engine binding or stale command")
+    engine.revision = secrets.token_hex(16)
+    engine.request(body["mode"] == "online", state)
+    return engine.snapshot()
+
+
 @app.post("/admin/slot_state")
 async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
     """更新接流模式和模拟参数，不启动或卸载上游模型。
@@ -945,6 +986,8 @@ async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
     保证并发请求看到一致的状态组合而非半更新状态；返回更新后的完整快照。
     """
     async with state._lock:
+        if engine and patch.slot_mode is not None:
+            raise HTTPException(409, "managed mode requires signed engine request")
         if patch.slot_mode is not None:
             prev_mode = state.slot_mode
             state.slot_mode = patch.slot_mode

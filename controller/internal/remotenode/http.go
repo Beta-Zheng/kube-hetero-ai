@@ -5,10 +5,14 @@ package remotenode
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -21,12 +25,21 @@ const (
 	ModeOffline = "offline"
 )
 
-// SlotState is what the agent reports about the backend right now, as opposed to what the control
-// plane last asked for. Ready means it can serve: backend online and the upstream engine loaded.
+// Missing device evidence must remain distinct from an explicit zero reading.
+type EngineState struct {
+	UsedMiB    *int64 `json:"engine_used_mib"`
+	IdleMaxMiB *int64 `json:"engine_idle_max_mib"`
+	DeviceUUID string `json:"device_uuid"`
+	Allocation string `json:"allocation"`
+	Phase      string `json:"engine_phase"`
+	Revision   string `json:"engine_revision"`
+}
 type SlotState struct {
-	Inflight *int
-	SlotMode string
-	Ready    bool
+	EngineState
+	ReadyReported bool
+	Inflight      *int
+	SlotMode      string
+	Ready         bool
 }
 
 // RemoteNode abstracts the agent and gateway control calls so the reconciler can be tested offline.
@@ -61,6 +74,7 @@ func (h *HTTPClient) RegisterNode(ctx context.Context, gatewayURL string, reg he
 // healthBody is the part of the agent /health body the control plane decides on. /health is
 // liveness and answers 200 for an offline backend, so the state has to come from the body.
 type healthBody struct {
+	EngineState
 	Inflight *int   `json:"inflight_requests"`
 	SlotMode string `json:"slot_mode"`
 	Ready    *bool  `json:"ready"`
@@ -76,7 +90,7 @@ func (h *HTTPClient) GetSlotState(ctx context.Context, agentURL string) (SlotSta
 	if body.Ready == nil {
 		ready = body.SlotMode == ModeOnline
 	}
-	return SlotState{SlotMode: body.SlotMode, Ready: ready, Inflight: body.Inflight}, nil
+	return SlotState{EngineState: body.EngineState, ReadyReported: body.Ready != nil, SlotMode: body.SlotMode, Ready: ready, Inflight: body.Inflight}, nil
 }
 
 func (h *HTTPClient) NodeRegistered(ctx context.Context, gatewayURL, nodeID string) (bool, error) {
@@ -125,6 +139,17 @@ func (h *HTTPClient) getJSON(ctx context.Context, target string, out any) error 
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
+type EngineCommand struct {
+	DeviceUUID string `json:"device_uuid"`
+	Allocation string `json:"allocation"`
+	Revision   string `json:"revision"`
+	Mode       string `json:"mode"`
+}
+
+func (h *HTTPClient) SetEngine(ctx context.Context, url string, cmd EngineCommand) error {
+	return h.postJSON(ctx, url+"/admin/engine", cmd)
+}
+
 func (h *HTTPClient) postJSON(ctx context.Context, target string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -135,6 +160,15 @@ func (h *HTTPClient) postJSON(ctx context.Context, target string, payload any) e
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if _, ok := payload.(EngineCommand); ok {
+		token := os.Getenv("ENGINE_CONTROL_TOKEN")
+		if token == "" {
+			return fmt.Errorf("missing ENGINE_CONTROL_TOKEN")
+		}
+		mac := hmac.New(sha256.New, []byte(token))
+		mac.Write(raw)
+		req.Header.Set("X-Engine-Signature", hex.EncodeToString(mac.Sum(nil)))
+	}
 	resp, err := h.client.Do(req)
 	if err != nil {
 		return err

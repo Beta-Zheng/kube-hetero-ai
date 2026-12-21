@@ -14,6 +14,14 @@ import (
 
 // beginSurge creates the high-priority surge Job so Kueue preempts offline workloads, then moves to Preempting.
 func (r *GPUAllocationReconciler) beginSurge(ctx context.Context, lease *heterov1.GPUAllocation) (ctrl.Result, metav1.Condition, error) {
+	if lease.Spec.Node.DeviceUUID != "" {
+		if err := r.checkDevice(ctx, lease); err != nil {
+			return ctrl.Result{}, newCondition(metav1.ConditionFalse, "DeviceConflict", err.Error()), err
+		}
+		if _, err := r.engineState(ctx, lease); err != nil {
+			return ctrl.Result{}, newCondition(metav1.ConditionFalse, "DeviceMismatch", err.Error()), err
+		}
+	}
 	if err := r.ensureSurgeJob(ctx, lease); err != nil {
 		return ctrl.Result{}, metav1.Condition{}, err
 	}
@@ -40,6 +48,9 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 	lease.Status.OfflineJobsSuspended = suspended
 	lease.Status.OfflinePodsActive = 0
 	if len(pending) > 0 {
+		if err := r.stopUnadmittedEngine(ctx, lease); err != nil {
+			return ctrl.Result{}, metav1.Condition{}, err
+		}
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting},
 			newCondition(metav1.ConditionFalse, "Preempting", "waiting for Kueue to suspend "+strings.Join(pending, ",")),
 			nil
@@ -54,6 +65,9 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 	}
 	lease.Status.OfflinePodsActive = active
 	if active > 0 {
+		if err := r.stopUnadmittedEngine(ctx, lease); err != nil {
+			return ctrl.Result{}, metav1.Condition{}, err
+		}
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting},
 			newCondition(metav1.ConditionFalse, "Preempting", fmt.Sprintf("waiting for %d offline pod(s) to terminate", active)),
 			nil
@@ -66,13 +80,27 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 	if !admitted {
 		// 上一次切换可能在远端成功后写回失败。
 		observed, readErr := r.readAgent(ctx, lease.Spec.Node.AgentURL)
-		if readErr == nil && observed.SlotMode == remotenode.ModeOnline {
-			readErr = r.setAgentMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline)
+		if readErr == nil && (observed.SlotMode == remotenode.ModeOnline || lease.Spec.Node.DeviceUUID != "" && observed.Phase != "Idle" && observed.Phase != "Released") {
+			readErr = r.setAgentMode(ctx, lease, remotenode.ModeOffline)
 		}
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "PendingAdmission", "waiting for the current Kueue Workload"), readErr
 	}
-	if err := r.setAgentMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOnline); err != nil {
+	if lease.Spec.Node.DeviceUUID != "" {
+		if err := r.checkDevice(ctx, lease); err != nil {
+			return ctrl.Result{}, newCondition(metav1.ConditionFalse, "DeviceConflict", err.Error()), err
+		}
+	}
+	if err := r.setAgentMode(ctx, lease, remotenode.ModeOnline); err != nil {
 		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("enable online inference: %w", err)
+	}
+	if lease.Spec.Node.DeviceUUID != "" {
+		state, err := r.engineState(ctx, lease)
+		if err != nil {
+			return ctrl.Result{}, newCondition(metav1.ConditionFalse, "EngineReadFailed", err.Error()), err
+		}
+		if state.Phase != "Ready" || !state.Ready || state.SlotMode != remotenode.ModeOnline {
+			return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "EnginePending", "waiting for model load and warmup: "+state.Phase), nil
+		}
 	}
 	targets, _, err := r.gatewayTargets(ctx, lease)
 	if err != nil {

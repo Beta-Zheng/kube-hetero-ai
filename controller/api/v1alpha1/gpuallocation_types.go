@@ -41,7 +41,11 @@ type GPUAllocationSpec struct {
 }
 
 // AllocationNode identifies the remote hetero-node-agent endpoint and how the gateway should route to it.
+// +kubebuilder:validation:XValidation:rule="has(self.deviceUUID) == has(oldSelf.deviceUUID) && (!has(self.deviceUUID) || (self.deviceUUID == oldSelf.deviceUUID && self.agentURL == oldSelf.agentURL && self.registration.url == self.agentURL))",message="managed device and agent binding is immutable"
 type AllocationNode struct {
+	// DeviceUUID opts into exclusive managed engine handoff.
+	// +kubebuilder:validation:Pattern="^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+	DeviceUUID string `json:"deviceUUID,omitempty"`
 	// agentURL is the base URL of the remote agent (e.g. "http://c500-slot1:8000").
 	AgentURL string `json:"agentURL"`
 
@@ -90,6 +94,8 @@ const (
 // zero (observed on the cluster: `driftCorrections: Required value` on an allocation that had never
 // drifted). Keep status fields optional.
 type GPUAllocationStatus struct {
+	EnginePhase        string `json:"enginePhase,omitempty"`
+	ObservedDeviceUUID string `json:"observedDeviceUUID,omitempty"`
 	// phase is the current GPU allocation lifecycle state.
 	Phase AllocationPhase `json:"phase"`
 

@@ -2,6 +2,9 @@ package remotenode
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -57,9 +60,9 @@ func TestHTTPClientReadsSlotStateFromHealthBody(t *testing.T) {
 		want      SlotState
 		wantReady bool
 	}{
-		{"offline backend is a 200 with ready=false", `{"status":"ok","slot_mode":"offline","ready":false}`, SlotState{SlotMode: "offline", Ready: false}, true},
-		{"online but engine loading", `{"status":"ok","slot_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`, SlotState{SlotMode: "online", Ready: false}, true},
-		{"online and ready", `{"status":"ok","slot_mode":"online","ready":true}`, SlotState{SlotMode: "online", Ready: true}, true},
+		{"offline backend is a 200 with ready=false", `{"status":"ok","slot_mode":"offline","ready":false}`, SlotState{SlotMode: "offline", Ready: false, ReadyReported: true}, true},
+		{"online but engine loading", `{"status":"ok","slot_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`, SlotState{SlotMode: "online", Ready: false, ReadyReported: true}, true},
+		{"online and ready", `{"status":"ok","slot_mode":"online","ready":true}`, SlotState{SlotMode: "online", Ready: true, ReadyReported: true}, true},
 		{"legacy agent without ready field", `{"status":"ok","slot_mode":"online"}`, SlotState{SlotMode: "online", Ready: true}, true},
 	}
 	for _, tc := range cases {
@@ -145,5 +148,24 @@ func TestHTTPClientHonoursContextCancel(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatalf("canceled call did not return")
+	}
+}
+
+func TestManagedEngineSignature(t *testing.T) {
+	t.Setenv("ENGINE_CONTROL_TOKEN", "test")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		mac := hmac.New(sha256.New, []byte("test"))
+		mac.Write(raw)
+		if r.URL.Path != "/admin/engine" || r.Header.Get("X-Engine-Signature") != hex.EncodeToString(mac.Sum(nil)) {
+			t.Error("invalid engine command")
+		}
+	}))
+	defer srv.Close()
+	if err := NewHTTPClient().SetEngine(context.Background(), srv.URL, EngineCommand{Mode: "offline"}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -112,6 +112,21 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 	// observable via its own event and condition, but never increments driftCorrections.
 	var cleanupNotes []string
 	var corrected []string
+	observed, err := r.engineState(ctx, lease)
+	if lease.Spec.Node.DeviceUUID != "" {
+		state := observed
+		if err != nil {
+			return res, newCondition(metav1.ConditionFalse, "EngineReadFailed", err.Error()), err
+		}
+		if want == remotenode.ModeOffline && (state.SlotMode != "offline" || state.Ready || state.Inflight == nil || *state.Inflight != 0 || (state.Phase != "Idle" && state.Phase != "Released")) {
+			lease.Status.Phase = heterov1.AllocationPhaseDraining
+			return ctrl.Result{RequeueAfter: requeueWhilePreempting}, drainCondition(errDraining), nil
+		}
+		if want == remotenode.ModeOnline && (state.Phase != "Ready" || state.SlotMode != "online") {
+			lease.Status.Phase = heterov1.AllocationPhasePreempting
+			return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "EnginePending", "recheck admission before restarting engine"), nil
+		}
+	}
 	if want == remotenode.ModeOffline {
 		n, err := r.enforceOfflineInvariants(ctx, lease)
 		if err != nil {
@@ -122,7 +137,6 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 		}
 	}
 
-	observed, err := r.readAgent(ctx, lease.Spec.Node.AgentURL)
 	if err != nil {
 		return res, newCondition(metav1.ConditionFalse, "AgentUnreachable", err.Error()), nil
 	}
@@ -130,8 +144,8 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 	ready := observed.Ready
 	lease.Status.AgentReady = &ready
 
-	if observed.SlotMode != want {
-		if err := r.setAgentMode(ctx, lease.Spec.Node.AgentURL, want); err != nil {
+	if observed.SlotMode != want && lease.Spec.Node.DeviceUUID == "" {
+		if err := r.setAgentMode(ctx, lease, want); err != nil {
 			return res, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("re-apply serving mode %s: %w", want, err)
 		}
 		corrected = append(corrected, fmt.Sprintf("agent reported slot_mode=%s, re-applied %s", observed.SlotMode, want))

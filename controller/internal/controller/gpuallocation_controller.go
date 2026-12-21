@@ -170,7 +170,7 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		var admitted bool
 		admitted, err = r.admitted(ctx, &lease)
 		if err == nil && !admitted {
-			err = r.setAgentMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline)
+			err = r.setAgentMode(ctx, &lease, remotenode.ModeOffline)
 			cond = newCondition(metav1.ConditionFalse, "AdmissionLost", "stop routing until Kueue admits the current job")
 			if err == nil {
 				lease.Status.Phase = heterov1.AllocationPhasePreempting

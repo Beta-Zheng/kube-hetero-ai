@@ -46,7 +46,7 @@ jobs:
         run: make test-race
 
       - name: Run Python unit tests
-        run: pytest -v agent/test_hetero_node_agent.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py
+        run: pytest -v agent/test_hetero_node_agent.py agent/test_managed_engine.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py
 
       - name: Verify archived benchmark results
         run: python benchmark/verify_results.py
