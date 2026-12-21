@@ -19,6 +19,7 @@ import (
 
 // SetupWithManager wires watches: the lease itself, its lease Deployment, and Jobs in its namespace.
 func (r *GPUAllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.AllocationReader = mgr.GetAPIReader()
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &heterov1.GPUAllocation{}, ".spec.leaseDeployment", func(obj client.Object) []string {
 		return []string{obj.(*heterov1.GPUAllocation).Spec.LeaseDeployment}
 	}); err != nil {

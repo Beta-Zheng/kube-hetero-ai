@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -8,7 +9,44 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+type staleAllocationCache struct {
+	client.Client
+	previous *heterov1.GPUAllocation
+}
+
+func (c staleAllocationCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if alloc, ok := obj.(*heterov1.GPUAllocation); ok {
+		c.previous.DeepCopyInto(alloc)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestStalePreemptingCacheDoesNotRepeatSwitch(t *testing.T) {
+	h := newHarness(t, newLease(), newDeployment(2))
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	stale := h.lease().DeepCopy()
+	h.clock = h.clock.Add(time.Second)
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	h.assertPhase(heterov1.AllocationPhaseOnline)
+	r := h.reconciler()
+	r.AllocationReader = r.Client
+	r.Client = staleAllocationCache{Client: r.Client, previous: stale}
+	h.clock = h.clock.Add(time.Second)
+	if _, err := r.Reconcile(context.Background(), h.req); err != nil {
+		t.Fatal(err)
+	}
+	if modes, regs := h.remote.calls(); len(modes) != 1 || regs != 1 || h.lease().Status.LastSwitchoverMs != 1000 {
+		t.Fatalf("replayed switch: modes=%v registrations=%d status=%+v", modes, regs, h.lease().Status)
+	}
+}
 
 func TestPersistedTransitionTiming(t *testing.T) {
 	read := func(stage string) (uint64, float64) {

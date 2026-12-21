@@ -65,6 +65,10 @@ type GPUAllocationReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
+	// 同一资源的下一次调谐可能先于缓存刷新，旧阶段会重复触发上线和计时。
+	// 只对主资源直读，关联资源查询仍使用缓存和字段索引。
+	AllocationReader client.Reader
+
 	// Remote performs the agent and gateway side effects of a transition.
 	Remote remotenode.RemoteNode
 
@@ -99,7 +103,11 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	logger := log.FromContext(ctx)
 
 	var lease heterov1.GPUAllocation
-	if err := r.Get(ctx, req.NamespacedName, &lease); err != nil {
+	reader := r.AllocationReader
+	if reader == nil {
+		reader = r.Client
+	}
+	if err := reader.Get(ctx, req.NamespacedName, &lease); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if lease.DeletionTimestamp != nil {
