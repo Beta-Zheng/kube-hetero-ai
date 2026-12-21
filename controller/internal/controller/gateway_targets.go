@@ -69,6 +69,7 @@ func parseGatewayServiceURL(rawURL, defaultNamespace string) (scheme, serviceNam
 // 当 EndpointSlice 不存在（例如单测或外部直连地址）时，回退到原始 GatewayURL。
 // 当 EndpointSlice 存在但无任何就绪端点时，返回空切片（fromEndpoints=true），避免误判为就绪。
 func (r *GPUAllocationReconciler) gatewayTargets(ctx context.Context, alloc *heterov1.GPUAllocation) ([]string, bool, error) {
+	defer measureStage("gateway_discovery")()
 	rawURL := strings.TrimRight(strings.TrimSpace(alloc.Spec.SurgeJob.GatewayURL), "/")
 	scheme, svcName, ns, fallbackPort, isService := parseGatewayServiceURL(rawURL, alloc.Namespace)
 	if !isService {
@@ -141,6 +142,7 @@ func endpointReady(cond discoveryv1.EndpointConditions) bool {
 }
 
 func (r *GPUAllocationReconciler) registerAcrossGateways(ctx context.Context, targets []string, reg heterov1.NodeRegistration) error {
+	defer measureStage("gateway_register")()
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -162,6 +164,7 @@ func (r *GPUAllocationReconciler) registerAcrossGateways(ctx context.Context, ta
 }
 
 func (r *GPUAllocationReconciler) inspectGateways(ctx context.Context, targets []string, reg heterov1.NodeRegistration) gatewayReplicaSummary {
+	defer measureStage("gateway_check")()
 	summary := gatewayReplicaSummary{ready: len(targets)}
 	var (
 		wg sync.WaitGroup

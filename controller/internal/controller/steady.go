@@ -180,7 +180,6 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 			if start := lease.Status.SurgeRequestedAt; start != nil {
 				lease.Status.LastReadyMs = now.Sub(start.Time).Milliseconds()
 			}
-			gatewayConvergenceGauge.WithLabelValues(lease.Name).Set(float64(lease.Status.LastReadyMs))
 
 		}
 	} else {

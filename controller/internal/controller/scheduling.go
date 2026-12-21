@@ -40,6 +40,7 @@ var (
 // differs) preserves child pods on Kubernetes >= 1.30. Observed on the cluster: the surge pod kept
 // Running after its Job was deleted and held one hetero.ai/elastic-gpu of node capacity.
 func (r *GPUAllocationReconciler) deleteSurge(ctx context.Context, lease *heterov1.GPUAllocation) error {
+	defer measureStage("cleanup")()
 	name := surgeJobName(lease)
 	var job batchv1.Job
 	jobUID := lease.Status.SurgeJobUID
@@ -116,6 +117,7 @@ func (r *GPUAllocationReconciler) listAndDeleteSurgeWorkloads(ctx context.Contex
 
 // ensureSurgeJob creates the surge Job if it does not exist yet.
 func (r *GPUAllocationReconciler) ensureSurgeJob(ctx context.Context, lease *heterov1.GPUAllocation) error {
+	defer measureStage("ensure_job")()
 	var existing batchv1.Job
 	err := r.Get(ctx, types.NamespacedName{Namespace: lease.Namespace, Name: surgeJobName(lease)}, &existing)
 	if err == nil {
@@ -152,6 +154,7 @@ func jobFinished(job *batchv1.Job) bool {
 }
 
 func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *heterov1.GPUAllocation) (pending, suspended []string, err error) {
+	defer measureStage("offline_jobs")()
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var jobs batchv1.JobList
 	if err := r.List(ctx, &jobs, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
@@ -174,6 +177,7 @@ func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *h
 // through terminated: one with a deletionTimestamp is still on the node, still holding the slot,
 // until the kubelet confirms it is gone.
 func (r *GPUAllocationReconciler) offlinePodsActive(ctx context.Context, lease *heterov1.GPUAllocation) (int, error) {
+	defer measureStage("offline_pods")()
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {

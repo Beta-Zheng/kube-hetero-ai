@@ -95,6 +95,7 @@ type GPUAllocationReconciler struct {
 // agent to online and registers the slot in the gateway. Releasing the surge deletes the surge
 // Job and its Workload; Kueue then re-admits the offline workload on its own.
 func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	defer measureStage("reconcile")()
 	logger := log.FromContext(ctx)
 
 	var lease heterov1.GPUAllocation
@@ -206,6 +207,7 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			err = statusErr
 		}
 	} else {
+		observeTransitions(orig, &lease)
 		// Export only what has been persisted, so metrics can never run ahead of status.
 		if lease.Status.Phase == heterov1.AllocationPhaseOnline && cond.Status == metav1.ConditionTrue {
 			onlineSlotsGauge.WithLabelValues(lease.Name).Set(2)

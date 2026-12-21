@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
 )
 
 var (
@@ -46,6 +50,7 @@ var (
 
 func init() {
 	metrics.Registry.MustRegister(
+		stageDuration,
 		onlineSlotsGauge,
 		preemptionsGauge,
 		driftCorrectionsGauge,
@@ -55,4 +60,32 @@ func init() {
 		gatewayReplicasRoutableGauge,
 		gatewayConvergenceGauge,
 	)
+}
+
+// Call stages include retries as separate samples. Transition stages span reconciles.
+var stageDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "hetero_controller_stage_duration_seconds",
+	Help:    "Controller wall time by call or persisted transition. Nested stages overlap.",
+	Buckets: prometheus.ExponentialBuckets(0.000001, 2, 31),
+}, []string{"stage"})
+
+func measureStage(stage string) func() {
+	observer := stageDuration.WithLabelValues(stage)
+	started := time.Now()
+	return func() { observer.Observe(time.Since(started).Seconds()) }
+}
+
+// A failed patch can be retried. Only record a transition after the status write succeeds.
+func observeTransitions(before, after *heterov1.GPUAllocation) {
+	prev, next := before.Status, after.Status
+	if next.SurgeRequestedAt == nil {
+		return
+	}
+	if next.Preemptions > prev.Preemptions && next.LastSwitchoverMs >= 0 {
+		stageDuration.WithLabelValues("surge_to_online").Observe(float64(next.LastSwitchoverMs) / 1000)
+	}
+	if prev.ReadyObservedAt == nil && next.ReadyObservedAt != nil && next.LastReadyMs >= 0 {
+		gatewayConvergenceGauge.WithLabelValues(after.Name).Set(float64(next.LastReadyMs))
+		stageDuration.WithLabelValues("surge_to_ready").Observe(float64(next.LastReadyMs) / 1000)
+	}
 }
