@@ -3,25 +3,16 @@ package proxy
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"log"
-	"math"
-	"net"
-	"net/http"
-	"strconv"
-	"strings"
-	"time"
-	"unicode/utf8"
-
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
 	"github.com/charm/kube-hetero-ai/gateway/internal/meter"
 	"github.com/charm/kube-hetero-ai/gateway/internal/router"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"log"
+	"net/http"
+	"strings"
+	"time"
 )
 
 var (
@@ -120,19 +111,6 @@ func NewHandler(cfg config.Config, reg *router.DiscoveryRegistry, sc *router.Sco
 	}
 }
 
-// 网关只解析路由和预扣所需的字段，转发时保留未知字段。
-type parsedChatRequest struct {
-	Model               string `json:"model"`
-	Stream              bool   `json:"stream"`
-	MaxTokens           *int   `json:"max_tokens"`
-	MaxCompletionTokens *int   `json:"max_completion_tokens"`
-	Choices             *int   `json:"n"`
-	Messages            []struct {
-		Role    string `json:"role"`
-		Content any    `json:"content"`
-	} `json:"messages"`
-}
-
 // Healthz 处理存活与就绪探针，返回当前已注册后端数量。
 // 这里不检查后端健康度，避免个别节点故障导致网关 Pod 被误杀。
 func (h *Handler) Healthz(c *gin.Context) {
@@ -223,30 +201,6 @@ func (h *Handler) AdminUpsertTenantQuota(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "updated", "tenant": q})
 }
 
-// 代理和模拟引擎共用 max_tokens，保持预扣上限和转发上限一致。
-func outputLimit(req parsedChatRequest, body []byte) (int, []byte, error) {
-	if req.MaxTokens != nil && req.MaxCompletionTokens != nil {
-		return 0, nil, errors.New("specify only one output limit")
-	}
-	limit := 256
-	if req.MaxTokens != nil {
-		limit = *req.MaxTokens
-	} else if req.MaxCompletionTokens != nil {
-		limit = *req.MaxCompletionTokens
-	}
-	if limit <= 0 {
-		return 0, nil, errors.New("output limit must be positive")
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return 0, nil, err
-	}
-	delete(fields, "max_completion_tokens")
-	fields["max_tokens"] = json.RawMessage(strconv.Itoa(limit))
-	out, err := json.Marshal(fields)
-	return limit, out, err
-}
-
 // 预扣成功后，即使找不到可用节点，也要结算并释放冻结额度。
 func (h *Handler) ChatCompletions(c *gin.Context) {
 	// API key 同时兼容标准 "Bearer xxx" 与裸 token 两种写法。
@@ -262,54 +216,11 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 分块请求可能没有 Content-Length，必须在预扣前读到 EOF 或检测到超限。
-	rawBody, err := readChatRequest(c, maxRequestBytes)
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "chat request too large"})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
+	chat := h.prepareChat(c)
+	if chat == nil {
 		return
 	}
-	var parsed parsedChatRequest
-	if err := json.Unmarshal(rawBody, &parsed); err != nil || parsed.Model == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid chat completion JSON payload"})
-		return
-	}
-
-	// 预扣量由输入估算值和输出上限组成。未指定输出上限时按 256 Token 预扣。
-	maxOut, rawBody, err := outputLimit(parsed, rawBody)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	estPrompt, prefixSrc := estimatePromptAndPrefix(parsed, h.cfg.ImageTokens[parsed.Model])
-	tokenized := false
-	if endpoint := h.cfg.TokenizerURLs[parsed.Model]; endpoint != "" {
-		n, err := countPrompt(c.Request.Context(), endpoint, rawBody)
-		if c.Request.Context().Err() != nil {
-			c.Status(statusClientClosedRequest)
-			return
-		}
-		if err != nil {
-			log.Printf("prompt tokenization failed: %v", err)
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "prompt tokenization unavailable"})
-			return
-		}
-		estPrompt = n
-		tokenized = true
-	}
-	choices := 1
-	if parsed.Choices != nil {
-		choices = *parsed.Choices
-	}
-	if choices < 1 || estPrompt > math.MaxInt32 || maxOut > (math.MaxInt32-estPrompt)/choices {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "token estimate exceeds ledger range"})
-		return
-	}
-	reserveTokens := int64(estPrompt + maxOut*choices)
+	reserveTokens := chat.reserveTokens
 	reqID := "req-" + uuid.New().String()
 	// 把请求 ID 回传给客户端，便于跨日志/账单追踪同一请求。
 	c.Header("X-Request-ID", reqID)
@@ -344,279 +255,7 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// 请求未指定路由策略时使用网关配置。
-	policy := c.GetHeader("X-Routing-Policy")
-	if policy == "" {
-		policy = h.cfg.DefaultRoutingPolicy
-	}
-	var prefixKey string
-	if prefixSrc != "" && len(parsed.Messages) > 0 {
-		prefixKey = router.ComputePrefixKey(parsed.Model, parsed.Messages[0].Role, prefixSrc)
-	}
-	decision, err := h.registry.SelectAndAcquire(h.scorer, router.RouteRequest{
-		Model:        parsed.Model,
-		PromptTokens: estPrompt,
-		SLA:          c.GetHeader("X-SLA"),
-		Policy:       policy,
-		PrefixKey:    prefixKey,
-		PrefixTokens: utf8.RuneCountInString(prefixSrc) / 2,
-	})
-	if err != nil {
-		if h.cfg.RoutingTrace {
-			log.Printf("route request=%s no eligible backend excluded=%v", reqID, decision.Excluded)
-		}
-		// 无可用后端时也必须结算，把预扣额度退还租户。
-		h.settleAndLog(tenant.TenantID, reqID, parsed.Model, "none", "none", upstreamResult{status: http.StatusServiceUnavailable}, 0)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
-		return
-	}
-
-	start := time.Now()
-	var attempts []attemptTrace
-	resp, chosen, status := h.openUpstream(c.Request.Context(), decision.Candidates, parsed.Model, rawBody, parsed.Stream, &attempts)
-	ep := chosen.Endpoint
-	result := upstreamResult{status: status, disconnected: status == statusClientClosedRequest}
-	if resp != nil {
-		setRoutingHeaders(c, chosen, decision, h.cfg.RoutingTrace)
-		result, err = forwardResponse(c, resp, ep.NodeID, parsed.Model, estPrompt, parsed.Stream, start)
-		resp.Body.Close()
-		if err != nil {
-			if c.Request.Context().Err() != nil {
-				result.status = statusClientClosedRequest
-			} else if errors.Is(err, errResponseTooLarge) {
-				// 超出本地读取限制不能说明节点不可用。未交付响应时退还预扣并记录核对信息。
-				result.status = http.StatusBadGateway
-				log.Printf("usage reconciliation required tenant=%q request=%q node=%q: %v", tenant.TenantID, reqID, ep.NodeID, err)
-			} else {
-				result.status = h.upstreamFailure(c.Request.Context(), chosen, err)
-			}
-			result.disconnected = result.status == statusClientClosedRequest
-		}
-		h.registry.Release(chosen, result.status == http.StatusOK)
-	}
-	if len(attempts) > 1 {
-		outcome := "failed"
-		if result.status == http.StatusOK {
-			outcome = "success"
-		}
-		failovers.WithLabelValues(outcome).Inc()
-	}
-	if h.cfg.RoutingTrace {
-		trace, traceErr := json.Marshal(gin.H{"request_id": reqID, "policy": decision.Policy, "selected_node": ep.NodeID, "excluded": decision.Excluded, "attempts": attempts, "candidates": decision.Scores, "status": result.status, "ttft_ms": result.ttft})
-		if traceErr != nil {
-			log.Printf("encode decision request=%s: %v", reqID, traceErr)
-		} else {
-			log.Printf("route %s", trace)
-		}
-	}
-	if tokenized {
-		switch result.source {
-		case "stream_token_ids":
-			result.source = "tokenized_prompt_stream_ids"
-		case "estimated_stream":
-			result.source = "tokenized_prompt_estimated_stream"
-		case "estimated_prompt":
-			result.source = "tokenized_prompt"
-		}
-	}
-	if result.status == http.StatusOK {
-		h.scorer.RecordPrefixAffinity(prefixKey, ep.NodeID, chosen.EndpointGeneration)
-	}
-	h.settleAndLog(tenant.TenantID, reqID, parsed.Model, ep.NodeID, ep.GPUModel, result, elapsedMs(start))
-	if !result.disconnected && !c.Writer.Written() {
-		c.JSON(result.status, gin.H{"error": http.StatusText(result.status)})
-	}
-}
-
-// 传输失败最多重试一次。两次尝试共享 3 秒超时，不继承客户端的取消信号。
-func (h *Handler) settleQuota(tenantID, reqID string, actual int64, rec *meter.UsageRecord) (*int64, string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for attempt := 1; attempt <= 2; attempt++ {
-		result, err := h.meter.SettleWithUsage(ctx, tenantID, reqID, actual, rec)
-		if err == nil {
-			if result.Settled {
-				settlementCounter.WithLabelValues("SETTLED").Inc()
-				return &result.Charged, "SETTLED", result.Recorded
-			}
-			settlementCounter.WithLabelValues(result.Reason).Inc()
-			if result.Reason == "ALREADY_SETTLED" {
-				return &result.Charged, "SETTLED", result.Recorded
-			}
-
-			log.Printf("quota reconciliation required tenant=%q request=%q actual=%d reason=%s", tenantID, reqID, actual, result.Reason)
-			return nil, result.Reason, false
-		}
-		settlementCounter.WithLabelValues("ERROR").Inc()
-		var transport net.Error
-		retry := attempt == 1 && ctx.Err() == nil && (errors.As(err, &transport) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
-		log.Printf("quota settle tenant=%q request=%q actual=%d attempt=%d retry=%t error=%v", tenantID, reqID, actual, attempt, retry, err)
-		if !retry {
-			break
-		}
-	}
-	return nil, "UNKNOWN", false
-}
-
-// 结算脚本已写入账单事件时，无需再次入队。
-func (h *Handler) settleAndLog(
-	tenantID, reqID, model, nodeID, gpuModel string,
-	result upstreamResult, totalLatMs float64,
-) {
-	promptTok, compTok := result.prompt, result.completion
-	disconnected, statusCode := result.disconnected, result.status
-	source := result.source
-	if source == "" {
-		source = "unknown"
-	}
-	totalTok := promptTok + compTok
-	rec := meter.UsageRecord{
-		RequestID:        reqID,
-		TenantID:         tenantID,
-		Model:            model,
-		TargetSlot:       nodeID,
-		GPUModel:         gpuModel,
-		PromptTokens:     promptTok,
-		CompletionTokens: compTok,
-		TotalTokens:      totalTok,
-		CostUSD:          h.ledger.ComputeCostUSD(gpuModel, promptTok, compTok),
-		TTFTMs:           result.ttft,
-		UsageSource:      source,
-		TotalLatencyMs:   totalLatMs,
-		Disconnected:     disconnected,
-		StatusCode:       statusCode,
-	}
-	if result.reported != nil {
-		rec.UpstreamPromptTokens = result.reported.Prompt
-		rec.UpstreamCompletionTokens = result.reported.Completion
-	}
-	charged, state, recorded := h.settleQuota(tenantID, reqID, int64(totalTok), &rec)
-	if !recorded {
-		rec.ChargedTokens, rec.SettlementState = charged, state
-		if err := h.ledger.Enqueue(rec); err != nil {
-			log.Printf("ledger reconciliation required tenant=%q request=%q actual=%d state=%s error=%v", tenantID, reqID, totalTok, state, err)
-		}
-	}
-	reqCounter.WithLabelValues(model, nodeID, gpuModel, strconv.Itoa(statusCode), strconv.FormatBool(disconnected)).Inc()
-	if promptTok > 0 {
-		tokensCounter.WithLabelValues(tenantID, nodeID, gpuModel, "prompt").Add(float64(promptTok))
-	}
-	if compTok > 0 {
-		tokensCounter.WithLabelValues(tenantID, nodeID, gpuModel, "completion").Add(float64(compTok))
-	}
-}
-
-// setRoutingHeaders 把本次选路的节点、GPU、得分与策略写入响应头，便于客户端观测。
-func setRoutingHeaders(c *gin.Context, chosen router.BackendState, dec router.RouteDecision, trace bool) {
-	c.Header("X-Selected-Node", chosen.Endpoint.NodeID)
-	c.Header("X-Selected-GPU", chosen.Endpoint.GPUModel)
-	for _, score := range dec.Scores {
-		if score.Node == chosen.Endpoint.NodeID {
-			c.Header("X-Route-Score", fmt.Sprintf("%.2f", score.Total))
-			break
-		}
-	}
-	// 仅在独立实验环境开启，避免向普通租户暴露其他节点的负载。
-	if trace {
-		raw, err := json.Marshal(dec.Scores)
-		if err != nil {
-			log.Printf("encode routing trace: %v", err)
-		} else if len(raw) <= 6144 {
-			c.Header("X-Route-Candidates", string(raw))
-		}
-	}
-	c.Header("X-Routing-Policy", dec.Policy)
-}
-
-// injectStreamIncludeUsage 在流式请求中设置 stream_options.include_usage=true，
-// 上游支持该选项时，最后一个事件会包含用量统计。
-// 无法修改请求体时仍转发原始请求。
-func injectStreamIncludeUsage(rawBody []byte, continuous bool) []byte {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(rawBody, &m); err != nil {
-		return rawBody
-	}
-	var opts map[string]json.RawMessage
-	if raw := m["stream_options"]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &opts); err != nil {
-			return rawBody
-		}
-	}
-	if opts == nil {
-		opts = make(map[string]json.RawMessage)
-	}
-	opts["include_usage"] = json.RawMessage("true")
-	if continuous {
-		opts["continuous_usage_stats"] = json.RawMessage("true")
-	}
-	encoded, err := json.Marshal(opts)
-	if err != nil {
-		return rawBody
-	}
-	m["stream_options"] = encoded
-	out, err := json.Marshal(m)
-	if err != nil {
-		return rawBody
-	}
-	return out
-}
-
-// 文本按每两个 Unicode 字符约一个 Token 估算。
-// 前缀取首条消息或系统消息中的文本。
-// 远程 URL 和 Base64 使用相同的模型配置，避免把图片编码计入文本。
-func estimatePromptAndPrefix(parsed parsedChatRequest, perImage int32) (int, string) {
-	if perImage <= 0 {
-		perImage = 1024
-	}
-	textOnly := true
-	var totalText strings.Builder
-	var prefixSrc string
-	imageTokens := 0
-	for i, msg := range parsed.Messages {
-		var s string
-		switch v := msg.Content.(type) {
-		case string:
-			s = v
-		case []any:
-			var parts strings.Builder
-			for _, item := range v {
-				m, ok := item.(map[string]any)
-				if !ok {
-					textOnly = false
-					continue
-				}
-				switch m["type"] {
-				case "text":
-					if t, ok := m["text"].(string); ok {
-						parts.WriteString(t)
-						parts.WriteByte(' ')
-					}
-				case "image_url":
-					textOnly = false
-					imageTokens += int(perImage)
-				default:
-					textOnly = false
-				}
-			}
-			s = parts.String()
-		default:
-			textOnly = false
-		}
-		if i == 0 {
-			prefixSrc = s
-		}
-		totalText.WriteString(s)
-		totalText.WriteByte(' ')
-	}
-	est := utf8.RuneCountInString(totalText.String())/2 + imageTokens + 12
-	if est < 16 {
-		est = 16
-	}
-	// 非文本内容不参与文本前缀匹配，防止不同图片共用同一条路由记录。
-	if !textOnly {
-		return est, ""
-	}
-	return est, prefixSrc
+	h.executeChat(c, tenant.TenantID, reqID, chat)
 }
 
 // extractBearer 提取 API key：优先按标准 Bearer 前缀解析，
