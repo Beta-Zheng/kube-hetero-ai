@@ -14,7 +14,7 @@ import (
 
 func drainCondition(err error) metav1.Condition {
 	if errors.Is(err, errDraining) {
-		return newCondition(metav1.ConditionFalse, "Draining", "waiting for request drain and any managed GPU release")
+		return newCondition(metav1.ConditionFalse, "Draining", "waiting for requests to drain and GPU release confirmation when required")
 	}
 	return newCondition(metav1.ConditionFalse, "DrainFailed", err.Error())
 }

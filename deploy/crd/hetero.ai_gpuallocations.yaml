@@ -68,7 +68,7 @@ spec:
               node:
                 x-kubernetes-validations:
                 - rule: "has(self.deviceUUID) == has(oldSelf.deviceUUID) && (!has(self.deviceUUID) || (self.deviceUUID == oldSelf.deviceUUID && self.agentURL == oldSelf.agentURL && self.registration.url == self.agentURL))"
-                  message: managed device and agent binding is immutable
+                  message: device UUID and agent binding are immutable in agent-managed mode
                 description: node describes the remote agent that owns the elastic GPU.
                 properties:
                   deviceUUID:

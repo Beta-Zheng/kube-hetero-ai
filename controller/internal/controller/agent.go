@@ -25,7 +25,7 @@ func (r *GPUAllocationReconciler) setAgentMode(ctx context.Context, lease *heter
 		SetEngine(context.Context, string, remotenode.EngineCommand) error
 	})
 	if !ok {
-		return fmt.Errorf("managed engine API unavailable")
+		return fmt.Errorf("engine lifecycle API unavailable")
 	}
 	state, err := r.engineState(ctx, lease)
 	if err != nil {
@@ -66,7 +66,7 @@ func (r *GPUAllocationReconciler) engineState(ctx context.Context, lease *hetero
 			return state, fmt.Errorf("missing or inconsistent GPU release evidence")
 		}
 		if state.DeviceUUID != lease.Spec.Node.DeviceUUID || state.Allocation != lease.Namespace+"/"+lease.Name || state.Revision == "" || state.Phase == "" || !state.ReadyReported || lease.Spec.Node.Registration.URL != lease.Spec.Node.AgentURL {
-			return state, fmt.Errorf("managed engine identity or health contract mismatch")
+			return state, fmt.Errorf("agent device binding or health contract mismatch")
 		}
 	}
 	return state, nil

@@ -1,4 +1,4 @@
-"""CPU-only exercise of the managed Agent protocol and failure paths."""
+"""CPU-only exercise of the engine lifecycle control protocol and failure paths."""
 import asyncio
 import hmac
 import json

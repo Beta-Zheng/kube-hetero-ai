@@ -5,12 +5,12 @@
 KubeHetero-AI 是一个基于 Kubernetes 的异构 GPU 推理调度与计量项目，面向以下三个工程场景：
 
 1. **异构节点路由**：统一采集 MetaX C500 与 NVIDIA A100 的设备及 vLLM 运行指标；网关按模型显存门槛过滤候选节点，再综合 RTT、队列深度、KV Cache 使用率、前缀亲和与卡型单价打分选路。
-2. **在离线混部与弹性抢占**：常驻后端服务在线请求，弹性后端按需参与在线推理；负载上升时由 KEDA 调高 `online-slot-lease` Deployment 的期望副本数，`GPUAllocation` 控制器响应扩容需求，通过 Kueue 暂停离线 Job 并在 Pod 退出后允许远端后端接收在线请求，缩容时排空在途请求后释放调度配额，详见[分时复用实验](docs/experiments/gpu-time-sharing.md)。
+2. **在离线混部与弹性抢占**：常驻后端服务在线请求，弹性后端按需参与在线推理；负载上升时由 KEDA 调高 `online-slot-lease` Deployment 的期望副本数，`GPUAllocation` 控制器响应扩容需求，通过 Kueue 暂停离线 Job 并在 Pod 退出后允许远端后端接收在线请求，缩容时先排空在途请求。启用 Agent 托管模式后，控制器还需确认显存释放才能归还配额。详见[推理引擎生命周期管理](controller/README.md#推理引擎生命周期管理)。
 3. **并发配额控制与 SSE 断连计费**：使用 Redis Lua 脚本完成 Token 预扣与结算并异步写入 PostgreSQL，避免并发超扣；客户端主动断连记为 HTTP `499`、在独立后台上下文完成退费结算，且不计入上游节点故障。
 
 ### 核心模块
 
-- [Agent](agent/)：通过 `mx-smi` / `pynvml` 采集 GPU 和 vLLM 指标并暴露统一格式的 `/metrics`，代理 OpenAI 兼容接口；无真实 GPU 时支持 Mock 模式。
+- [Agent](agent/)：通过 `mx-smi` / `pynvml` 采集 GPU 和 vLLM 指标并暴露统一格式的 `/metrics`，代理 OpenAI 兼容接口。外部推理服务模式下，Agent 探测并转发请求。Agent 托管模式下，Agent 还负责启动、预热和停止本地推理引擎。无真实 GPU 时可使用 Mock 模式。
 - [Gateway](gateway/)：OpenAI 兼容推理网关，通过 Kubernetes Watch 同步 `GPUAllocation` 弹性节点；内置多因子路由评分、Redis Lua 配额计费与 SSE 断连结算（优先取已返回的累计用量，缺失时按输出 Token ID 计数，最后回退到非空增量估算，见 [A100 计量与故障恢复](benchmark/README.md#A100-计量与故障恢复)）。
 - [Controller](controller/)：`GPUAllocation` 控制器（External Resource Reconciler），协调 KEDA 扩缩容、Kueue 抢占与远端节点在线/离线状态切换，并检查所有就绪 Gateway 副本状态一致。
 - [Benchmark](benchmark/)：单卡基准、路由策略对照、混部抢占、故障转移与断连计费的压测脚本、实验记录校验工具及原始数据。

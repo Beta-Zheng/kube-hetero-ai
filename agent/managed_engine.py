@@ -42,7 +42,7 @@ class ManagedEngine:
         self.abort_start = False
         self.used = None
         self.lock = None
-        self.duration = Histogram("agent_engine_stage_seconds", "Managed engine stage duration",
+        self.duration = Histogram("agent_engine_stage_seconds", "Inference engine lifecycle stage duration in seconds",
                                   ["stage", "result"], buckets=(.1, .5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1200))
 
     def acquire(self):
@@ -109,7 +109,7 @@ class ManagedEngine:
     def verify_workers(self):
         self.used, pids = self.sample()
         if not pids or any(os.getpgid(int(pid)) != self.proc.pid for pid in pids.splitlines()):
-            raise RuntimeError("GPU workers do not belong to the managed process group")
+            raise RuntimeError("GPU workers do not belong to the process group started by the agent")
 
     async def warmup(self):
         async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
@@ -149,7 +149,7 @@ class ManagedEngine:
                 await asyncio.wait_for(action(), self.timeout)
                 result = "success"
             except Exception:
-                logging.exception("managed engine %s failed", phase)
+                logging.exception("inference engine lifecycle stage %s failed", phase)
                 self.phase = "Failed"
                 return
             finally:

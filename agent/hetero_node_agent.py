@@ -964,7 +964,7 @@ async def get_slot_state() -> Dict[str, Any]:
 @app.post("/admin/engine")
 async def reconcile_engine(request: Request):
     if engine is None:
-        raise HTTPException(409, "unmanaged agent")
+        raise HTTPException(409, "engine lifecycle management is disabled on this agent")
     raw = await request.body()
     signature = hmac.digest(engine.token.encode(), raw, "sha256").hex()
     if not secrets.compare_digest(request.headers.get("x-engine-signature", ""), signature):
@@ -987,7 +987,7 @@ async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
     """
     async with state._lock:
         if engine and patch.slot_mode is not None:
-            raise HTTPException(409, "managed mode requires signed engine request")
+            raise HTTPException(409, "agent-managed mode requires a signed engine request")
         if patch.slot_mode is not None:
             prev_mode = state.slot_mode
             state.slot_mode = patch.slot_mode

@@ -41,9 +41,9 @@ type GPUAllocationSpec struct {
 }
 
 // AllocationNode identifies the remote hetero-node-agent endpoint and how the gateway should route to it.
-// +kubebuilder:validation:XValidation:rule="has(self.deviceUUID) == has(oldSelf.deviceUUID) && (!has(self.deviceUUID) || (self.deviceUUID == oldSelf.deviceUUID && self.agentURL == oldSelf.agentURL && self.registration.url == self.agentURL))",message="managed device and agent binding is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.deviceUUID) == has(oldSelf.deviceUUID) && (!has(self.deviceUUID) || (self.deviceUUID == oldSelf.deviceUUID && self.agentURL == oldSelf.agentURL && self.registration.url == self.agentURL))",message="device UUID and agent binding are immutable in agent-managed mode"
 type AllocationNode struct {
-	// DeviceUUID opts into exclusive managed engine handoff.
+	// DeviceUUID enables agent-managed inference engine lifecycle on an exclusive GPU.
 	// +kubebuilder:validation:Pattern="^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 	DeviceUUID string `json:"deviceUUID,omitempty"`
 	// agentURL is the base URL of the remote agent (e.g. "http://c500-slot1:8000").
