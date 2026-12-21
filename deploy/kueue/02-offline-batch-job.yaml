@@ -25,34 +25,76 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: batch-worker
-          image: python:3.10-slim
+          image: redis:7.4-alpine
           imagePullPolicy: IfNotPresent
           env:
             - name: REDIS_HOST
               value: redis.kube-hetero-ai.svc.cluster.local
-            - name: JOB_NAME
+            - name: JOB_UID
               valueFrom:
                 fieldRef:
-                  fieldPath: metadata.name
+                  fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
           command:
-            - sh
+            - /bin/sh
             - -c
             - |
-              pip install --quiet --disable-pip-version-check redis==5.0.8 >/dev/null 2>&1
-              # exec: the worker must be PID 1, otherwise SIGTERM lands on sh and is never forwarded
-              # (observed: the pod then sat out the full 30s termination grace period).
-              exec python - <<'PY'
-              import os, time, redis
-              r = redis.Redis(host=os.environ["REDIS_HOST"], port=6379, decode_responses=True)
-              key = f"offline-batch:{os.environ['JOB_NAME']}:offset"
-              start = int(r.get(key) or 0)
-              print(f"[OfflineBatch] resuming at item {start}/20 on slot-1", flush=True)
-              for step in range(start, 20):
-                  print(f"[OfflineBatch] processing item {step}/20 on slot-1", flush=True)
-                  time.sleep(2)
-                  r.set(key, str(step + 1))
-              print("[OfflineBatch] finished cleanly", flush=True)
-              PY
+              set -eu
+              stopping=0
+              child=
+              stop() {
+                stopping=1
+                if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi
+              }
+              trap stop TERM INT
+              : "${JOB_UID:?missing Job UID}" "${POD_UID:?missing Pod UID}"
+              key="offline-batch:$JOB_UID"
+              # A pod replacement keeps the Job UID. Fence stale writers by pod UID.
+              checkpoint() {
+                timeout 3 redis-cli -e --raw -h "$REDIS_HOST" EVAL '
+                  local key, pod, action = KEYS[1], ARGV[1], ARGV[2]
+                  local offset = tonumber(redis.call("HGET", key, "offset") or "0")
+                  if action == "resume" then
+                    redis.call("HSET", key, "owner", pod, "resumed_at", offset)
+                  elseif redis.call("HGET", key, "owner") ~= pod then
+                    return redis.error_reply("stale worker")
+                  elseif action == "commit" then
+                    if offset ~= tonumber(ARGV[3]) then return redis.error_reply("stale offset") end
+                    offset = offset + 1
+                    redis.call("HSET", key, "offset", offset)
+                  elseif action == "stop" then
+                    redis.call("HSET", key, "stopped_at", offset, "stopped_by", pod)
+                  end
+                  redis.call("EXPIRE", key, 604800)
+                  return offset
+                ' 1 "$key" "$POD_UID" "$@"
+              }
+              step=$(checkpoint resume)
+              echo "[OfflineBatch] pod=$POD_UID resuming at item $step/20"
+              while [ "$step" -lt 20 ] && [ "$stopping" -eq 0 ]; do
+                # A foreground sleep defers the shell trap. Never commit interrupted work.
+                sleep 2 &
+                child=$!
+                if [ "$stopping" -eq 1 ]; then stop; fi
+                rc=0
+                wait "$child" || rc=$?
+                if [ "$stopping" -eq 1 ]; then
+                  wait "$child" 2>/dev/null || true
+                  break
+                fi
+                child=
+                [ "$rc" -eq 0 ] || exit "$rc"
+                step=$(checkpoint commit "$step")
+              done
+              if [ "$stopping" -eq 1 ]; then
+                step=$(checkpoint stop)
+                echo "[OfflineBatch] preempted, next item $step/20"
+              else
+                echo "[OfflineBatch] finished cleanly"
+              fi
           resources:
             requests:
               cpu: 100m

@@ -20,7 +20,9 @@ LEASE=c500-slot-1
 CYCLES="${1:-3}"
 SO=c500-online-slot-scaler
 DEP=online-slot-lease
-GW=$(kubectl -n "$NS" get svc gateway -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}')
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+GW_DEPLOY=${GW_DEPLOY:-gateway}
+GW=$(kubectl -n "$NS" get svc "$GW_DEPLOY" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}')
 FAILS=0
 POLL=/tmp/kha_e2e_poll.log
 : >"$POLL"
@@ -126,6 +128,55 @@ surge_workloads(){ kubectl -n "$NS" get workloads --no-headers 2>/dev/null | gre
 drift_events()  { kubectl -n "$NS" get events --field-selector reason=SlotDriftCorrected -o jsonpath='{range .items[*]}{.lastTimestamp} {.message}{"\n"}{end}' 2>/dev/null; }
 slot1_pod()     { kubectl -n "$NS" get pods -l node-role=mock-c500-slot1 -o jsonpath='{.items[0].metadata.uid} {.items[0].status.containerStatuses[0].restartCount} {.items[0].status.phase}' 2>/dev/null; }
 
+checkpoint_field() {
+  kubectl -n "$NS" exec deploy/redis -- timeout 3 redis-cli -e --raw HGET "offline-batch:$job_uid" "$1"
+}
+
+# Do not preempt a pending Pod or count a restart from zero as a resume.
+wait_progress() {
+  local start="$1" until_time=$((SECONDS + 50)) offset owner resumed
+  while (( SECONDS < until_time )); do
+    offset=$(checkpoint_field offset) || return 1
+    if [[ "$offset" =~ ^[0-9]+$ ]] && (( offset > start && (offset < 20 || (start > 0 && offset == 20)) )); then
+      owner=$(checkpoint_field owner) || return 1
+      resumed=$(checkpoint_field resumed_at) || return 1
+      if [[ -n "$owner" && "$owner" != "$previous_owner" && "$resumed" == "$start" ]]; then
+        echo "checkpoint job=$job_uid pod=$owner resumed_at=$resumed next=$offset"
+        previous_owner=$owner
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# The informer rebuilds the registry at startup. Verify every ready endpoint,
+# without assuming a missing-backend window or a controller repair event.
+gateway_pods() {
+  kubectl -n "$NS" get endpointslices -l "kubernetes.io/service-name=$GW_DEPLOY" -o json |
+    python3 -c 'import json,sys
+for item in json.load(sys.stdin)["items"]:
+    for ep in item.get("endpoints", []):
+        if ep.get("conditions", {}).get("ready") and not ep["conditions"].get("terminating"):
+            print(ep["targetRef"]["uid"], ep["addresses"][0])' | sort -u
+}
+
+gateway_recovered() {
+  local current uid ip
+  current=$(gateway_pods) || return 1
+  [[ -n "$current" && $(wc -l <<<"$current") == "$replicas" ]] || return 1
+  while read -r uid ip; do
+    [[ "$old_pods" != *"$uid"* ]] || return 1
+    curl -fsS --max-time 3 "http://$ip:8080/healthz" |
+      python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("gpuallocation_synced") is True else 1)' || return 1
+    curl -fsS --max-time 3 "http://$ip:8080/admin/backends" |
+      python3 -c 'import json,sys
+nodes=[n for n in json.load(sys.stdin)["backends"] if n["endpoint"]["node_id"]=="moark-c500-slot1"]
+sys.exit(0 if len(nodes)==1 and nodes[0].get("slot_mode")=="online" and nodes[0].get("ready") and nodes[0].get("healthy") else 1)' || return 1
+  done <<<"$current"
+}
+
 # Background sampler of the lease condition, so transient "Preempting" messages are not missed.
 # Record a line when either the condition or the phase changes: the switchover window is bounded
 # by a phase change (Preempting -> Online), which a condition-only key would not capture.
@@ -172,12 +223,20 @@ for c in $(seq 1 "$CYCLES"); do
   base_drift=$(status_num .status.driftCorrections)
   base_pre=$(status .status.preemptions)
 
-  OFF=$(kubectl -n "$NS" create -f "$HOME/kube-hetero-ai/deploy/kueue/02-offline-batch-job.yaml" -o jsonpath='{.metadata.name}')
+  OFF=$(kubectl -n "$NS" create -f "$ROOT/deploy/kueue/02-offline-batch-job.yaml" -o jsonpath='{.metadata.name}')
   echo "offline job: $OFF"
   ok=no; for i in $(seq 1 90); do
     [ "$(kubectl -n "$NS" get job "$OFF" -o jsonpath='{.spec.suspend}')" = "false" ] && [ "$(offline_active_for_job "$OFF")" -ge 1 ] && { ok=yes; echo "this cycle's offline pod Running after ${i}s (Kueue admitted)"; break; }
     sleep 1; done
   [ "$ok" = yes ] && pass "offline Job admitted and running" || { fail "offline Job never started"; offline_pod_details | sed 's/^/    /'; }
+
+  job_uid=$(kubectl -n "$NS" get job "$OFF" -o jsonpath='{.metadata.uid}')
+  previous_owner=
+  if [[ -n "$job_uid" ]] && wait_progress 0; then
+    pass "offline worker committed progress before preemption"
+  else
+    fail "no checkpoint before preemption"
+  fi
 
   echo "-- lease 1 -> 2 (surge)"
   T0=$(date +%s%3N); kubectl -n "$NS" scale deploy/"$DEP" --replicas=2 >/dev/null
@@ -194,6 +253,13 @@ for c in $(seq 1 "$CYCLES"); do
   expect_eq "surge pod holding the lease" 1 "$(surge_pods)"
   expect_eq "surge Job admitted (spec.suspend)" false "$(kubectl -n "$NS" get job "$LEASE-surge" -o jsonpath='{.spec.suspend}' 2>/dev/null)"
   expect_eq "offline Job suspended by Kueue" true "$(kubectl -n "$NS" get job "$OFF" -o jsonpath='{.spec.suspend}')"
+  stopped=$(checkpoint_field stopped_at)
+  if [[ "$stopped" =~ ^[1-9][0-9]*$ && "$stopped" == "$(checkpoint_field offset)" &&
+        -n "$previous_owner" && "$previous_owner" == "$(checkpoint_field stopped_by)" ]]; then
+    pass "SIGTERM saved next item $stopped for $previous_owner"
+  else
+    fail "missing or inconsistent SIGTERM checkpoint"
+  fi
   expect_eq "agent slot_mode" online "$(agent_mode)"
   expect_eq "agent /health is 200 while online" 200 "$(agent_get /health | cut -d' ' -f1)"
   expect_eq "status.observedSlotMode" online "$(status .status.observedSlotMode)"
@@ -233,6 +299,11 @@ for c in $(seq 1 "$CYCLES"); do
   [ "$ok" = yes ] && pass "offline Job re-admitted after release" || fail "offline Job was not re-admitted (suspend=$(kubectl -n "$NS" get job "$OFF" -o jsonpath='{.spec.suspend}'))"
   expect_eq "preemptions == cycles so far" "$((base_pre + 1))" "$(status .status.preemptions)"
   expect_eq "no drift correction in the normal flow" "$base_drift" "$(status_num .status.driftCorrections)"
+  if [[ "$stopped" =~ ^[1-9][0-9]*$ ]] && wait_progress "$stopped"; then
+    pass "replacement worker resumed at $stopped and committed new work"
+  else
+    fail "replacement worker did not resume the saved checkpoint"
+  fi
   kubectl -n "$NS" logs "job/$OFF" --tail=3 2>/dev/null | grep -i "preempted\|resuming" | sed 's/^/    /'
   kubectl -n "$NS" delete job "$OFF" --wait=true >/dev/null 2>&1
   # The deleted Job's pod can stay Terminating for its full grace window. Do not carry it into
@@ -241,7 +312,7 @@ for c in $(seq 1 "$CYCLES"); do
     || fail "offline pods not drained before next cycle"
 done
 
-step "1.x. Handover trace (condition transitions sampled every 200ms)"
+step "1.x. Handover trace (200ms between polling iterations)"
 python3 - "$POLL" <<'PYX'
 import re, sys
 seen = {}
@@ -259,41 +330,62 @@ PYX
 if grep -q "waiting for 1 offline pod(s) to terminate" "$POLL"; then
   pass "the pod-exit wait was real: the offline pod outlived its suspended Job and the controller waited"
 else
-  echo "  NOTE  no 'waiting for N offline pod(s)' sample: the pod left within one 200ms sample"
+  echo "  NOTE  no pod-exit wait captured by polling"
 fi
 
 step "2. Drift correction while Online (lease stays at 2, no offline Job)"
 kubectl -n "$NS" scale deploy/"$DEP" --replicas=2 >/dev/null
-secs=$(wait_phase Online 60) && echo "Online after ${secs}s"
+secs=$(wait_phase Online 60) && echo "Online after ${secs}s" || fail "online phase required before injecting drift"
 sleep 2
 d0=$(status_num .status.driftCorrections)
 
 echo "-- 2a. agent loses its serving state (as after a restart): forced to offline out of band"
-agent_post '{"slot_mode":"offline"}' >/dev/null
-expect_eq "drift injected: agent now reports" offline "$(agent_mode)"
-t0=$(date +%s); for i in $(seq 1 30); do [ "$(agent_mode)" = online ] && break; sleep 1; done
-expect_le "controller re-applied online within" 15 "$(( $(date +%s) - t0 ))"
-expect_eq "driftCorrections +1" "$((d0 + 1))" "$(status_num .status.driftCorrections)"
+injected=$(agent_post '{"slot_mode":"offline"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["slot_mode"])')
+expect_eq "offline injection acknowledged by Agent" offline "$injected"
+t0=$SECONDS
+recovered=no
+while (( SECONDS - t0 < 15 )); do
+  if [[ "$(agent_mode)" == online && "$(status_num .status.driftCorrections)" == "$((d0 + 1))" ]]; then
+    recovered=yes
+    break
+  fi
+  sleep 1
+done
+expect_eq "Agent restored online with one correction within 15s" yes "$recovered"
 
 echo "-- 2b. elastic backend agent pod deleted while Online: replacement boots offline and is corrected"
 d0=$(status_num .status.driftCorrections)
 old=$(slot1_pod | cut -d' ' -f1)
 kubectl -n "$NS" delete pod -l node-role=mock-c500-slot1 --wait=false >/dev/null 2>&1
-t0=$(date +%s); for i in $(seq 1 60); do
-  [ "$(slot1_pod | cut -d' ' -f1)" != "$old" ] && [ "$(agent_mode)" = online ] && break; sleep 1; done
-expect_le "new pod online again within" 60 "$(( $(date +%s) - t0 ))"
-expect_eq "pod was replaced" yes "$([ "$(slot1_pod | cut -d' ' -f1)" != "$old" ] && echo yes || echo no)"
-expect_eq "driftCorrections +1" "$((d0 + 1))" "$(status_num .status.driftCorrections)"
-expect_eq "gateway: elastic backend healthy after agent restart" True "$(gw_field healthy)"
+t0=$SECONDS
+recovered=no
+while (( SECONDS - t0 < 60 )); do
+  new=$(slot1_pod | cut -d' ' -f1)
+  if [[ -n "$old" && -n "$new" && "$new" != "$old" && "$(agent_mode)" == online &&
+        "$(status_num .status.driftCorrections)" == "$((d0 + 1))" && "$(gw_field healthy)" == True ]]; then
+    recovered=yes
+    break
+  fi
+  sleep 1
+done
+expect_eq "replacement Agent corrected once and healthy in gateway within 60s" yes "$recovered"
 
-echo "-- 2c. gateway restarted: routing table (in memory) lost the backend"
-d0=$(status_num .status.driftCorrections)
-kubectl -n "$NS" rollout restart deploy/gateway >/dev/null
-kubectl -n "$NS" rollout status deploy/gateway --timeout=120s >/dev/null
-expect_eq "gateway after restart: elastic backend" ABSENT "$(gw_field slot_mode)"
-t0=$(date +%s); for i in $(seq 1 30); do [ "$(gw_field slot_mode)" = online ] && break; sleep 1; done
-expect_le "controller re-registered the backend within" 15 "$(( $(date +%s) - t0 ))"
-expect_eq "driftCorrections +1" "$((d0 + 1))" "$(status_num .status.driftCorrections)"
+echo "-- 2c. gateway restart: verify initial GPUAllocation sync and routing"
+old_pods=$(gateway_pods)
+replicas=$(kubectl -n "$NS" get deploy "$GW_DEPLOY" -o jsonpath='{.spec.replicas}')
+if [[ -n "$old_pods" && "$replicas" =~ ^[1-9][0-9]*$ ]] &&
+   kubectl -n "$NS" rollout restart "deploy/$GW_DEPLOY" >/dev/null &&
+   kubectl -n "$NS" rollout status "deploy/$GW_DEPLOY" --timeout=120s >/dev/null; then
+  t0=$SECONDS
+  recovered=no
+  while (( SECONDS - t0 < 15 )); do
+    if gateway_recovered; then recovered=yes; break; fi
+    sleep 1
+  done
+  expect_eq "all $replicas replacement gateways synced and routing the elastic backend" yes "$recovered"
+else
+  fail "gateway rollout failed or original endpoints missing"
+fi
 echo "drift events:"; drift_events | tail -6 | sed 's/^/    /'
 kubectl -n "$NS" scale deploy/"$DEP" --replicas=1 >/dev/null
 wait_phase Offline 60 >/dev/null && pass "back to Offline" || fail "did not return to Offline"
@@ -324,17 +416,17 @@ expect_eq "and phase stays Offline" Offline "$(phase)"
 
 step "4. KEDA: pressure on elastic backend must not scale elastic backend"
 kubectl -n "$NS" annotate scaledobject "$SO" autoscaling.keda.sh/paused- >/dev/null
-kubectl -n "$NS" port-forward -n monitoring svc/kube-prometheus-stack-prometheus 19090:9090 >/dev/null 2>&1 &
+kubectl -n monitoring port-forward "svc/${PROM_SERVICE:-prometheus-server}" "19090:${PROM_PORT:-80}" >/dev/null 2>&1 &
 PF=$!; sleep 3
 prom() { curl -s --max-time 5 "http://127.0.0.1:19090/api/v1/query" --data-urlencode "query=$1" | python3 -c 'import json,sys
 r=json.load(sys.stdin)["data"]["result"]
-print(max((float(x["value"][1]) for x in r), default=0))' 2>/dev/null; }
+print(max((float(x["value"][1]) for x in r), default=-1))' 2>/dev/null; }
 hpa_desired() { kubectl -n "$NS" get hpa "keda-hpa-${SO}" -o jsonpath='{.status.desiredReplicas}' 2>/dev/null; }
 echo "-- elastic backend saturated (20 waiting), base idle"
 agent_post '{"injected_waiting":20}' >/dev/null; sleep 12
-echo "prometheus: old query (moark-c500.*)=$(prom 'max(vllm:num_requests_waiting{node_id=~"moark-c500.*"})')  new query (moark-c500-mock)=$(prom 'max(vllm:num_requests_waiting{node_id="moark-c500-mock"})')"
-expect_eq "old query would see elastic backend's pressure" 20 "$(prom 'max(vllm:num_requests_waiting{node_id=~"moark-c500.*"})' | cut -d. -f1)"
-expect_eq "new query ignores elastic backend's pressure" 0 "$(prom 'max(vllm:num_requests_waiting{node_id="moark-c500-mock"})' | cut -d. -f1)"
+echo "prometheus: old query (moark-c500.*)=$(prom 'max(hetero_node_requests_waiting{node_id=~"moark-c500.*"})')  new query (moark-c500-mock)=$(prom 'max(hetero_node_requests_waiting{node_id="moark-c500-mock"})')"
+expect_eq "old query would see elastic backend's pressure" 20 "$(prom 'max(hetero_node_requests_waiting{node_id=~"moark-c500.*"})' | cut -d. -f1)"
+expect_eq "new query ignores elastic backend's pressure" 0 "$(prom 'max(hetero_node_requests_waiting{node_id="moark-c500-mock"})' | cut -d. -f1)"
 echo "HPA keda-hpa-${SO}: desired=$(hpa_desired) (sleep 40s for KEDA to poll; pollingInterval=5, scrape=5)"
 sleep 40
 echo "HPA desired after elastic backend pressure: $(hpa_desired)  lease replicas: $(kubectl -n "$NS" get deploy "$DEP" -o jsonpath='{.spec.replicas}')  phase=$(phase)"
