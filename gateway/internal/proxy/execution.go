@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/charm/kube-hetero-ai/gateway/internal/router"
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"github.com/gin-gonic/gin"
 	"log"
 	"net/http"
@@ -24,6 +25,7 @@ func (h *Handler) executeChat(c *gin.Context, tenantID, reqID string, chat *prep
 	if chat.prefixSrc != "" && len(parsed.Messages) > 0 {
 		prefixKey = router.ComputePrefixKey(parsed.Model, parsed.Messages[0].Role, chat.prefixSrc)
 	}
+	routeStart := time.Now()
 	decision, err := h.registry.SelectAndAcquire(h.scorer, router.RouteRequest{
 		Model:        parsed.Model,
 		PromptTokens: chat.estPrompt,
@@ -32,6 +34,7 @@ func (h *Handler) executeChat(c *gin.Context, tenantID, reqID string, chat *prep
 		PrefixKey:    prefixKey,
 		PrefixTokens: utf8.RuneCountInString(chat.prefixSrc) / 2,
 	})
+	timing.Route.Since(routeStart)
 	if err != nil {
 		if h.cfg.RoutingTrace {
 			log.Printf("route request=%s no eligible backend excluded=%v", reqID, decision.Excluded)
@@ -49,8 +52,10 @@ func (h *Handler) executeChat(c *gin.Context, tenantID, reqID string, chat *prep
 	result := upstreamResult{status: status, disconnected: status == statusClientClosedRequest}
 	if resp != nil {
 		setRoutingHeaders(c, chosen, decision, h.cfg.RoutingTrace)
+		bodyStart := time.Now()
 		result, err = forwardResponse(c, resp, ep.NodeID, parsed.Model, chat.estPrompt, parsed.Stream, start)
 		resp.Body.Close()
+		timing.ResponseBody.Since(bodyStart)
 		if err != nil {
 			if c.Request.Context().Err() != nil {
 				result.status = statusClientClosedRequest

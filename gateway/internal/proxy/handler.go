@@ -6,6 +6,7 @@ import (
 	"github.com/charm/kube-hetero-ai/gateway/internal/config"
 	"github.com/charm/kube-hetero-ai/gateway/internal/meter"
 	"github.com/charm/kube-hetero-ai/gateway/internal/router"
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
@@ -203,9 +204,12 @@ func (h *Handler) AdminUpsertTenantQuota(c *gin.Context) {
 
 // 预扣成功后，即使找不到可用节点，也要结算并释放冻结额度。
 func (h *Handler) ChatCompletions(c *gin.Context) {
+	defer timing.Request.Since(time.Now())
 	// API key 同时兼容标准 "Bearer xxx" 与裸 token 两种写法。
 	apiKey := extractBearer(c.GetHeader("Authorization"))
+	lookupStart := time.Now()
 	tenant, ok, err := h.ledger.LookupTenant(c.Request.Context(), apiKey)
+	timing.Tenant.Since(lookupStart)
 	if err != nil {
 		log.Printf("tenant lookup failed: %v", err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "tenant lookup unavailable"})
@@ -226,7 +230,9 @@ func (h *Handler) ChatCompletions(c *gin.Context) {
 	c.Header("X-Request-ID", reqID)
 
 	// 配额不足和限流返回 429。账单积压或计量服务不可用时返回 503。
+	reserveStart := time.Now()
 	resv, err := h.meter.Reserve(c.Request.Context(), tenant.TenantID, reqID, reserveTokens)
+	timing.Reserve.Since(reserveStart)
 	if err != nil {
 		// 请求 ID 由本次调用生成，尚未转发。响应丢失时只释放同一 ID 已存在的预扣。
 		log.Printf("quota reserve tenant=%q request=%q reserved=%d error=%v", tenant.TenantID, reqID, reserveTokens, err)

@@ -3,12 +3,14 @@ package proxy
 import (
 	"encoding/json"
 	"errors"
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"github.com/gin-gonic/gin"
 	"log"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -151,6 +153,7 @@ type preparedChat struct {
 
 // nil 表示已向客户端返回错误，尚未冻结配额。
 func (h *Handler) prepareChat(c *gin.Context) *preparedChat {
+	defer timing.Prepare.Since(time.Now())
 	// 分块请求可能没有 Content-Length，必须在预扣前读到 EOF 或检测到超限。
 	rawBody, err := readChatRequest(c, maxRequestBytes)
 	if err != nil {

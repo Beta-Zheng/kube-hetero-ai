@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"io"
 	"log"
 	"math"
@@ -112,7 +113,9 @@ func (h *Handler) openUpstream(ctx context.Context, candidates []router.BackendS
 			}
 			continue
 		}
+		attemptStart := time.Now()
 		resp, err := h.client.Do(req)
+		timing.UpstreamHeaders.Since(attemptStart)
 		attempt := attemptTrace{Node: ep.NodeID, Generation: chosen.EndpointGeneration}
 		if resp != nil {
 			attempt.Status = resp.StatusCode

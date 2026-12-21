@@ -1,6 +1,7 @@
 package router
 
 import (
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -66,8 +67,15 @@ func (b *BackendState) clearGauge() {
 
 // 只在选路和占用名额期间持锁，HTTP、计量和日志均在锁外执行。
 func (r *DiscoveryRegistry) SelectAndAcquire(s *Scorer, req RouteRequest) (RouteDecision, error) {
+	started := time.Now()
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	waited := time.Since(started)
+	var scored time.Duration
+	defer func() {
+		r.mu.Unlock()
+		timing.LockWait.Observe(waited)
+		timing.Score.Observe(scored)
+	}()
 	eligible := make([]BackendState, 0, len(r.backends))
 	var reasons map[string]string
 	for _, b := range r.backends {
@@ -81,7 +89,9 @@ func (r *DiscoveryRegistry) SelectAndAcquire(s *Scorer, req RouteRequest) (Route
 		}
 		eligible = append(eligible, b.clone())
 	}
+	rankStart := time.Now()
 	dec, err := s.rank(eligible, req)
+	scored = time.Since(rankStart)
 	dec.Excluded = reasons
 	if err != nil {
 		return dec, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/charm/kube-hetero-ai/gateway/internal/meter"
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"io"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 
 // 传输失败最多重试一次。两次尝试共享 3 秒超时，不继承客户端的取消信号。
 func (h *Handler) settleQuota(tenantID, reqID string, actual int64, rec *meter.UsageRecord) (*int64, string, bool) {
+	defer timing.Settle.Since(time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for attempt := 1; attempt <= 2; attempt++ {

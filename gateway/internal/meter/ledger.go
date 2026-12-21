@@ -6,8 +6,10 @@ package meter
 import (
 	"context"
 	"errors"
+	"github.com/charm/kube-hetero-ai/gateway/internal/timing"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -223,6 +225,7 @@ func (l *Ledger) ComputeCostUSD(gpuModel string, promptTokens, completionTokens 
 // 插入使用请求 ID 去重，允许已确认扣款覆盖未知状态；
 // 余额以 Redis 为准，因此账本只做镜像更新而非本地累加。
 func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
+	defer timing.LedgerFlush.Since(time.Now())
 	tx, err := l.pool.Begin(ctx)
 	if err != nil {
 		return err
