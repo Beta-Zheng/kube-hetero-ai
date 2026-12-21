@@ -39,3 +39,24 @@ spec:
       path: /metrics
       interval: 5s
       scrapeTimeout: 4s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: hetero-controller-monitor
+  namespace: kube-hetero-ai
+  labels:
+    app.kubernetes.io/part-of: kube-hetero-ai
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: slot-bridge-controller
+  namespaceSelector:
+    matchNames:
+      - kube-hetero-ai
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 5s
+      scrapeTimeout: 4s

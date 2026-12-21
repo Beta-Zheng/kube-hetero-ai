@@ -132,6 +132,10 @@ kind: Service
 metadata:
   name: slot-bridge-controller
   namespace: kube-hetero-ai
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8090"
+    prometheus.io/path: /metrics
   labels:
     app.kubernetes.io/part-of: kube-hetero-ai
     app.kubernetes.io/component: slot-bridge-controller
