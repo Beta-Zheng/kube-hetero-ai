@@ -1,9 +1,9 @@
-// Package controller implements the Slot-Bridge External Resource Reconciler for GPUAllocation CRDs,
-// translating Kueue scheduling decisions (offline Job suspension) into remote slot transitions.
+// Package controller implements the External Resource Reconciler for GPUAllocation CRDs,
+// translating Kueue scheduling decisions (offline Job suspension) into remote routing changes.
 //
 // Project-specific terminology mapping:
-//   - Slot-0 / Slot-1: application-layer logical capacity slots (no MIG/vGPU hardware partitioning).
-//   - Slot-Bridge (GPUAllocation): External Resource Reconciler syncing K8s scheduling with remote node state.
+//   - Base and elastic backends are service instances, not GPU partitions.
+//   - GPUAllocation: External Resource Reconciler syncing K8s scheduling with remote node state.
 //   - Surge Job: high-priority Preemption Placeholder Job triggering Kueue preemption.
 //   - Preempting phase: PendingAdmission stage waiting for Kueue admission and offline Pod termination.
 package controller
@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	// surgeJobLabel marks the Job the controller creates to claim the slot for online traffic.
+	// surgeJobLabel marks the Job the controller creates to reserve elastic capacity for online traffic.
 	surgeJobLabel = "hetero.ai/workload"
 	surgeJobValue = "online-surge"
 
@@ -48,14 +48,14 @@ const (
 
 	// resyncInterval is how often a steady phase reads the agent and gateway back.
 	resyncInterval = 10 * time.Second
-	// resyncAfterTransition is the first read-back after the slot was switched, close enough to
+	// resyncAfterTransition is the first read-back after the backend was switched, close enough to
 	// learn when the agent becomes ready without polling the agent hard all the time.
 	resyncAfterTransition = 1 * time.Second
 	// readinessProbeWindow bounds how long after a surge the agent is polled at the short interval
-	// while the engine loads, so a slot that never becomes ready does not stay on a 1s poll.
+	// while the engine loads, so a backend that never becomes ready does not stay on a 1s poll.
 	readinessProbeWindow = 5 * time.Minute
 
-	// ConditionSurgeReady reports whether the slot is in the state KEDA asked for.
+	// ConditionSurgeReady reports whether the backend is in the state KEDA asked for.
 	ConditionSurgeReady = "SurgeReady"
 )
 
@@ -96,7 +96,7 @@ type GPUAllocationReconciler struct {
 // suspended, high-priority surge Job carrying the Kueue queue/priority labels -> Kueue admits it
 // by preempting the lower-priority offline workload, which flips the offline Job's spec.suspend ->
 // once every offline Job is suspended and its pods have exited the controller switches the remote
-// agent to online and registers the slot in the gateway. Releasing the surge deletes the surge
+// agent to online and registers the backend in the gateway. Releasing the surge deletes the surge
 // Job and its Workload; Kueue then re-admits the offline workload on its own.
 func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	defer measureStage("reconcile")()

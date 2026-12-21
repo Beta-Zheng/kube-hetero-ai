@@ -89,7 +89,7 @@ func TestDiscardStaleProbe(t *testing.T) {
 	}
 }
 
-// The agent's /health is liveness-only since the slot-mode fix: it answers 200 with slot and upstream
+// The agent's /health is liveness-only since the slot-mode fix: it answers 200 with backend and upstream
 // state in the body. Routability is therefore decided by the body, not the status code.
 func TestPollDerivesRoutabilityFromBody(t *testing.T) {
 	cases := []struct {
@@ -99,19 +99,19 @@ func TestPollDerivesRoutabilityFromBody(t *testing.T) {
 		wantReady   bool
 	}{
 		{
-			name:        "slot offline is not routable although /health is 200",
+			name:        "backend offline is not routable although /health is 200",
 			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"offline","ready":false}`,
 			wantHealthy: false,
 			wantReady:   false,
 		},
 		{
-			name:        "slot online but upstream engine not ready is not routable",
+			name:        "backend online but upstream engine not ready is not routable",
 			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`,
 			wantHealthy: false,
 			wantReady:   false,
 		},
 		{
-			name:        "slot online and ready is routable",
+			name:        "backend online and ready is routable",
 			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"online","ready":true}`,
 			wantHealthy: true,
 			wantReady:   true,
@@ -155,7 +155,7 @@ func TestPollDerivesRoutabilityFromBody(t *testing.T) {
 }
 
 // A real agent failure (process dead -> connection refused) must still count as a failure so the
-// circuit breaker keeps working after liveness stopped signalling slot state.
+// circuit breaker keeps working after liveness stopped signalling serving state.
 func TestPollUnreachableBackendRecordsFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	url := srv.URL

@@ -28,7 +28,7 @@ var (
 	backendHealthyGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "hetero_gateway_backend_healthy",
-			Help: "Health status of registered heterogeneous backend slots (1=healthy, 0=unhealthy).",
+			Help: "Health status of registered heterogeneous backends (1=healthy, 0=unhealthy).",
 		},
 		[]string{"node_id", "gpu_model", "vendor"},
 	)
@@ -55,7 +55,7 @@ type ModelDeployment struct {
 	PrefillMsPerTok float64 `json:"prefill_ms_per_tok,omitempty"`
 }
 
-// BackendState 保存单个后端槽位的实时遥测与健康状态。
+// BackendState 保存单个后端的实时遥测与健康状态。
 // Healthy 由主动探测结果与被动熔断共同决定；ConsecutiveFailures 达到阈值后被摘流。
 type BackendState struct {
 	StateVersion        uint64    `json:"state_version"`
@@ -282,7 +282,7 @@ type healthPayload struct {
 	Status       string                     `json:"status"`
 	NodeID       string                     `json:"node_id"`
 	SlotMode     string                     `json:"slot_mode"`
-	// Ready is the agent's own verdict on "can serve now" (slot online and upstream vLLM ready).
+	// Ready is the agent's own verdict on "can serve now" (backend online and upstream vLLM ready).
 	// /health is liveness and returns 200 regardless, so routability must come from the body.
 	// A pointer keeps agents that predate the field routable.
 	Ready        *bool    `json:"ready"`

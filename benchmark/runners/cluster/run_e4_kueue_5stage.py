@@ -65,7 +65,7 @@ async def switch(args, client, report):
     health, ready = await routing()
     original = ready_ids(pods)
     if suspended or not original or ready or health["slot_mode"] != "offline" or health["ready"]:
-        raise RuntimeError("Expected running offline work and an unroutable slot")
+        raise RuntimeError("Expected running offline work and an unroutable backend")
     report.update(initial_replicas=initial, original_pods=original)
     marks = report["cumulative_ms_from_trigger"]
     start = time.perf_counter()

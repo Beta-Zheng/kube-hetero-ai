@@ -48,7 +48,7 @@ func TestHTTPClientPostsSlotModeAndRegistration(t *testing.T) {
 }
 
 // /health is liveness since the slot-mode fix: 200 with slot_mode and ready in the body, also for
-// an offline slot. The control plane must read the state from the body, and an agent that
+// an offline backend. The control plane must read the state from the body, and an agent that
 // predates the ready field is judged on slot_mode alone.
 func TestHTTPClientReadsSlotStateFromHealthBody(t *testing.T) {
 	cases := []struct {
@@ -57,7 +57,7 @@ func TestHTTPClientReadsSlotStateFromHealthBody(t *testing.T) {
 		want      SlotState
 		wantReady bool
 	}{
-		{"offline slot is a 200 with ready=false", `{"status":"ok","slot_mode":"offline","ready":false}`, SlotState{SlotMode: "offline", Ready: false}, true},
+		{"offline backend is a 200 with ready=false", `{"status":"ok","slot_mode":"offline","ready":false}`, SlotState{SlotMode: "offline", Ready: false}, true},
 		{"online but engine loading", `{"status":"ok","slot_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`, SlotState{SlotMode: "online", Ready: false}, true},
 		{"online and ready", `{"status":"ok","slot_mode":"online","ready":true}`, SlotState{SlotMode: "online", Ready: true}, true},
 		{"legacy agent without ready field", `{"status":"ok","slot_mode":"online"}`, SlotState{SlotMode: "online", Ready: true}, true},

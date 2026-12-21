@@ -12,14 +12,14 @@ import (
 var (
 	onlineSlotsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_online_slots",
-		Help: "Online slots managed by Slot-Bridge for a lease (1 = base slot only, 2 = surge slot online).",
+		Help: "Online backends managed by Slot-Bridge for a lease (1 = base backend only, 2 = surge backend online).",
 	}, []string{"gpu_allocation"})
 	// preemptionsGauge mirrors GPUAllocation.status.preemptions. It is derived from persisted status
 	// rather than incremented inline, so a reconcile that is retried after a failed status write
 	// cannot double-count (observed on the cluster: status=1, counter=2).
 	preemptionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_preemptions",
-		Help: "Completed offline-to-online slot preemption transitions, as persisted in GPUAllocation status.",
+		Help: "Completed offline-to-online backend preemption transitions, as persisted in GPUAllocation status.",
 	}, []string{"gpu_allocation"})
 	// driftCorrectionsGauge mirrors GPUAllocation.status.driftCorrections, derived from persisted status.
 	driftCorrectionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -44,7 +44,7 @@ var (
 	}, []string{"gpu_allocation"})
 	gatewayConvergenceGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "hetero_slot_bridge_gateway_convergence_ms",
-		Help: "Duration in milliseconds from surge request until all ready gateway replicas report the slot routable.",
+		Help: "Duration in milliseconds from surge request until all ready gateway replicas report the backend routable.",
 	}, []string{"gpu_allocation"})
 )
 

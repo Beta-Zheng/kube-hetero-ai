@@ -393,7 +393,7 @@ func (b BackendState) exclusion(model string) string {
 	if !b.Routable() {
 		switch {
 		case b.SlotMode != "online":
-			return "slot"
+			return "backend"
 		case b.CircuitOpen:
 			return "circuit"
 		case !b.Ready:

@@ -210,11 +210,11 @@ spec:
       port: 8000
       targetPort: 8000
 ---
-# Slot-1 of the C500 node gets its own agent so that its state is observed separately from the
-# always-on base slot. It boots offline (fail closed): slot_mode lives in agent memory, and the
-# control plane must hand the slot over explicitly before anything is served on it.
+# The elastic C500 backend gets its own agent so that its state is observed separately from the
+# always-on backend. It boots offline (fail closed): slot_mode lives in agent memory, and the
+# control plane must enable routing explicitly before anything is served on it.
 #
-# The Service has to stay reachable while the slot is offline, because that is exactly when the
+# The Service has to stay reachable while the backend is offline, because that is exactly when the
 # controller talks to it, so readiness is tied to /health (liveness) and not to /ready.
 apiVersion: apps/v1
 kind: Deployment

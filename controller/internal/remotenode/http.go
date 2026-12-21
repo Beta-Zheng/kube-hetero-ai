@@ -1,5 +1,5 @@
-// Package remotenode wraps the control-plane side effects of a slot transition:
-// flipping the remote hetero-node-agent slot mode and registering the node in the gateway.
+// Package remotenode wraps the control-plane side effects of a backend transition:
+// flipping the remote hetero-node-agent backend mode and registering the node in the gateway.
 package remotenode
 
 import (
@@ -21,8 +21,8 @@ const (
 	ModeOffline = "offline"
 )
 
-// SlotState is what the agent reports about the slot right now, as opposed to what the control
-// plane last asked for. Ready means it can serve: slot online and the upstream engine loaded.
+// SlotState is what the agent reports about the backend right now, as opposed to what the control
+// plane last asked for. Ready means it can serve: backend online and the upstream engine loaded.
 type SlotState struct {
 	Inflight *int
 	SlotMode string
@@ -31,11 +31,11 @@ type SlotState struct {
 
 // RemoteNode abstracts the agent and gateway control calls so the reconciler can be tested offline.
 type RemoteNode interface {
-	// SetSlotMode switches the remote agent's slot between online and offline.
+	// SetSlotMode switches the remote agent's backend between online and offline.
 	SetSlotMode(ctx context.Context, agentURL, mode string) error
-	// RegisterNode registers (or refreshes) the slot endpoint in the AI gateway.
+	// RegisterNode registers (or refreshes) the backend endpoint in the AI gateway.
 	RegisterNode(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) error
-	// GetSlotState reads the agent's current slot state from its /health body.
+	// GetSlotState reads the agent's current backend state from its /health body.
 	GetSlotState(ctx context.Context, agentURL string) (SlotState, error)
 	GatewayState(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) (bool, bool, error)
 }
@@ -59,7 +59,7 @@ func (h *HTTPClient) RegisterNode(ctx context.Context, gatewayURL string, reg he
 }
 
 // healthBody is the part of the agent /health body the control plane decides on. /health is
-// liveness and answers 200 for an offline slot, so the state has to come from the body.
+// liveness and answers 200 for an offline backend, so the state has to come from the body.
 type healthBody struct {
 	Inflight *int   `json:"inflight_requests"`
 	SlotMode string `json:"slot_mode"`
@@ -69,7 +69,7 @@ type healthBody struct {
 func (h *HTTPClient) GetSlotState(ctx context.Context, agentURL string) (SlotState, error) {
 	var body healthBody
 	if err := h.getJSON(ctx, agentURL+"/health", &body); err != nil {
-		return SlotState{}, fmt.Errorf("read agent slot state: %w", err)
+		return SlotState{}, fmt.Errorf("read agent serving state: %w", err)
 	}
 	// An agent that predates the ready field ties readiness to slot_mode.
 	ready := body.Ready != nil && *body.Ready

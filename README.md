@@ -5,7 +5,7 @@
 KubeHetero-AI 是一个基于 Kubernetes 的异构 GPU 推理调度与计量项目，面向以下三个工程场景：
 
 1. **异构节点路由**：统一采集 MetaX C500 与 NVIDIA A100 的设备及 vLLM 运行指标；网关按模型显存门槛过滤候选节点，再综合 RTT、队列深度、KV Cache 使用率、前缀亲和与卡型单价打分选路。
-2. **在离线混部与弹性抢占**：单卡按显存配额划分常驻在线与弹性离线实例；负载上升时由 KEDA 扩容 `GPUAllocation`，Controller 通过 Kueue 暂停离线 Job 并在 Pod 退出后切换远端槽位上线，缩容时排空在途请求再恢复离线任务。
+2. **在离线混部与弹性抢占**：常驻后端服务在线请求，弹性后端按需参与在线推理；负载上升时由 KEDA 调高 `online-slot-lease` Deployment 的期望副本数，`GPUAllocation` 控制器响应扩容需求，通过 Kueue 暂停离线 Job 并在 Pod 退出后允许远端后端接收在线请求，缩容时排空在途请求后释放调度配额，详见[分时复用实验](docs/experiments/gpu-time-sharing.md)。
 3. **并发配额控制与 SSE 断连计费**：使用 Redis Lua 脚本完成 Token 预扣与结算并异步写入 PostgreSQL，避免并发超扣；客户端主动断连记为 HTTP `499`、在独立后台上下文完成退费结算，且不计入上游节点故障。
 
 ### 核心模块
@@ -40,7 +40,7 @@ kube-hetero-ai/
 
 - **控制面（Kubernetes `v1.30+`）**：Go `1.23+`、Python `3.10+`、`uv`、`kubectl`、`helm`、Redis `7.4`、PostgreSQL `16`、Kueue `v0.10.4`、KEDA `v2.16.1`、Prometheus / Grafana（`kube-prometheus-stack`）。
 - **推理节点**：
-  - MetaX C500 64GB / 32GB（`mx-smi` + `vLLM-MACA`，支持单卡按显存配额划分常驻 `Slot-0` 与弹性 `Slot-1` 两个应用层实例，非 MIG/vGPU 硬件切分）。
+  - MetaX C500 64GB / 32GB（`mx-smi` + `vLLM-MACA`，实验中的常驻与弹性后端是两个服务实例，Controller 不划分显存或算力）。
   - NVIDIA A100 40GB / 80GB（`nvidia-smi` / `pynvml` + `vLLM`）。
   - 本地无 GPU 开发：使用 `hetero-node-agent` 的 `mock` 模式即可运行网关与控制面端到端流程。
 

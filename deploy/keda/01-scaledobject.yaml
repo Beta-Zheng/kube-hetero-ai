@@ -49,9 +49,9 @@ spec:
       behavior:
         scaleDown:
           stabilizationWindowSeconds: 15
-  # The trigger must measure the pressure on the capacity that already exists: the base slot
+  # The trigger must measure the pressure on the capacity that already exists: the base backend
   # (node_id moark-c500-mock). A prefix match such as moark-c500.* also picks up the elastic
-  # slot (moark-c500-slot1) once it is online, so the slot being scaled would feed its own scaler
+  # backend (moark-c500-slot1) once it is online, so the backend being scaled would feed its own scaler
   # and a saturated slot-1 could never scale itself back down.
   triggers:
     - type: prometheus

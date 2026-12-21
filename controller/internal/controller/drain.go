@@ -25,11 +25,11 @@ func recordDrainStatus(lease *heterov1.GPUAllocation, err error) {
 	meta.SetStatusCondition(&lease.Status.Conditions, cond)
 }
 
-// endSurge drains the slot and withdraws the surge so Kueue can re-admit offline workloads.
+// endSurge drains the backend and withdraws the surge so Kueue can re-admit offline workloads.
 func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.GPUAllocation) error {
 	defer measureStage("drain_step")()
 	if err := r.setAgentMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOffline); err != nil {
-		return fmt.Errorf("drain slot offline: %w", err)
+		return fmt.Errorf("disable new inference requests: %w", err)
 	}
 	lease.Status.Phase = heterov1.AllocationPhaseDraining
 	lease.Status.AgentReady = nil

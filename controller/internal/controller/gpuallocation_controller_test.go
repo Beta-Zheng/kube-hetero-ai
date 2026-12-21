@@ -57,7 +57,7 @@ type fakeRemote struct {
 	agentReady bool
 	// stateErr makes the agent look unreachable (its /health cannot be read).
 	stateErr error
-	// registered is whether NodeRegistered finds the slot in the gateway routing table.
+	// registered is whether NodeRegistered finds the backend in the gateway routing table.
 	registered bool
 	// gatewayErr makes the routing table unreadable.
 	gatewayErr error
@@ -183,7 +183,7 @@ type recordedDelete struct {
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
 	t.Helper()
-	// The agent boots offline, as the elastic slot's agent does (DEFAULT_SLOT_MODE=offline).
+	// The agent boots offline, as the elastic backend's agent does (DEFAULT_SLOT_MODE=offline).
 	h := &harness{t: t, remote: &fakeRemote{agentMode: remotenode.ModeOffline}, clock: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
 	h.req = reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: testGPUAllocation}}
 	recordDeletes := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -333,7 +333,7 @@ func TestReconcileSurgeCreatesKueueManagedPriorityJob(t *testing.T) {
 	if job.Spec.Suspend == nil || !*job.Spec.Suspend {
 		t.Fatalf("surge job must be created suspended")
 	}
-	// It must contend for the same slot resource the offline Job holds, otherwise Kueue never preempts.
+	// It must contend for the same elastic resource the offline Job holds, otherwise Kueue never preempts.
 	req := job.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceName(testSlotRes)]
 	if req.String() != "1" {
 		t.Fatalf("surge job must request 1 %s, got %q", testSlotRes, req.String())
@@ -362,7 +362,7 @@ func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 	}
 	h.assertPhase(heterov1.AllocationPhasePreempting)
 	if modes, _ := h.remote.calls(); len(modes) != 0 {
-		t.Fatalf("slot must not go online while offline-2 still runs, modes=%v", modes)
+		t.Fatalf("backend must not go online while offline-2 still runs, modes=%v", modes)
 	}
 	if c := meta.FindStatusCondition(h.lease().Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != "Preempting" || c.Message != "waiting for Kueue to suspend offline-2" {
 		t.Fatalf("condition = %+v", c)
@@ -413,7 +413,7 @@ func TestReconcileSurgeCompletesOnlyAfterKueueSuspendsOffline(t *testing.T) {
 }
 
 // TestReconcileSurgeWaitsForOfflinePodsToExit covers the handover window: Kueue has suspended the
-// offline Job, but its pod is still terminating and still holds the slot.
+// offline Job, but its pod is still terminating and still uses the elastic resource.
 func TestReconcileSurgeWaitsForOfflinePodsToExit(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
@@ -441,17 +441,17 @@ func TestReconcileSurgeWaitsForOfflinePodsToExit(t *testing.T) {
 		t.Fatalf("must keep polling while the pod drains, got %v", res.RequeueAfter)
 	}
 	if modes, regs := h.remote.calls(); len(modes) != 0 || regs != 0 {
-		t.Fatalf("slot must not go online while an offline pod still holds it, got modes=%v regs=%d", modes, regs)
+		t.Fatalf("backend must not go online while an offline pod still holds it, got modes=%v regs=%d", modes, regs)
 	}
 	lease := h.lease()
 	if lease.Status.OfflinePodsActive != 1 {
 		t.Fatalf("status.offlinePodsActive = %d, want 1", lease.Status.OfflinePodsActive)
 	}
-	if c := meta.FindStatusCondition(lease.Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != "Preempting" || c.Message != "waiting for 1 offline pod(s) to exit the slot" {
+	if c := meta.FindStatusCondition(lease.Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != "Preempting" || c.Message != "waiting for 1 offline pod(s) to terminate" {
 		t.Fatalf("condition = %+v", c)
 	}
 
-	// The pod is gone 2s after the surge started: the slot is free, go online.
+	// The pod is gone 2s after the surge started: the backend is free, go online.
 	if err := h.kclient.Delete(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestReconcileSurgeWaitsForOfflinePodsToExit(t *testing.T) {
 	}
 }
 
-// A finished pod is not holding the slot and must not delay the handover.
+// A finished pod is not using the elastic resource and must not delay the handover.
 func TestReconcileSurgeIgnoresFinishedOfflinePods(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
@@ -569,7 +569,7 @@ func TestReconcileScaleDownDeletesSurgeWorkloadByJobUID(t *testing.T) {
 	}
 
 	// On Kubernetes >= 1.30 an API delete without an explicit propagation policy leaves the
-	// lease-holder pod (and the node's slot capacity) behind. The fake client has no garbage
+	// lease-holder pod (and the node's backend capacity) behind. The fake client has no garbage
 	// collector, so the cascade is asserted through the policy the reconciler sends.
 	h.deletes = nil
 	h.setReplicas(1)
@@ -934,7 +934,7 @@ func drainEvents(h *harness) []string {
 }
 
 // An agent restart loses slot_mode (it lives in memory). Read in a steady phase, that must be
-// detected and undone instead of silently leaving the slot offline while the lease says Online.
+// detected and undone instead of silently leaving the backend offline while the lease says Online.
 func TestReconcileSteadyOnlineCorrectsAgentDrift(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
 	h.remote.agentReady = true
@@ -984,7 +984,7 @@ func TestReconcileSteadyOnlineCorrectsAgentDrift(t *testing.T) {
 	}
 }
 
-// The gateway keeps its routing table in memory: after a restart the slot is gone although the
+// The gateway keeps its routing table in memory: after a restart the backend is gone although the
 // lease is still Online and the agent is still serving.
 func TestReconcileSteadyOnlineRestoresGatewayRegistration(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
@@ -1008,8 +1008,8 @@ func TestReconcileSteadyOnlineRestoresGatewayRegistration(t *testing.T) {
 	}
 }
 
-// The mirror image: an agent that boots online (the default for always-on slots) on a slot the
-// lease holds Offline has to be put back offline, or the gateway routes to a lent-out slot.
+// The mirror image: an agent that boots online (the default for always-on backends) on a backend the
+// lease holds Offline has to be put back offline, or the gateway routes to a lent-out backend.
 func TestReconcileSteadyOfflineCorrectsAgentDrift(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(1))
 	if _, err := h.reconcile(); err != nil {
@@ -1031,7 +1031,7 @@ func TestReconcileSteadyOfflineCorrectsAgentDrift(t *testing.T) {
 }
 
 // Unreachable is not drift: there is nothing to compare against, so no correction is attempted
-// and no error loop starts, but the condition says the slot is unverified.
+// and no error loop starts, but the condition says the backend is unverified.
 func TestReconcileSteadyReportsUnreachableAgent(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(1), newOfflineJob("offline-1", false))
 	h.remote.stateErr = errors.New("dial tcp: connection refused")
@@ -1062,7 +1062,7 @@ func TestReconcileOnlineRecordsTimeToReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.clock = h.clock.Add(1500 * time.Millisecond)
-	h.remote.agentReady = false // slot is online, the engine is still loading
+	h.remote.agentReady = false // backend is online, the engine is still loading
 	res, err := h.reconcile()
 	if err != nil {
 		t.Fatal(err)
@@ -1094,7 +1094,7 @@ func TestReconcileOnlineRecordsTimeToReady(t *testing.T) {
 	}
 	// Engine loaded: from here on the normal resync instead of the short poll.
 	if res, err = h.reconcile(); err != nil || res.RequeueAfter != resyncInterval {
-		t.Fatalf("a ready slot must stop the short poll, res=%+v err=%v", res, err)
+		t.Fatalf("a ready backend must stop the short poll, res=%+v err=%v", res, err)
 	}
 
 	// A new surge resets the readiness clock; the stale value must not survive.
@@ -1111,7 +1111,7 @@ func TestReconcileOnlineRecordsTimeToReady(t *testing.T) {
 	}
 }
 
-// An online slot whose engine never comes up must not stay on the short poll forever.
+// An online backend whose engine never comes up must not stay on the short poll forever.
 func TestReconcileReadinessProbeFallsBackToResync(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
 	h.bringOnline()
@@ -1130,7 +1130,7 @@ func TestReconcileReadinessProbeFallsBackToResync(t *testing.T) {
 }
 
 // A surge Workload or pod that outlived its Job (controller crashed between the delete steps)
-// holds the quota or the slot, and no transition looks at it once the lease is Offline.
+// holds the quota or the backend, and no transition looks at it once the lease is Offline.
 func TestReconcileSteadyOfflineRemovesLeftoverSurgeObjects(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, newLease(), newDeployment(1), newOfflineJob("offline-1", true))
@@ -1172,7 +1172,7 @@ func TestReconcileSteadyOfflineRemovesLeftoverSurgeObjects(t *testing.T) {
 	if lease.Status.DriftCorrections != 0 {
 		t.Fatalf("cleanup is not drift: driftCorrections = %d, want 0", lease.Status.DriftCorrections)
 	}
-	if events := drainEvents(h); len(events) != 1 || !strings.Contains(events[0], "SurgeObjectsCleaned") || !strings.Contains(events[0], "left behind while the slot is offline") || strings.Contains(events[0], "SlotDriftCorrected") {
+	if events := drainEvents(h); len(events) != 1 || !strings.Contains(events[0], "SurgeObjectsCleaned") || !strings.Contains(events[0], "left behind while the backend is offline") || strings.Contains(events[0], "SlotDriftCorrected") {
 		t.Fatalf("cleanup must be published as a normal cleanup event, not drift, events = %q", events)
 	}
 	if modes, _ := h.remote.calls(); len(modes) != 0 {

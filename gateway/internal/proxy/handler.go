@@ -127,7 +127,7 @@ func (h *Handler) Healthz(c *gin.Context) {
 func (h *Handler) ListModels(c *gin.Context) {
 	seen := make(map[string]map[string]any)
 	for _, b := range h.registry.Snapshot() {
-		// 只暴露 online 槽位，避免把离线/异常节点上的模型卖给客户端。
+		// 只暴露 online 后端，避免把离线/异常节点上的模型卖给客户端。
 		if !b.Routable() {
 			continue
 		}

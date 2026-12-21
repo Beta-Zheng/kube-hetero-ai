@@ -52,7 +52,7 @@ async def drain(args, client, report):
         resp = await client.post(args.fault_agent_url + "/admin/slot_state", json={"slot_mode": mode}, timeout=5)
         state = resp.raise_for_status().json()
         if state["slot_mode"] != mode or state["node_id"] != target:
-            raise RuntimeError("Agent did not confirm the requested slot state")
+            raise RuntimeError("Agent did not confirm the requested serving state")
 
     async def observe(mode):
         while True:

@@ -133,7 +133,7 @@ func (r *DiscoveryRegistry) CanForward(chosen BackendState, model string) bool {
 	return current.exclusion(model) == ""
 }
 
-// 备用节点等待首选节点失败期间，地址、模型和槽位都可能发生变化。
+// 备用节点等待首选节点失败期间，地址、模型和接流模式都可能发生变化。
 func (r *DiscoveryRegistry) AcquireFallback(candidate BackendState, model string) (BackendState, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

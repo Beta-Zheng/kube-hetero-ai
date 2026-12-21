@@ -1,11 +1,11 @@
-"""Contract tests for the slot/liveness semantics of hetero-node-agent.
+"""Contract tests for the backend/liveness semantics of hetero-node-agent.
 
 The control plane (Slot-Bridge controller, gateway) depends on these three facts:
 
-1. /health is liveness: it answers 200 even while the slot is offline.
-2. An offline slot is not routable, both at the gateway (slot_mode in /health) and at the agent
+1. /health is liveness: it answers 200 even while the backend is offline.
+2. An offline backend is not routable, both at the gateway (slot_mode in /health) and at the agent
    itself (/v1/chat/completions -> 503).
-3. An elastic slot boots in DEFAULT_SLOT_MODE, so an agent restart cannot re-advertise a slot.
+3. An elastic backend boots in DEFAULT_SLOT_MODE, so an agent restart cannot re-advertise a backend.
 
 Run: python -m pytest test_hetero_node_agent.py   (or: python test_hetero_node_agent.py)
 """
@@ -97,7 +97,7 @@ def test_elastic_slot_boots_offline_fail_closed():
     mod = _load_agent(DEFAULT_SLOT_MODE="offline")
     c = _client(mod)
     health = c.get("/health")
-    # Liveness must not depend on slot ownership: 200 even though the slot is offline.
+    # Liveness must not depend on backend ownership: 200 even though the backend is offline.
     assert health.status_code == 200
     body = health.json()
     assert body["slot_mode"] == "offline" and body["ready"] is False
@@ -112,7 +112,7 @@ def test_elastic_slot_boots_offline_fail_closed():
 
 
 def test_health_stays_200_across_slot_transitions():
-    """Regression: setting the slot offline used to turn /health into 503."""
+    """Regression: setting the backend offline used to turn /health into 503."""
     mod = _load_agent(DEFAULT_SLOT_MODE="online")
     c = _client(mod)
     for mode in ("offline", "sleeping", "online"):

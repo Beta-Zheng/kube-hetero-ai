@@ -9,7 +9,7 @@
 3. 推理接口：提供 OpenAI 兼容的 ``/v1/chat/completions``，既可在未接入
    真实引擎时按配置参数模拟生成，也可在配置 ``UPSTREAM_VLLM_URL`` 时把请求
    转发到上游 vLLM。
-4. 节点状态控制：通过 ``/admin/slot_state`` 暴露在线/离线/休眠、并发数、
+4. 节点状态控制：通过 ``/admin/slot_state`` 暴露接流模式（仅 online 接收新推理请求）、并发数、
    KV 缓存比例、RTT 等状态，供 Gateway / Controller 动态注入与观测。
 
 采集器与上游探测均带降级逻辑（失败时回退到 Mock 或跳过），以保证 Agent
@@ -103,7 +103,7 @@ class AgentConfig:
     * ``sim_rtt_ms``：模拟的节点网络往返时延，参与首 token 延迟计算。
     * ``served_models``：本节点声称可服务的模型列表；代理模式下会被上游
       ``/v1/models`` 的返回结果动态覆盖。
-    * ``slot_count``：槽位数量，供 KEDA 等外部控制器观测。
+    * ``slot_count``：兼容字段，仅记录配置的逻辑实例数，不分配设备资源。
     * ``tpot_ms``：每输出 token 耗时（毫秒），模拟模式下的生成节奏。
     * ``base_power_watts``：空载功耗基准，合成遥测的功耗基线。
     * ``stage_download_seconds`` / ``engine_load_seconds``：模型下载与推理
@@ -136,9 +136,9 @@ class AgentConfig:
     engine_load_seconds: float = float(os.getenv("ENGINE_LOAD_SECONDS", "12.5"))
     # 去掉尾部斜杠，保证后续拼接 "/health" 等路径时不会出现 "//"。
     upstream_vllm_url: str = os.getenv("UPSTREAM_VLLM_URL", "").strip().rstrip("/")
-    # Mode the slot boots in. An always-on slot boots "online"; an elastic slot that Kueue lends to
+    # Mode the backend boots in. An always-on backend boots "online"; an elastic backend that Kueue lends to
     # offline workloads must boot "offline" (fail closed), because slot_mode lives in memory and a
-    # restarted agent would otherwise re-advertise a slot that may currently belong to someone else.
+    # restarted agent would otherwise re-advertise a backend that may currently belong to someone else.
     default_slot_mode: Literal["online", "offline", "sleeping"] = os.getenv(
         "DEFAULT_SLOT_MODE", "online"
     ).strip().lower()  # type: ignore[assignment]
@@ -170,7 +170,7 @@ class SlotRuntimeState:
 
     字段含义：
 
-    * ``slot_mode``：节点槽位状态。``offline`` 时 ``/health`` 仍返回 200（``ready=False``），
+    * ``slot_mode``：后端接流模式，sleeping 也只阻止接流，不调用引擎休眠接口。``offline`` 时 ``/health`` 仍返回 200（``ready=False``），
       ``/ready`` 与推理接口返回 503 且模拟遥测归零；``sleeping`` 时保留少量基础占用；
       ``online`` 时正常服务。
     * ``active_requests``：当前进行中的模拟请求数。
@@ -178,7 +178,7 @@ class SlotRuntimeState:
     * ``injected_kv_cache_ratio``：外部注入的 KV 缓存占用比例；``None`` 表示
       未注入，此时按 ``active_requests`` 估算。
     * ``sim_rtt_ms``：当前生效的模拟 RTT。
-    * ``slot_count``：当前槽位数。
+    * ``slot_count``：配置的逻辑实例数。
     * ``model_running``：每个模型正在运行的请求数。
     * ``_lock``：保护上述字段的 ``asyncio.Lock``。
     """
@@ -238,12 +238,12 @@ class BaseHardwareCollector:
 class MockCollector(BaseHardwareCollector):
     """无 GPU 环境下使用的合成遥测采集器。
 
-    根据槽位状态与并发数合成出随负载变化的利用率、显存与功耗，用于开发、
+    根据接流模式与并发数合成出随负载变化的利用率、显存与功耗，用于开发、
     测试以及真实采集器不可用时的降级回退。
     """
 
     def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
-        """按当前槽位状态与负载合成一份遥测快照。"""
+        """按当前接流模式与负载合成一份遥测快照。"""
         total_bytes = cfg.vram_total_gb * GIB
         # 离线时完全不占用算力，仅保留总量信息；休眠时保留极低利用率与
         # 固定的基础显存（模拟常驻权重），避免指标出现突变式的零值。
@@ -689,7 +689,7 @@ app = FastAPI(title="KubeHetero-AI Node Agent", version="0.1.0", lifespan=lifesp
 
 
 class InferenceDrain:
-    """ASGI 调用覆盖响应体发送和流式断连清理。每个槽位使用单进程 Agent。"""
+    """ASGI 调用覆盖响应体发送和流式断连清理。每个后端使用单进程 Agent。"""
 
     def __init__(self, app):
         self.app = app
@@ -699,7 +699,7 @@ class InferenceDrain:
             return await self.app(scope, receive, send)
         # 同一事件循环内检查模式与引擎就绪状态并占用名额，中间不能 await。
         if state.slot_mode != "online":
-            response = JSONResponse({"detail": f"slot unavailable: {state.slot_mode}"}, status_code=503)
+            response = JSONResponse({"detail": f"inference unavailable: {state.slot_mode}"}, status_code=503)
             return await response(scope, receive, send)
         if state.injected_error_code is not None:
             response = JSONResponse(
@@ -753,7 +753,7 @@ class SlotStatePatch(BaseModel):
     """``/admin/slot_state`` 的部分更新请求体。
 
     所有字段均可选：请求中缺省的字段保持原值；数值字段带范围约束
-    （等待数 0..500、KV 比例 0..1、RTT 0..5000ms、槽位 1..8），防止外部
+    （等待数 0..500、KV 比例 0..1、RTT 0..5000ms、逻辑实例数 1..8），防止外部
     控制器注入越界值破坏模拟数据。
     """
 
@@ -808,7 +808,7 @@ def _synthesize_tokens(model: str, count: int) -> List[str]:
 async def _serving_status() -> Tuple[bool, str]:
     """Whether this agent currently serves inference, and why not if it does not."""
     if state.slot_mode != "online":
-        return False, f"slot unavailable: {state.slot_mode}"
+        return False, f"inference unavailable: {state.slot_mode}"
     if state.injected_error_code is not None:
         return False, f"injected error: {state.injected_error_code}"
     if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:
@@ -822,8 +822,8 @@ async def _serving_status() -> Tuple[bool, str]:
 async def health() -> JSONResponse:
     """进程存活检查（Liveness）：进程可达即返回 200。
 
-    槽位与上游就绪状态通过响应体中的 `slot_mode` 与 `ready` 字段返回，避免将进程存活探针与槽位所有权绑定，
-    防止 offline 槽位被 kubelet 误重启后回落默认在线状态。
+    接流模式与上游就绪状态通过响应体中的 `slot_mode` 与 `ready` 字段返回，避免将进程存活探针与接流模式绑定，
+    防止 offline 后端被 kubelet 误重启后回落默认在线状态。
     """
     ready, reason = await _serving_status()
     sample = _current_sample()
@@ -851,10 +851,10 @@ async def health() -> JSONResponse:
 
 @app.get("/ready")
 async def readiness() -> JSONResponse:
-    """Readiness for an always-on slot: 503 until inference can actually be served.
+    """Readiness for an always-on backend: 503 until inference can actually be served.
 
-    Do not wire this to the Service of an elastic slot: the control plane has to reach the agent
-    precisely while the slot is offline, and a not-ready endpoint is removed from the Service.
+    Do not wire this to the Service of an elastic backend: the control plane has to reach the agent
+    precisely while the backend is offline, and a not-ready endpoint is removed from the Service.
     """
     ready, reason = await _serving_status()
     if not ready:
@@ -918,7 +918,7 @@ async def list_models() -> Dict[str, Any]:
 
 @app.get("/admin/slot_state")
 async def get_slot_state() -> Dict[str, Any]:
-    """纯读当前槽位状态与最近一次硬件快照（不触发硬件子进程，不改写全局 Gauge）。"""
+    """纯读当前接流模式与最近一次硬件快照（不触发硬件子进程，不改写全局 Gauge）。"""
     sample = _current_sample()
     ready, _ = await _serving_status()
     return {
@@ -939,7 +939,7 @@ async def get_slot_state() -> Dict[str, Any]:
 
 @app.post("/admin/slot_state")
 async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
-    """外部注入槽位状态（KEDA / Gateway 控制入口）。
+    """更新接流模式和模拟参数，不启动或卸载上游模型。
 
     只更新请求中显式提供的字段；在 ``state._lock`` 内完成整组赋值，
     保证并发请求看到一致的状态组合而非半更新状态；返回更新后的完整快照。
@@ -1079,14 +1079,14 @@ def _lookup_and_record_prefix(key: str, prefix_tokens: int, prompt_tokens: int) 
 async def chat_completions(raw_request: Request) -> Any:
     """OpenAI 兼容的聊天补全接口（节点本地模拟 / 上游代理二选一）。
 
-    处理顺序：校验槽位在线 → 若配置上游则转发 → 否则解析请求、校验
+    处理顺序：校验后端在线 → 若配置上游则转发 → 否则解析请求、校验
     模型、等待并发名额、按配置延迟生成响应。
 
     关键约束：无论正常结束、异常还是客户端中途断开，都必须在 ``finally``
     中归还等待计数、并发信号量与 KV 占用，避免状态泄漏。
     """
     if state.slot_mode != "online":
-        raise HTTPException(status_code=503, detail=f"slot unavailable: {state.slot_mode}")
+        raise HTTPException(status_code=503, detail=f"inference unavailable: {state.slot_mode}")
     if state.injected_error_code is not None:
         raise HTTPException(status_code=state.injected_error_code, detail=f"injected error: {state.injected_error_code}")
     if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:

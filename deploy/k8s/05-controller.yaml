@@ -33,8 +33,8 @@ rules:
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["get", "list", "watch"]
-  # Pods: read-only for the handover (wait for offline pods to leave the slot); delete only for
-  # surge pods that outlived their Job while the slot is offline.
+  # Pods: read-only for the handover (wait for offline pods to terminate); delete only for
+  # surge pods that outlived their Job while the backend is offline.
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete", "get", "list", "watch"]

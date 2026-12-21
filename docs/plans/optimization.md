@@ -62,12 +62,12 @@
 
 ## P1 调度与故障恢复
 
-[SlotLease 控制器](../../controller/internal/controller/slotlease_controller.go) 是同步 K8s 调度与远端节点状态的 External Resource Reconciler。[本地测试](../../controller/internal/controller/slotlease_controller_test.go) 用新控制器读取保留的 API 对象和远端状态，覆盖以下重试场景。[k3d 实测](../../benchmark/results/k3d_kueue_restart.json)已覆盖控制器进程重启、Kueue 抢占和回收。远端接口使用 Mock，扩缩容由手动修改副本数触发。
+[GPUAllocation 控制器](../../controller/internal/controller/gpuallocation_controller.go) 是同步 K8s 调度与远端节点状态的 External Resource Reconciler。[本地测试](../../controller/internal/controller/gpuallocation_controller_test.go) 用新控制器读取保留的 API 对象和远端状态，覆盖以下重试场景。[k3d 实测](../../benchmark/results/k3d_kueue_restart.json)已覆盖控制器进程重启、Kueue 抢占和回收。远端接口使用 Mock，扩缩容由手动修改副本数触发。
 
-- Job 已暂停但 Pod 尚未退出时继续等待。远端上线后若状态写回冲突，下一次调谐可能重复调用远端接口，但只累计一次抢占。线上槽位数在状态写入成功后更新。只有离线 Job 全部暂停且活跃 Pod 为零才允许上线。对同一状态多次执行 Reconcile 时，只应有一个高优先级占位任务。
+- Job 已暂停但 Pod 尚未退出时继续等待。远端上线后若状态写回冲突，下一次调谐可能重复调用远端接口，但只累计一次抢占。在线实例数在状态写入成功后更新。只有离线 Job 全部暂停且活跃 Pod 为零才允许上线。对同一状态多次执行 Reconcile 时，只应有一个高优先级占位任务。
 - 撤销扩容时按 `status.surgeJobUID` 区分同名任务，后台删除本轮占位 Job 并清理对应 Workload。旧状态缺少扩容时间时不计算切换和就绪耗时，记录为 0。状态使用 `client.MergeFrom(orig)` 写回。
-- `REQUIRES_CLUSTER` 先更新 [SlotLease CRD](../../deploy/crd/hetero.ai_slotleases.yaml)，再升级控制器。旧 CRD 可能丢弃新增的 UID 字段。核对取消扩容时同名新 Job 和其他槽位的 Pod 仍在。
-- 槽位为 `offline` 时，`/health` 仍返回 200，网关根据 `ready` 和 `slot_mode` 排除节点。弹性实例的 Service 不使用 `/ready` 作为就绪探针。
+- `REQUIRES_CLUSTER` 先更新 [GPUAllocation CRD](../../deploy/crd/hetero.ai_gpuallocations.yaml)，再升级控制器。旧 CRD 可能丢弃新增的 UID 字段。核对取消扩容时同名新 Job 和其他实例的 Pod 仍在。
+- 接流模式为 `offline` 时，`/health` 仍返回 200，网关根据 `ready` 和 `slot_mode` 排除节点。弹性实例的 Service 不使用 `/ready` 作为就绪探针。
 
 [双副本网关测试](../../benchmark/README.md#A100-计量与故障恢复)已覆盖 PostgreSQL 停机、网关进程退出和重启。两轮共 32 笔请求，恢复后逐笔对账通过。测试时 Redis 始终可用。
 

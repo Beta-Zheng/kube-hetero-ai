@@ -17,7 +17,7 @@ import (
 	"github.com/charm/kube-hetero-ai/controller/internal/remotenode"
 )
 
-// enforceOfflineInvariants removes what must not exist while the slot is offline: the surge
+// enforceOfflineInvariants removes what must not exist while the backend is offline: the surge
 // Workload and the surge pod(s). endSurge deletes the Job, then the Workload, then patches status;
 // a crash between those steps (observed on the cluster: an admitted surge Workload outlived its
 // Job and kept the quota, the offline Job stayed suspended) leaves an object no later transition
@@ -77,8 +77,8 @@ func (r *GPUAllocationReconciler) surgeJobExists(ctx context.Context, lease *het
 }
 
 // probingReadiness reports whether the lease should be read back at the short interval: right
-// after the switch to online, and for as long as the slot is online without its engine having
-// been seen ready. Bounded by readinessProbeWindow so a slot that never becomes ready falls back
+// after the switch to online, and for as long as the backend is online without its engine having
+// been seen ready. Bounded by readinessProbeWindow so a backend that never becomes ready falls back
 // to the normal resync.
 func (r *GPUAllocationReconciler) probingReadiness(lease *heterov1.GPUAllocation) bool {
 	if lease.Status.Phase == heterov1.AllocationPhaseOnline && lease.Status.ReadyObservedAt != nil {
@@ -102,7 +102,7 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 	res := ctrl.Result{RequeueAfter: resync}
 	steadyReason, steadyMsg := "Offline", "no surge requested"
 	if want == remotenode.ModeOnline {
-		steadyReason, steadyMsg = "Online", "surge slot is registered in the gateway"
+		steadyReason, steadyMsg = "Online", "surge backend is registered in the gateway"
 	}
 
 	// Only a read-back that disagrees with the lease is drift (see the driftCorrections field
@@ -118,7 +118,7 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 			return res, newCondition(metav1.ConditionFalse, "CleanupFailed", err.Error()), err
 		}
 		if n > 0 {
-			cleanupNotes = append(cleanupNotes, fmt.Sprintf("removed %d surge object(s) left behind while the slot is offline", n))
+			cleanupNotes = append(cleanupNotes, fmt.Sprintf("removed %d surge object(s) left behind while the backend is offline", n))
 		}
 	}
 
@@ -132,7 +132,7 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 
 	if observed.SlotMode != want {
 		if err := r.setAgentMode(ctx, lease.Spec.Node.AgentURL, want); err != nil {
-			return res, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("re-apply slot mode %s: %w", want, err)
+			return res, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("re-apply serving mode %s: %w", want, err)
 		}
 		corrected = append(corrected, fmt.Sprintf("agent reported slot_mode=%s, re-applied %s", observed.SlotMode, want))
 	}
@@ -156,12 +156,12 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 		}
 		if len(summary.missing) > 0 {
 			if err := r.registerAcrossGateways(ctx, summary.missing, lease.Spec.Node.Registration); err != nil {
-				return res, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("re-register slot in gateway: %w", err)
+				return res, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("re-register backend in gateway: %w", err)
 			}
 			if len(targets) == 1 {
-				corrected = append(corrected, "slot was missing from the gateway routing table, registered again")
+				corrected = append(corrected, "backend was missing from the gateway routing table, registered again")
 			} else {
-				corrected = append(corrected, fmt.Sprintf("slot was missing from %d/%d gateway replica(s), registered again", len(summary.missing), len(targets)))
+				corrected = append(corrected, fmt.Sprintf("backend was missing from %d/%d gateway replica(s), registered again", len(summary.missing), len(targets)))
 			}
 		}
 		if len(corrected) == 0 && (!observed.Ready || summary.routable < summary.ready) {

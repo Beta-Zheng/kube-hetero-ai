@@ -27,7 +27,7 @@ KEDA 缩 2 -> 1
 3. 缩容时 `Draining` 表示 Agent 已收到停止接流请求，控制器仍在等待回读确认 offline、ready=false 且在途计数存在并为零。删除 `GPUAllocation` 时，`hetero.ai/gpuallocation-cleanup` 使用相同的排空与清理流程。旧 Agent 缺少计数或 Agent 不可达时保留占位资源，先恢复 Agent 和网络，再等待重试。
 4. 计数覆盖经过该 Agent 的模拟和代理请求，持续至 ASGI 响应结束或取消清理。它无法证明绕过 Agent 的请求已停止、上游已卸载模型或显存已释放。共享真实 GPU 前还需验证引擎资源释放或独立隔离机制。
 
-`REQUIRES_CLUSTER` 使用隔离测试槽位验证未准入、准入撤销、长 SSE 缩容和带 Finalizer 删除。记录 Workload UID、Agent 在途数、Gateway 路由状态及占位 Job 删除时间。请求未结束时不得由控制器提前删除占位 Job。
+`REQUIRES_CLUSTER` 使用独立的测试后端验证未准入、准入撤销、长 SSE 缩容和带 Finalizer 删除。记录 Workload UID、Agent 在途数、Gateway 路由状态及占位 Job 删除时间。请求未结束时不得由控制器提前删除占位 Job。
 
 ## CRD：`GPUAllocation`（`hetero.ai/v1alpha1`）
 

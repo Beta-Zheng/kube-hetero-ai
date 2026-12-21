@@ -10,7 +10,7 @@
 # status.offlinePodsActive / actual pods every 200ms, remove the injected pod at three different
 # times, and record whether phase=Online was ever sampled while the injected pod was still alive.
 #
-# Safe by construction: flock, preflight (no E2E wrapper, clean slot, KEDA paused), trap that
+# Safe by construction: flock, preflight (no E2E wrapper, clean backend, KEDA paused), trap that
 # scales back to 1 and deletes every injected object. DRY_RUN=1 only prints the command list.
 #
 # Usage: bash deploy/e2e/probe_switchover_race.sh [rounds]   (stdout = JSON conclusion)

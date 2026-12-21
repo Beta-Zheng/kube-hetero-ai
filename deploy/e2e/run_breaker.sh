@@ -62,7 +62,7 @@ curl -s --max-time 5 -X POST "$GW/admin/tenants/t-breaker/quota" -H 'Content-Typ
 backends() { curl -s --max-time 5 "$GW/admin/backends" | python3 -c '
 import json, sys
 for b in json.load(sys.stdin)["backends"]:
-    print("  %-22s healthy=%s slot=%s ready=%s err=%s" % (
+    print("  %-22s healthy=%s mode=%s ready=%s err=%s" % (
         b["endpoint"]["node_id"], b["healthy"], b["slot_mode"], b.get("ready"), b.get("last_error", "")))'; }
 echo "waiting for slow-node to become healthy in gateway..."
 for i in $(seq 1 20); do

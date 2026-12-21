@@ -161,7 +161,7 @@ uv run --with httpx python benchmark/runners/cluster/run_routing_comparison.py c
 | [E3 混部](runners/cluster/run_a100_e3_colocation.py) | 预热后计时；在线结束后停止发送离线请求，吞吐分母计入离线收尾耗时 `drain_s`，逐笔核对输入/输出 Token 数。 |
 | [E4 Kueue 抢占](runners/cluster/run_e4_kueue_5stage.py) | 使用独立 Deployment 与匹配离线 Job，记录 Suspend、Pod 退出、Agent/Controller 上线、网关就绪与推理成功时刻；缩容后校验离线恢复与 Workload 清理。 |
 | [E5 断连计费](runners/cluster/run_gce_gateway_audit_gemma4.py) | 使用干净租户执行预热 1 笔、延迟 10 笔、断连/正常 15 笔、图片 5 笔；客户端提前停读导致的状态差异单列报告。 |
-| [E6 计划下线](runners/cluster/run_e6_failover.py) | 多节点同模型轮询，经 Agent 切换槽位；仅统计观测下线后发起的切换请求，并校验恢复回流。不覆盖进程崩溃或断网。 |
+| [E6 计划下线](runners/cluster/run_e6_failover.py) | 多节点同模型轮询，经 Agent 变更后端接流状态；仅统计观测下线后发起的切换请求，并校验恢复回流。不覆盖进程崩溃或断网。 |
 
 ---
 

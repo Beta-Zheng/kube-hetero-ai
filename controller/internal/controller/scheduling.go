@@ -32,7 +32,7 @@ var (
 //
 // Kueue does not set an ownerReference on the Workload of a Job that is already owned by
 // another controller (this GPUAllocation), so deleting the Job alone leaves an admitted Workload
-// holding the slot quota and the offline workload is never re-admitted. Observed on the
+// holding the elastic GPU quota and the offline workload is never re-admitted. Observed on the
 // cluster: offline Job stayed suspended for minutes after the surge Job was gone.
 // The Job is deleted first so Kueue's job controller does not recreate the Workload in between.
 //
@@ -174,7 +174,7 @@ func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *h
 }
 
 // offlinePodsActive counts offline pods that have not terminated yet. A pod counts from Pending
-// through terminated: one with a deletionTimestamp is still on the node, still holding the slot,
+// through terminated: one with a deletionTimestamp is still on the node, still using the elastic resource,
 // until the kubelet confirms it is gone.
 func (r *GPUAllocationReconciler) offlinePodsActive(ctx context.Context, lease *heterov1.GPUAllocation) (int, error) {
 	defer measureStage("offline_pods")()
@@ -194,7 +194,7 @@ func (r *GPUAllocationReconciler) offlinePodsActive(ctx context.Context, lease *
 	return active, nil
 }
 
-// surgeJob builds the high-priority, Kueue-managed placeholder Job that contends for the slot.
+// surgeJob builds the high-priority, Kueue-managed placeholder Job that contends for the elastic GPU quota.
 func (r *GPUAllocationReconciler) surgeJob(lease *heterov1.GPUAllocation) *batchv1.Job {
 	image := lease.Spec.SurgeJob.Image
 	if image == "" {

@@ -143,15 +143,15 @@ func TestMetricsAndRecovery(t *testing.T) {
 	}
 	offline.Store(true)
 	if poll().Healthy {
-		t.Fatal("offline slot remained routable")
+		t.Fatal("offline backend remained routable")
 	}
 	offline.Store(false)
 	if poll().Healthy {
-		t.Fatal("stale metrics restored an offline slot")
+		t.Fatal("stale metrics restored an offline backend")
 	}
 	fail.Store(false)
 	if !poll().Healthy {
-		t.Fatal("complete probe failed to recover slot")
+		t.Fatal("complete probe failed to recover backend")
 	}
 	fail.Store(true)
 	r.SetRecoveryPolicy(RecoveryPolicy{StrictMetrics: true})

@@ -28,7 +28,7 @@ func (r *GPUAllocationReconciler) beginSurge(ctx context.Context, lease *heterov
 }
 
 // completeSurge promotes Preempting to Online once every offline Job is suspended by Kueue and no
-// offline pod holds the slot any more.
+// offline pod uses the elastic resource any more.
 func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *heterov1.GPUAllocation) (ctrl.Result, metav1.Condition, error) {
 	if err := r.ensureSurgeJob(ctx, lease); err != nil {
 		return ctrl.Result{}, metav1.Condition{}, err
@@ -55,7 +55,7 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 	lease.Status.OfflinePodsActive = active
 	if active > 0 {
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting},
-			newCondition(metav1.ConditionFalse, "Preempting", fmt.Sprintf("waiting for %d offline pod(s) to exit the slot", active)),
+			newCondition(metav1.ConditionFalse, "Preempting", fmt.Sprintf("waiting for %d offline pod(s) to terminate", active)),
 			nil
 	}
 
@@ -72,7 +72,7 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "PendingAdmission", "waiting for the current Kueue Workload"), readErr
 	}
 	if err := r.setAgentMode(ctx, lease.Spec.Node.AgentURL, remotenode.ModeOnline); err != nil {
-		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("enable slot online: %w", err)
+		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "AgentCallFailed", err.Error()), fmt.Errorf("enable online inference: %w", err)
 	}
 	targets, _, err := r.gatewayTargets(ctx, lease)
 	if err != nil {
@@ -85,7 +85,7 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "GatewayNotReady", "no ready gateway replicas"), nil
 	}
 	if err := r.registerAcrossGateways(ctx, targets, lease.Spec.Node.Registration); err != nil {
-		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("register slot in gateway: %w", err)
+		return ctrl.Result{}, newCondition(metav1.ConditionFalse, "GatewayCallFailed", err.Error()), fmt.Errorf("register backend in gateway: %w", err)
 	}
 
 	lease.Status.Preemptions++

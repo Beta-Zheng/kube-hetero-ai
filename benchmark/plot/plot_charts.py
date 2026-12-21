@@ -146,7 +146,7 @@ def plot_exp3_colocation() -> Path:
     data = load_json(ROOT / "benchmark" / "results" / "real_c500_exp3_colocation.json")
     phases = [
         ("Baseline\n(Unisolated)", data["baseline"]),
-        ("Isolated Colocation\n(Slot-0 + Slot-1)", data["isolated_colocation"]),
+        ("Concurrent serving\n(online + batch)", data["isolated_colocation"]),
         ("Peak Preemption\n(Dual-Slot Online)", data["peak_preemption_dual_slot"]),
     ]
     labels = [p[0] for p in phases]
@@ -197,7 +197,7 @@ def plot_exp3_colocation() -> Path:
     ax2.text(
         0.56,
         0.72,
-        f"Slot-1 switchover: {sw_s:.2f}s",
+        f"Registration + gateway probe: {sw_s:.2f}s",
         transform=ax2.transAxes,
         ha="center",
         fontsize=9,

@@ -406,7 +406,7 @@ async def _run_timed_offline_loop(
 
 
 async def run_exp3_baseline() -> None:
-    print("\n=== Real C500 Experiment 3 Baseline: Mixed Online+Offline on Single Slot-0 ===")
+    print("\n=== Real C500 Experiment 3 Baseline: Mixed Online+Offline on One Backend ===")
     t_id, key = "tenant-real-exp3", "sk-real-exp3"
     async with httpx.AsyncClient(timeout=180.0) as client:
         await reset_tenant(client, t_id, key, 20000000)
@@ -444,10 +444,10 @@ async def run_exp3_treatment() -> None:
     t_id, key = "tenant-real-exp3", "sk-real-exp3"
     async with httpx.AsyncClient(timeout=180.0) as client:
         await reset_tenant(client, t_id, key, 20000000)
-        # Warm up Slot-1 directly
+        # Warm up the elastic backend directly
         await stream_request(client, SLOT1_URL, None, "Qwen3.5-9B", make_prompt(128), 16)
 
-        # Phase A: Online on Slot-0 (via Gateway) isolated from Offline batch on Slot-1
+        # Phase A: Gateway traffic on the base backend, direct batch traffic on the elastic backend
         stop_off = asyncio.Event()
         off_task = asyncio.create_task(_run_timed_offline_loop(client, SLOT1_URL, None, 4, stop_off))
         await asyncio.sleep(2.0)
@@ -460,7 +460,7 @@ async def run_exp3_treatment() -> None:
         stop_off.set()
         off_res = await off_task
 
-        # Phase B: Preempt offline on Slot-1 -> register Slot-1 into Gateway -> 8-conc online surge across both slots
+        # Phase B: Batch has finished. Register the warm backend before increasing online concurrency.
         t_sw0 = time.perf_counter()
         reg = await client.post(
             f"{GATEWAY_URL}/admin/nodes/register",
@@ -474,7 +474,7 @@ async def run_exp3_treatment() -> None:
             },
         )
         reg.raise_for_status()
-        # Verify Slot-1 serves an immediate online request via Gateway (round-robin / least-conn)
+        # A gateway probe may hit either backend.
         probe = await stream_request(client, GATEWAY_URL, key, "Qwen3.5-9B", make_prompt(128), 16, policy="round-robin")
         switchover_ms = (time.perf_counter() - t_sw0) * 1000.0
 

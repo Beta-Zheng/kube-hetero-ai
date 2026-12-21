@@ -14,7 +14,7 @@ import (
 
 const cleanupFinalizer = "hetero.ai/gpuallocation-cleanup"
 
-var errDraining = errors.New("slot drain pending")
+var errDraining = errors.New("backend drain pending")
 
 // 同名 Job 可被重建。只接受当前 UID 唯一对应的、未被撤销的准入记录。
 func (r *GPUAllocationReconciler) admitted(ctx context.Context, l *heterov1.GPUAllocation) (bool, error) {
