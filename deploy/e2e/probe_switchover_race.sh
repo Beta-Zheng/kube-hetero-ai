@@ -50,7 +50,6 @@ PLAN
   exit 0
 fi
 
-: >"$SUMMARY"
 exec 9>"$LOCK"
 flock -n 9 || { echo "another probe holds $LOCK" >&2; exit 91; }
 
@@ -67,10 +66,14 @@ cleanup() {
   kubectl -n "$NS" delete job "$LEASE-surge" --wait=false --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "$NS" annotate scaledobject "$SO" autoscaling.keda.sh/paused=true --overwrite >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
-
 preflight() {
-  local w j p s r k ph
+  local w j p s r k ph targets
+  # A paused ScaledObject can still have an HPA that overwrites manual scaling.
+  targets=$(kubectl -n "$NS" get hpa -o jsonpath='{range .items[*]}{.spec.scaleTargetRef.kind}/{.spec.scaleTargetRef.name}{"\n"}{end}') || return 1
+  if grep -Fxq "Deployment/$DEP" <<<"$targets"; then
+    log "HPA still targets $DEP; manual scaling is not isolated"
+    return 1
+  fi
   w=$(pgrep -fc 'run_e2e\.sh|kha_e2e_.*\.sh' || true)
   j=$(kubectl -n "$NS" get jobs -l hetero.ai/workload=offline-batch -o name 2>/dev/null | wc -l)
   p=$(kubectl -n "$NS" get pods -l hetero.ai/workload=offline-batch -o name 2>/dev/null | wc -l)
@@ -184,6 +187,8 @@ EOF
 }
 
 if ! preflight; then log "preflight failed; aborting without writes"; exit 92; fi
+trap cleanup EXIT
+: >"$SUMMARY"
 rc=0
 for r in $(seq 1 "$ROUNDS"); do
   hold="${HOLDS[$((r - 1))]:-8}"
@@ -191,7 +196,7 @@ for r in $(seq 1 "$ROUNDS"); do
   if ! preflight; then log "round $r left the cluster dirty; stopping"; rc=1; break; fi
 done
 
-python3 - "$SUMMARY" <<'PY' || rc=1
+python3 - "$SUMMARY" "$ROUNDS" <<'PY' || rc=1
 import json, sys
 rows = []
 reproduced = False
@@ -210,14 +215,20 @@ with open(sys.argv[1]) as f:
             "sample_lines": int(lines or 0),
         })
         reproduced = reproduced or race == "yes"
+complete = len(rows) == int(sys.argv[2]) and all(r["reached_online"] and r["sample_lines"] for r in rows)
 print(json.dumps({
+    "complete": complete,
     "stage": "C-2-C1: switchover window probe (injected offline-labelled pod)",
     "head": "probe_switchover_race.sh",
     "method": "3 rounds with injection hold 2/8/25s; 200ms sampling of phase, SurgeReady message, status.offlinePodsActive and actual pod phases; injected pod carries only the offline-batch label (no Kueue queue, no elastic-gpu request).",
     "rounds": rows,
     "reproduced": reproduced,
     "window_note": "completeSurge checks offlinePodsActive==0, then calls SetSlotMode/RegisterNode, then writes phase=Online in the SAME reconcile. There is no externally visible intermediate state, so an external probe cannot reliably inject inside that window; unit-level injection into fakeRemote would be required to force it.",
-    "verdict": "reproduced: trigger C-2-C2 (controller re-check) in a separate plan" if reproduced else "not reproduced: check point held in every round; treat the TOCTOU window as theoretical until unit-level evidence",
+    "verdict": "early admission observed" if reproduced else (
+        "no early admission sampled" if complete else "inconclusive: missing samples or Online transition"
+    ),
 }, indent=2))
+if reproduced or not complete:
+    sys.exit(1)
 PY
 exit "$rc"
