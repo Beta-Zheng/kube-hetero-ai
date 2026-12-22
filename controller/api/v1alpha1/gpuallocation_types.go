@@ -60,7 +60,7 @@ type AllocationNode struct {
 	// DeviceUUID enables agent-managed inference engine lifecycle on an exclusive GPU.
 	// +kubebuilder:validation:Pattern="^(GPU|MX)-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 	DeviceUUID string `json:"deviceUUID,omitempty"`
-	// agentURL is the base URL of the remote agent (e.g. "http://c500-slot1:8000").
+	// agentURL is the base URL of the remote agent (e.g. "http://c500-elastic-1:8000").
 	AgentURL string `json:"agentURL"`
 
 	// registration is forwarded verbatim to the gateway /admin/nodes/register endpoint.
@@ -163,9 +163,9 @@ type GPUAllocationStatus struct {
 	// +optional
 	DriftCorrections int64 `json:"driftCorrections,omitempty"`
 
-	// observedSlotMode and agentReady are the last state read back from the agent.
+	// observedServingMode and agentReady are the last state read back from the agent.
 	// +optional
-	ObservedSlotMode string `json:"observedSlotMode,omitempty"`
+	ObservedServingMode string `json:"observedServingMode,omitempty"`
 	// +optional
 	AgentReady *bool `json:"agentReady,omitempty"`
 

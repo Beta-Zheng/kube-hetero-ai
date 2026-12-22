@@ -79,7 +79,7 @@ type BackendState struct {
 	Endpoint            config.BackendEndpoint     `json:"endpoint"`
 	Healthy             bool                       `json:"healthy"`
 	ConsecutiveFailures int                        `json:"consecutive_failures"`
-	SlotMode            string                     `json:"slot_mode"`
+	ServingMode         string                     `json:"serving_mode"`
 	VRAMTotalGB         float64                    `json:"vram_total_gb"`
 	VRAMUsedGB          float64                    `json:"vram_used_gb"`
 	GPUUtilRatio        float64                    `json:"gpu_util_ratio"`
@@ -144,7 +144,7 @@ func (r *DiscoveryRegistry) Register(ep config.BackendEndpoint) config.BackendEn
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b := &BackendState{Endpoint: ep, SlotMode: "unknown", RTTMs: 100, EndpointGeneration: 1}
+	b := &BackendState{Endpoint: ep, ServingMode: "unknown", RTTMs: 100, EndpointGeneration: 1}
 	if old := r.backends[ep.NodeID]; old != nil {
 		old.clearGauge()
 		if old.Endpoint.URL == ep.URL {
@@ -281,7 +281,7 @@ type healthPayload struct {
 	Deployments  map[string]ModelDeployment `json:"model_deployments"`
 	Status       string                     `json:"status"`
 	NodeID       string                     `json:"node_id"`
-	SlotMode     string                     `json:"slot_mode"`
+	ServingMode  string                     `json:"serving_mode"`
 	// Ready is the agent's own verdict on "can serve now" (backend online and upstream vLLM ready).
 	// /health is liveness and returns 200 regardless, so routability must come from the body.
 	// A pointer keeps agents that predate the field routable.
@@ -342,8 +342,8 @@ func (r *DiscoveryRegistry) observeUnavailable(ep probeTarget, h healthPayload) 
 	b.ProbeHealthy = false
 	b.HalfOpen = false
 	b.Ready = h.Ready != nil && *h.Ready
-	if h.SlotMode != "" {
-		b.SlotMode = h.SlotMode
+	if h.ServingMode != "" {
+		b.ServingMode = h.ServingMode
 	}
 	b.LastUpdated = time.Now()
 	b.publish()
@@ -386,7 +386,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep probeTarget) {
 		r.recordFailure(ep, "invalid health json: "+err.Error())
 		return
 	}
-	if (hp.SlotMode != "" && hp.SlotMode != "online") || (hp.Ready != nil && !*hp.Ready) {
+	if (hp.ServingMode != "" && hp.ServingMode != "online") || (hp.Ready != nil && !*hp.Ready) {
 		r.observeUnavailable(ep, hp)
 	}
 	<-done
@@ -411,10 +411,10 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep probeTarget) {
 	if hp.Vendor != "" {
 		b.Endpoint.Vendor = hp.Vendor
 	}
-	if hp.SlotMode != "" {
-		b.SlotMode = hp.SlotMode
+	if hp.ServingMode != "" {
+		b.ServingMode = hp.ServingMode
 	} else {
-		b.SlotMode = "online"
+		b.ServingMode = "online"
 	}
 	if hp.VRAMTotalGB > 0 {
 		b.VRAMTotalGB = hp.VRAMTotalGB
@@ -468,7 +468,7 @@ func (r *DiscoveryRegistry) pollOne(ctx context.Context, ep probeTarget) {
 	b.KVObserved = hp.ProxyEnabled && parsed.kvObserved
 	b.RealGPU = parsed.realGPU && (hp.Mode == "nvidia" || hp.Mode == "metax")
 	b.LastError = b.CircuitError
-	if b.CircuitOpen && b.Ready && b.SlotMode == "online" && now.Sub(b.OpenedAt) >= r.policy.Cooldown {
+	if b.CircuitOpen && b.Ready && b.ServingMode == "online" && now.Sub(b.OpenedAt) >= r.policy.Cooldown {
 		if r.policy.HalfOpen {
 			b.HalfOpen = true
 		} else {

@@ -31,7 +31,7 @@ spec:
             - |
               import json, time
               from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-              HEALTH = json.dumps({"status":"ok","node_id":"slow-node","slot_mode":"online","gpu_model":"MetaX-C500-64G","vendor":"metax","served_models":["slow-model"],"vram_total_gb":64}).encode()
+              HEALTH = json.dumps({"status":"ok","node_id":"slow-node","serving_mode":"online","gpu_model":"MetaX-C500-64G","vendor":"metax","served_models":["slow-model"],"vram_total_gb":64}).encode()
               METRICS = b"hetero_gpu_mem_total_bytes 68719476736\nhetero_node_rtt_ms 30\n"
               class H(BaseHTTPRequestHandler):
                   def log_message(self, *a): pass
@@ -63,7 +63,7 @@ backends() { curl -s --max-time 5 "$GW/admin/backends" | python3 -c '
 import json, sys
 for b in json.load(sys.stdin)["backends"]:
     print("  %-22s healthy=%s mode=%s ready=%s err=%s" % (
-        b["endpoint"]["node_id"], b["healthy"], b["slot_mode"], b.get("ready"), b.get("last_error", "")))'; }
+        b["endpoint"]["node_id"], b["healthy"], b["serving_mode"], b.get("ready"), b.get("last_error", "")))'; }
 echo "waiting for slow-node to become healthy in gateway..."
 for i in $(seq 1 20); do
   if curl -s --max-time 5 "$GW/admin/backends" | python3 -c 'import json,sys; b=[x for x in json.load(sys.stdin)["backends"] if x["endpoint"]["node_id"]=="slow-node"]; sys.exit(0 if b and b[0]["healthy"] else 1)'; then

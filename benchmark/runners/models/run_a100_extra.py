@@ -187,7 +187,7 @@ def ensure_agent_running(served_models: str = "Qwen3.5-9B") -> Dict[str, Any]:
             "VRAM_TOTAL_GB": "40",
             "SIM_RTT_MS": "180",
             "SERVED_MODELS": served_models,
-            "SLOT_COUNT": "1",
+            "INSTANCE_COUNT": "1",
             "UPSTREAM_VLLM_URL": VLLM_URL,
         }
     )

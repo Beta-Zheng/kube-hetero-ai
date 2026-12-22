@@ -392,7 +392,7 @@ func FilterEligible(backends []BackendState, model string) []BackendState {
 func (b BackendState) exclusion(model string) string {
 	if !b.Routable() {
 		switch {
-		case b.SlotMode != "online":
+		case b.ServingMode != "online":
 			return "backend"
 		case b.CircuitOpen:
 			return "circuit"

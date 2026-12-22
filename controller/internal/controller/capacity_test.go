@@ -100,12 +100,12 @@ func TestLiveDeviceQueue(t *testing.T) {
 		must(c.Create(ctx, o))
 		return o
 	}
-	cq := create("ClusterQueue", "", strings.NewReplacer("NAMESPACE", ns.Name, "RESOURCE", l.Spec.GPUResource).Replace(`{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"NAMESPACE"}},"preemption":{"withinClusterQueue":"LowerPriority"},"resourceGroups":[{"coveredResources":["cpu","memory","pods","RESOURCE"],"flavors":[{"name":"flavor-virtual-slot","resources":[{"name":"cpu","nominalQuota":"1"},{"name":"memory","nominalQuota":"1Gi"},{"name":"pods","nominalQuota":"4"},{"name":"RESOURCE","nominalQuota":"1"}]}]}]}`))
+	cq := create("ClusterQueue", "", strings.NewReplacer("NAMESPACE", ns.Name, "RESOURCE", l.Spec.GPUResource).Replace(`{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"NAMESPACE"}},"preemption":{"withinClusterQueue":"LowerPriority"},"resourceGroups":[{"coveredResources":["cpu","memory","pods","RESOURCE"],"flavors":[{"name":"flavor-elastic-gpu","resources":[{"name":"cpu","nominalQuota":"1"},{"name":"memory","nominalQuota":"1Gi"},{"name":"pods","nominalQuota":"4"},{"name":"RESOURCE","nominalQuota":"1"}]}]}]}`))
 	cleanup(cq)
 	create("LocalQueue", ns.Name, `{"clusterQueue":"`+ns.Name+`"}`)
 	must(c.Create(ctx, l))
 	n := 0
-	m := &engineRemote{fakeRemote: &fakeRemote{}, state: remotenode.SlotState{EngineState: remotenode.EngineState{DeviceUUID: gpuUUID, Allocation: ns.Name + "/" + l.Name, Revision: "one", Phase: "Idle"}, ReadyReported: true, Inflight: &n, SlotMode: "offline"}}
+	m := &engineRemote{fakeRemote: &fakeRemote{}, state: remotenode.BackendState{EngineState: remotenode.EngineState{DeviceUUID: gpuUUID, Allocation: ns.Name + "/" + l.Name, Revision: "one", Phase: "Idle"}, ReadyReported: true, Inflight: &n, ServingMode: "offline"}}
 	r := &GPUAllocationReconciler{Client: c, Scheme: scheme, Remote: m}
 	offline := r.surgeJob(l)
 	offline.Name = "batch"

@@ -9,7 +9,7 @@ from runners.cluster.run_routing_comparison import candidates, compare, payload,
 
 def test_eligible_nodes_and_prefix_trace():
     nodes = [dict(endpoint=dict(node_id=name, gpu_model="gpu"), healthy=True, ready=True,
-                  slot_mode="online", served_models=["demo"], vram_total_gb=40) for name in ("a", "b")]
+                  serving_mode="online", served_models=["demo"], vram_total_gb=40) for name in ("a", "b")]
     assert set(candidates(nodes, "demo")) == {"a", "b"}
     nodes[1]["model_deployments"] = {"demo": {"required_vram_gb": 60}}
     with pytest.raises(ValueError, match="REQUIRES_CLUSTER"):

@@ -27,7 +27,7 @@ spec:
   resourceGroups:
     - coveredResources: [cpu, memory, pods, {resource}]
       flavors:
-        - name: flavor-virtual-slot
+        - name: flavor-elastic-gpu
           resources:
             - {{name: cpu, nominalQuota: "1"}}
             - {{name: memory, nominalQuota: "1Gi"}}

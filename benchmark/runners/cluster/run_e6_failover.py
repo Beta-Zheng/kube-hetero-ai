@@ -19,14 +19,14 @@ async def drain(args, client, report):
         return {b["endpoint"]["node_id"]: b for b in r.raise_for_status().json()["backends"]}
 
     def eligible(b):
-        return (b["healthy"] and b["ready"] and b["slot_mode"] == "online"
+        return (b["healthy"] and b["ready"] and b["serving_mode"] == "online"
                 and args.model in (b.get("served_models") or []))
 
     health = (await client.get(args.fault_agent_url + "/health")).raise_for_status().json()
     target = args.fault_node
     nodes = {name for name, b in (await backends()).items() if eligible(b)}
     if (target not in nodes or len(nodes) < 2 or health["node_id"] != target or not health["ready"]
-            or health["slot_mode"] != "online" or args.model not in (health.get("served_models") or [])):
+            or health["serving_mode"] != "online" or args.model not in (health.get("served_models") or [])):
         raise RuntimeError("Check agent identity, readiness and model on both nodes")
     report["initial_healthy_nodes"] = sorted(nodes)
 
@@ -49,15 +49,15 @@ async def drain(args, client, report):
         return row
 
     async def set_mode(mode):
-        resp = await client.post(args.fault_agent_url + "/admin/slot_state", json={"slot_mode": mode}, timeout=5)
+        resp = await client.post(args.fault_agent_url + "/admin/backend_state", json={"serving_mode": mode}, timeout=5)
         state = resp.raise_for_status().json()
-        if state["slot_mode"] != mode or state["node_id"] != target:
+        if state["serving_mode"] != mode or state["node_id"] != target:
             raise RuntimeError("Agent did not confirm the requested serving state")
 
     async def observe(mode):
         while True:
             node = (await backends())[target]
-            if node["slot_mode"] == mode and eligible(node) == (mode == "online"):
+            if node["serving_mode"] == mode and eligible(node) == (mode == "online"):
                 return time.perf_counter()
             await asyncio.sleep(0.1)
 
@@ -87,7 +87,7 @@ async def drain(args, client, report):
             await asyncio.sleep(0.4)
     finally:
         recovery = time.perf_counter()
-        await set_mode(health["slot_mode"])
+        await set_mode(health["serving_mode"])
         admitted = await asyncio.wait_for(observe("online"), 15)
         metrics["recovery_readmit_ms"] = (admitted - recovery) * 1000
         report["restored"] = True

@@ -1,21 +1,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: online-slot-lease
+  name: online-capacity
   namespace: kube-hetero-ai
   labels:
     app.kubernetes.io/part-of: kube-hetero-ai
-    app.kubernetes.io/component: slot-lease
+    app.kubernetes.io/component: capacity-signal
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/component: slot-lease
+      app.kubernetes.io/component: capacity-signal
   template:
     metadata:
       labels:
         app.kubernetes.io/part-of: kube-hetero-ai
-        app.kubernetes.io/component: slot-lease
+        app.kubernetes.io/component: capacity-signal
     spec:
       containers:
         - name: lease-holder
@@ -33,13 +33,13 @@ spec:
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
-  name: c500-online-slot-scaler
+  name: c500-online-scaler
   namespace: kube-hetero-ai
   labels:
     app.kubernetes.io/part-of: kube-hetero-ai
 spec:
   scaleTargetRef:
-    name: online-slot-lease
+    name: online-capacity
   minReplicaCount: 1
   maxReplicaCount: 2
   pollingInterval: 5
@@ -51,8 +51,8 @@ spec:
           stabilizationWindowSeconds: 15
   # The trigger must measure the pressure on the capacity that already exists: the base backend
   # (node_id moark-c500-mock). A prefix match such as moark-c500.* also picks up the elastic
-  # backend (moark-c500-slot1) once it is online, so the backend being scaled would feed its own scaler
-  # and a saturated slot-1 could never scale itself back down.
+  # backend (moark-c500-elastic-1) once it is online, so the backend being scaled would feed its own scaler
+  # and a saturated elastic backend could never scale itself back down.
   triggers:
     - type: prometheus
       metadata:

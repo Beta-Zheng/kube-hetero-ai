@@ -17,7 +17,7 @@ def candidates(backends, model):
     nodes = {}
     for b in backends:
         ep = b["endpoint"]
-        if not b["healthy"] or b["slot_mode"] != "online" or not b["ready"]:
+        if not b["healthy"] or b["serving_mode"] != "online" or not b["ready"]:
             continue
         if model not in (b.get("served_models") or []):
             continue

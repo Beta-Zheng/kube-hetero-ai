@@ -70,38 +70,38 @@ func hasBackend(reg *DiscoveryRegistry, nodeID string) (BackendState, bool) {
 func TestGPUAllocationSyncerRebuildsOnStartupAndWatchesLifecycle(t *testing.T) {
 	const ns = "kube-hetero-ai"
 
-	var slot1Online atomic.Bool
-	slot1Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var firstOnline atomic.Bool
+	firstServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
-			if slot1Online.Load() {
-				fmt.Fprint(w, `{"status":"ok","node_id":"moark-c500-slot1","slot_mode":"online","ready":true}`)
+			if firstOnline.Load() {
+				fmt.Fprint(w, `{"status":"ok","node_id":"moark-c500-elastic-1","serving_mode":"online","ready":true}`)
 			} else {
-				fmt.Fprint(w, `{"status":"ok","node_id":"moark-c500-slot1","slot_mode":"offline","ready":false}`)
+				fmt.Fprint(w, `{"status":"ok","node_id":"moark-c500-elastic-1","serving_mode":"offline","ready":false}`)
 			}
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer slot1Srv.Close()
+	defer firstServer.Close()
 
-	slot2Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	secondServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
-			fmt.Fprint(w, `{"status":"ok","node_id":"moark-c500-slot2","slot_mode":"online","ready":true}`)
+			fmt.Fprint(w, `{"status":"ok","node_id":"moark-c500-elastic-2","serving_mode":"online","ready":true}`)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer slot2Srv.Close()
+	defer secondServer.Close()
 
 	staticEp := config.BackendEndpoint{NodeID: "static-c500", URL: "http://static-c500:8000", Vendor: "metax"}
 	reg := NewDiscoveryRegistry([]config.BackendEndpoint{staticEp}, time.Hour)
-	reg.client = slot1Srv.Client()
+	reg.client = firstServer.Client()
 
 	scheme := runtime.NewScheme()
 	listKinds := map[schema.GroupVersionResource]string{
 		GPUAllocationGVR: "GPUAllocationList",
 	}
-	existing := makeGPUAllocationObj(ns, "c500-slot-1", "moark-c500-slot1", slot1Srv.URL, "Offline")
+	existing := makeGPUAllocationObj(ns, "c500-elastic-1", "moark-c500-elastic-1", firstServer.URL, "Offline")
 	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, existing)
 
 	var (
@@ -125,39 +125,39 @@ func TestGPUAllocationSyncerRebuildsOnStartupAndWatchesLifecycle(t *testing.T) {
 		t.Fatal("expected syncer.Synced() == true")
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
-		b, ok := hasBackend(reg, "moark-c500-slot1")
-		return ok && b.SlotMode == "offline"
+		b, ok := hasBackend(reg, "moark-c500-elastic-1")
+		return ok && b.ServingMode == "offline"
 	}, "initial GPUAllocation registration and probe")
 
 	// 2. Phase transition Online triggers immediate re-probe without waiting for poll tick.
-	slot1Online.Store(true)
-	updated := makeGPUAllocationObj(ns, "c500-slot-1", "moark-c500-slot1", slot1Srv.URL, "Online")
+	firstOnline.Store(true)
+	updated := makeGPUAllocationObj(ns, "c500-elastic-1", "moark-c500-elastic-1", firstServer.URL, "Online")
 	if _, err := dynClient.Resource(GPUAllocationGVR).Namespace(ns).Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("Update slot1: %v", err)
+		t.Fatalf("update first allocation: %v", err)
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
-		b, ok := hasBackend(reg, "moark-c500-slot1")
-		return ok && b.Healthy && b.SlotMode == "online"
+		b, ok := hasBackend(reg, "moark-c500-elastic-1")
+		return ok && b.Healthy && b.ServingMode == "online"
 	}, "immediate probe after Online phase update")
 
 	// 3. Adding a second GPUAllocation dynamically registers it.
-	slot2 := makeGPUAllocationObj(ns, "c500-slot-2", "moark-c500-slot2", slot2Srv.URL, "Online")
-	if _, err := dynClient.Resource(GPUAllocationGVR).Namespace(ns).Create(ctx, slot2, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("Create slot2: %v", err)
+	secondBackend := makeGPUAllocationObj(ns, "c500-elastic-2", "moark-c500-elastic-2", secondServer.URL, "Online")
+	if _, err := dynClient.Resource(GPUAllocationGVR).Namespace(ns).Create(ctx, secondBackend, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create second allocation: %v", err)
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
-		b, ok := hasBackend(reg, "moark-c500-slot2")
+		b, ok := hasBackend(reg, "moark-c500-elastic-2")
 		return ok && b.Healthy
 	}, "second GPUAllocation dynamic add")
 
 	// 4. Deleting GPUAllocation unregisters its dynamic node, while keeping static backend intact.
-	if err := dynClient.Resource(GPUAllocationGVR).Namespace(ns).Delete(ctx, "c500-slot-2", metav1.DeleteOptions{}); err != nil {
-		t.Fatalf("Delete slot2: %v", err)
+	if err := dynClient.Resource(GPUAllocationGVR).Namespace(ns).Delete(ctx, "c500-elastic-2", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete second allocation: %v", err)
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
-		_, ok := hasBackend(reg, "moark-c500-slot2")
+		_, ok := hasBackend(reg, "moark-c500-elastic-2")
 		return !ok
-	}, "slot2 unregister on GPUAllocation delete")
+	}, "second backend unregister on GPUAllocation delete")
 
 	if _, ok := hasBackend(reg, "static-c500"); !ok {
 		t.Fatal("static backend must remain registered")
@@ -166,7 +166,7 @@ func TestGPUAllocationSyncerRebuildsOnStartupAndWatchesLifecycle(t *testing.T) {
 	primedMu.Lock()
 	defer primedMu.Unlock()
 	if len(primed) < 2 {
-		t.Fatalf("expected onRegister to be called for both slot1 and slot2, got %v", primed)
+		t.Fatalf("expected onRegister to be called for both backends, got %v", primed)
 	}
 }
 

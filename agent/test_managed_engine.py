@@ -16,7 +16,7 @@ UUID = "GPU-12345678-aaaa-bbbb-cccc-123456789abc"
 
 @pytest.fixture
 def agent(monkeypatch):
-    for name in ("SERVED_MODELS", "UPSTREAM_VLLM_URL", "AGENT_MODE", "DEFAULT_SLOT_MODE"):
+    for name in ("SERVED_MODELS", "UPSTREAM_VLLM_URL", "AGENT_MODE", "DEFAULT_SERVING_MODE"):
         monkeypatch.setenv(name, "")
     for key, value in {
         "ENGINE_GPU_UUID": UUID, "ENGINE_ALLOCATION": "ns/test", "ENGINE_CONTROL_TOKEN": "test",
@@ -26,7 +26,7 @@ def agent(monkeypatch):
     async def skip_hardware():
         pass
 
-    mod = _load_agent(AGENT_MODE="nvidia", DEFAULT_SLOT_MODE="offline",
+    mod = _load_agent(AGENT_MODE="nvidia", DEFAULT_SERVING_MODE="offline",
                        SERVED_MODELS="model", UPSTREAM_VLLM_URL="http://127.0.0.1:8181")
     monkeypatch.setattr(mod, "refresh_metrics_async", skip_hardware)
     return mod
@@ -60,19 +60,19 @@ def test_managed_protocol(agent, monkeypatch):
                     "X-Engine-Signature": hmac.digest(key, raw, "sha256").hex()})
 
             assert (await client.get("/health")).json()["device_uuid"] == UUID
-            assert (await client.post("/admin/slot_state", json={"slot_mode": "online"})).status_code == 409
+            assert (await client.post("/admin/backend_state", json={"serving_mode": "online"})).status_code == 409
             assert (await command("online", key=b"wrong")).status_code == 403
             assert (await command("online", uuid="other")).status_code == 409
             revision = engine.revision
             assert (await command("online")).status_code == 200
             await engine.task
             assert (await command("online", revision=revision)).status_code == 409
-            assert agent.state.slot_mode == "offline"
+            assert agent.state.serving_mode == "offline"
             assert (await command("online")).status_code == 200
-            assert agent.state.slot_mode == "online"
+            assert agent.state.serving_mode == "online"
             agent.state.inflight_requests = 1
             await command("offline")
-            assert agent.state.slot_mode == "offline"
+            assert agent.state.serving_mode == "offline"
             assert events == ["load", "warmup"]
             agent.state.inflight_requests = 0
             await command("offline")
@@ -107,7 +107,7 @@ def test_missing_telemetry_fails_closed(agent, monkeypatch):
     for online in (False, True):
         asyncio.run(agent.engine.run(online))
         assert agent.engine.phase == "Failed"
-        assert agent.state.slot_mode == "offline"
+        assert agent.state.serving_mode == "offline"
 
 
 def test_wrong_physical_device(agent, monkeypatch):
@@ -126,7 +126,7 @@ def test_warmup_failure_never_enables_traffic(agent, monkeypatch):
     monkeypatch.setattr(agent.engine, "load", loaded)
     monkeypatch.setattr(agent.engine, "warmup", fail)
     asyncio.run(agent.engine.run(True))
-    assert agent.engine.phase == "Failed" and agent.state.slot_mode == "offline"
+    assert agent.engine.phase == "Failed" and agent.state.serving_mode == "offline"
 
 
 def test_real_cpu_child_lifecycle(agent, monkeypatch):
@@ -196,7 +196,7 @@ def test_withdraw_during_load(agent, monkeypatch):
         engine.request(False, agent.state)
         finish.set()
         await engine.task
-        assert agent.state.slot_mode == "offline" and engine.phase == "Failed"
+        assert agent.state.serving_mode == "offline" and engine.phase == "Failed"
 
     asyncio.run(exercise())
 
@@ -218,7 +218,7 @@ def test_sleep_after_drain(agent, monkeypatch, confirmed):
     engine.phase = "Ready"
     engine.sleep_limit = 100
     engine.proc = SimpleNamespace(pid=123, returncode=None)
-    state = SimpleNamespace(slot_mode="online", inflight_requests=1)
+    state = SimpleNamespace(serving_mode="online", inflight_requests=1)
     sleeping = False
 
     def serve(request):
@@ -236,7 +236,7 @@ def test_sleep_after_drain(agent, monkeypatch, confirmed):
 
     async def scenario():
         engine.request(False, state, sleep=True)
-        assert state.slot_mode == "offline" and engine.task is None
+        assert state.serving_mode == "offline" and engine.task is None
         state.inflight_requests = 0
         engine.request(False, state, sleep=True)
         await engine.task
@@ -246,9 +246,9 @@ def test_sleep_after_drain(agent, monkeypatch, confirmed):
         assert engine.phase == "Sleeping"
         engine.request(True, state)
         await engine.task
-        assert engine.phase == "Ready" and state.slot_mode == "offline"
+        assert engine.phase == "Ready" and state.serving_mode == "offline"
         engine.request(True, state)
-        assert state.slot_mode == "online"
+        assert state.serving_mode == "online"
 
     asyncio.run(scenario())
 
@@ -329,7 +329,7 @@ def test_batch_fencing_and_handoff(agent, monkeypatch):
             await killed.wait()
             assert await infer("new") == 503
             await cmd("online")
-            assert e.task is None and e.batch_pod == "new" and agent.state.slot_mode == "offline"
+            assert e.task is None and e.batch_pod == "new" and agent.state.serving_mode == "offline"
             exited.set()
             await e.batch_task
             assert not e.batch_pod and not e.batch_proc
@@ -395,7 +395,7 @@ HTTPServer(("127.0.0.1", int(sys.argv[1])), API).serve_forever()
             await e.task
             assert e.phase == "Ready"
             e.request(True, agent.state)
-            assert agent.state.slot_mode == "online"
+            assert agent.state.serving_mode == "online"
             e.request(False, agent.state)
             await e.task
             assert e.phase == "Released" and sample() == (0, "")

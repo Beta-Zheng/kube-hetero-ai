@@ -16,7 +16,7 @@ import (
 	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
 )
 
-func TestHTTPClientPostsSlotModeAndRegistration(t *testing.T) {
+func TestHTTPClientPostsServingModeAndRegistration(t *testing.T) {
 	var gotPath, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -30,14 +30,14 @@ func TestHTTPClientPostsSlotModeAndRegistration(t *testing.T) {
 	defer srv.Close()
 	c := NewHTTPClient()
 
-	if err := c.SetSlotMode(context.Background(), srv.URL, ModeOnline); err != nil {
-		t.Fatalf("SetSlotMode: %v", err)
+	if err := c.SetServingMode(context.Background(), srv.URL, ModeOnline); err != nil {
+		t.Fatalf("SetServingMode: %v", err)
 	}
-	if gotPath != "/admin/slot_state" || !strings.Contains(gotBody, `"slot_mode":"online"`) {
-		t.Fatalf("SetSlotMode hit %s with %s", gotPath, gotBody)
+	if gotPath != "/admin/backend_state" || !strings.Contains(gotBody, `"serving_mode":"online"`) {
+		t.Fatalf("SetServingMode hit %s with %s", gotPath, gotBody)
 	}
 
-	reg := heterov1.NodeRegistration{NodeID: "moark-c500-slot1", URL: "http://c500:8000", Vendor: "metax", GPUModel: "MetaX-C500-64G", Region: "cn-east", Preemptible: true}
+	reg := heterov1.NodeRegistration{NodeID: "moark-c500-elastic-1", URL: "http://c500:8000", Vendor: "metax", GPUModel: "MetaX-C500-64G", Region: "cn-east", Preemptible: true}
 	if err := c.RegisterNode(context.Background(), srv.URL, reg); err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
@@ -50,20 +50,20 @@ func TestHTTPClientPostsSlotModeAndRegistration(t *testing.T) {
 	}
 }
 
-// /health is liveness since the slot-mode fix: 200 with slot_mode and ready in the body, also for
+// /health is liveness since the serving-mode fix: 200 with serving_mode and ready in the body, also for
 // an offline backend. The control plane must read the state from the body, and an agent that
-// predates the ready field is judged on slot_mode alone.
-func TestHTTPClientReadsSlotStateFromHealthBody(t *testing.T) {
+// predates the ready field is judged on serving_mode alone.
+func TestHTTPClientReadsBackendStateFromHealthBody(t *testing.T) {
 	cases := []struct {
 		name      string
 		body      string
-		want      SlotState
+		want      BackendState
 		wantReady bool
 	}{
-		{"offline backend is a 200 with ready=false", `{"status":"ok","slot_mode":"offline","ready":false}`, SlotState{SlotMode: "offline", Ready: false, ReadyReported: true}, true},
-		{"online but engine loading", `{"status":"ok","slot_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`, SlotState{SlotMode: "online", Ready: false, ReadyReported: true}, true},
-		{"online and ready", `{"status":"ok","slot_mode":"online","ready":true}`, SlotState{SlotMode: "online", Ready: true, ReadyReported: true}, true},
-		{"legacy agent without ready field", `{"status":"ok","slot_mode":"online"}`, SlotState{SlotMode: "online", Ready: true}, true},
+		{"offline backend is a 200 with ready=false", `{"status":"ok","serving_mode":"offline","ready":false}`, BackendState{ServingMode: "offline", Ready: false, ReadyReported: true}, true},
+		{"online but engine loading", `{"status":"ok","serving_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`, BackendState{ServingMode: "online", Ready: false, ReadyReported: true}, true},
+		{"online and ready", `{"status":"ok","serving_mode":"online","ready":true}`, BackendState{ServingMode: "online", Ready: true, ReadyReported: true}, true},
+		{"legacy agent without ready field", `{"status":"ok","serving_mode":"online"}`, BackendState{ServingMode: "online", Ready: true}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,9 +74,9 @@ func TestHTTPClientReadsSlotStateFromHealthBody(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
-			got, err := NewHTTPClient().GetSlotState(context.Background(), srv.URL)
+			got, err := NewHTTPClient().GetBackendState(context.Background(), srv.URL)
 			if err != nil || got != tc.want {
-				t.Fatalf("GetSlotState = %+v, %v; want %+v", got, err, tc.want)
+				t.Fatalf("GetBackendState = %+v, %v; want %+v", got, err, tc.want)
 			}
 		})
 	}
@@ -87,12 +87,12 @@ func TestHTTPClientNodeRegistered(t *testing.T) {
 		if r.URL.Path != "/admin/backends" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"backends":[{"endpoint":{"node_id":"moark-c500-mock"}},{"endpoint":{"node_id":"moark-c500-slot1"}}]}`))
+		_, _ = w.Write([]byte(`{"backends":[{"endpoint":{"node_id":"moark-c500-mock"}},{"endpoint":{"node_id":"moark-c500-elastic-1"}}]}`))
 	}))
 	defer srv.Close()
 	c := NewHTTPClient()
-	if ok, err := c.NodeRegistered(context.Background(), srv.URL, "moark-c500-slot1"); err != nil || !ok {
-		t.Fatalf("slot1 must be found, ok=%v err=%v", ok, err)
+	if ok, err := c.NodeRegistered(context.Background(), srv.URL, "moark-c500-elastic-1"); err != nil || !ok {
+		t.Fatalf("elastic backend must be found, ok=%v err=%v", ok, err)
 	}
 	if ok, err := c.NodeRegistered(context.Background(), srv.URL, "colab-a100-mock"); err != nil || ok {
 		t.Fatalf("an absent node must not be found, ok=%v err=%v", ok, err)
@@ -101,7 +101,7 @@ func TestHTTPClientNodeRegistered(t *testing.T) {
 
 func TestGatewayReadback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"backends":[{"endpoint":{"node_id":"n","url":"http://a"},"healthy":true,"ready":true,"slot_mode":"online","circuit_open":true}]}`)
+		io.WriteString(w, `{"backends":[{"endpoint":{"node_id":"n","url":"http://a"},"healthy":true,"ready":true,"serving_mode":"online","circuit_open":true}]}`)
 	}))
 	defer srv.Close()
 	for _, url := range []string{"http://a/", "http://other"} {
@@ -118,7 +118,7 @@ func TestHTTPClientSurfacesNon2xx(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := NewHTTPClient().SetSlotMode(context.Background(), srv.URL, ModeOffline)
+	err := NewHTTPClient().SetServingMode(context.Background(), srv.URL, ModeOffline)
 	if err == nil || !strings.Contains(err.Error(), "status=503") || !strings.Contains(err.Error(), "node unreachable") {
 		t.Fatalf("expected 503 error with body, got %v", err)
 	}
@@ -139,7 +139,7 @@ func TestHTTPClientHonoursContextCancel(t *testing.T) {
 		<-ctx.Done()
 	}()
 	errCh := make(chan error, 1)
-	go func() { errCh <- NewHTTPClient().SetSlotMode(ctx, srv.URL, ModeOnline) }()
+	go func() { errCh <- NewHTTPClient().SetServingMode(ctx, srv.URL, ModeOnline) }()
 	cancel()
 	select {
 	case err := <-errCh:

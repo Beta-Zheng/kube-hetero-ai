@@ -35,8 +35,8 @@ Kueue 联调前，将镜像导入执行节点或替换为可拉取的固定镜�
 
 **自动交接配置（REQUIRES_CLUSTER）**
 
-1. 为每台设备准备唯一的 DEVICE_UUID，令 ID 为设备 UUID 的小写形式。运行 `python device_queue.py "$DEVICE_UUID" > device.yaml`，先执行 `kubectl create --dry-run=server -f device.yaml`。模板使用已有的 flavor-virtual-slot 和两种优先级。核对 Job 的镜像、Secret、PVC 和命名空间。不要直接提交通用 job.yaml。
-2. GPUAllocation 设置 node.deviceUUID 为原 UUID，gpuResource 为 hetero.ai/<ID>，queueName 为 ID，offlineJobLabel 为 hetero.ai/device=<ID>，batchEngine 为 true。资源和队列必须专用。只在一台执行节点上为该资源登记容量 1。可用仓库根目录的 `SLOT_RESOURCE="hetero.ai/$ID" SLOT_CAPACITY=1 bash deploy/scripts/advertise_gpu_slot.sh` 登记代理资源。登记操作只提供调度计数，仍要核对远端物理设备。
+1. 为每台设备准备唯一的 DEVICE_UUID，令 ID 为设备 UUID 的小写形式。运行 `python device_queue.py "$DEVICE_UUID" > device.yaml`，先执行 `kubectl create --dry-run=server -f device.yaml`。模板使用已有的 flavor-elastic-gpu 和两种优先级。核对 Job 的镜像、Secret、PVC 和命名空间。不要直接提交通用 job.yaml。
+2. GPUAllocation 设置 node.deviceUUID 为原 UUID，gpuResource 为 hetero.ai/<ID>，queueName 为 ID，offlineJobLabel 为 hetero.ai/device=<ID>，batchEngine 为 true。资源和队列必须专用。只在一台执行节点上为该资源登记容量 1。可用仓库根目录的 `GPU_RESOURCE="hetero.ai/$ID" GPU_CAPACITY=1 bash deploy/scripts/advertise_gpu_resource.sh` 登记代理资源。登记操作只提供调度计数，仍要核对远端物理设备。
 3. Agent 配置 ENGINE_BATCH_ARGV 为本地固定的离线引擎参数数组，结尾必须为 `["--host","127.0.0.1","--port","8182"]` 这四个参数。在线引擎使用独立端口。ENGINE_BATCH_TOKEN 与 batch-<ID> Secret 中的 BATCH_KEY 一致并独立于控制密钥。Secret 的 BATCH_URL 填写 Pod 可达的 Agent 私网根地址加 /batch，MODEL 填离线模型名。保护通道，限制 Secret 和 Agent 的访问权限。
 4. 执行 `kubectl create -f device.yaml`。检查 /health 中的 batch_pod、batch_ready 和设备进程。Pod 在启动阶段收到 503 会重试同一样本。缩容恢复后使用相同 Job UID 和新 Pod UID，确认旧 Pod 无法继续推理。每次切换记录 Kueue 条件、进程组和连续显存样本。禁止在同一设备同时运行独立批服务和 Agent 启动的批服务。
 

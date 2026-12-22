@@ -28,7 +28,7 @@ class ManagedEngine:
         self.metax = cfg.mode == "metax"
         self.probe = os.getenv("ENGINE_METAX_PROBE")
         prefix = "MX-" if self.metax else "GPU-"
-        if (cfg.mode not in ("nvidia", "metax") or (self.metax and not self.probe) or cfg.default_slot_mode != "offline"
+        if (cfg.mode not in ("nvidia", "metax") or (self.metax and not self.probe) or cfg.default_serving_mode != "offline"
                 or len(cfg.served_models) != 1 or not self.token.strip() or not self.owner
                 or not re.fullmatch(prefix + r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", self.device)
                 or self.limit < 0 or self.timeout <= 0
@@ -239,7 +239,7 @@ class ManagedEngine:
         self.batch_stop.set()
 
     def request_batch(self, pod, state):
-        if (not self.batch_argv or not pod or state.slot_mode != "offline" or state.inflight_requests
+        if (not self.batch_argv or not pod or state.serving_mode != "offline" or state.inflight_requests
                 or self.phase not in ("Idle", "Released", "Sleeping") or (self.task and not self.task.done())):
             raise ValueError("batch engine unavailable")
         if self.batch_pod and self.batch_pod != pod:
@@ -334,17 +334,17 @@ class ManagedEngine:
         # No await between rejecting new traffic and inspecting the ASGI in-flight count.
         self.snapshot()
         if self.batch_pod:
-            state.slot_mode = "offline"
+            state.serving_mode = "offline"
             self.stop_batch()
             return
         if not online or self.phase != "Ready":
-            state.slot_mode = "offline"
+            state.serving_mode = "offline"
         if not online:
             self.abort_start = True
         if state.inflight_requests or (self.task and not self.task.done()):
             return
         if online and self.phase == "Ready":
-            state.slot_mode = "online"
+            state.serving_mode = "online"
         elif not online and (self.phase == "Released" or (sleep and self.phase == "Sleeping")):
             return
         else:

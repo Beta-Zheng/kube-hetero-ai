@@ -51,7 +51,7 @@ def test_smart_routing_and_affinity() -> None:
 
         # 1b. Overload C500 -> automatic overflow to A100
         client.post(
-            f"{MOCK_C500_URL}/admin/slot_state",
+            f"{MOCK_C500_URL}/admin/backend_state",
             json={"injected_kv_cache_ratio": 0.92, "injected_waiting": 15},
         ).raise_for_status()
         time.sleep(2.0)
@@ -71,7 +71,7 @@ def test_smart_routing_and_affinity() -> None:
 
         # Reset C500
         client.post(
-            f"{MOCK_C500_URL}/admin/slot_state",
+            f"{MOCK_C500_URL}/admin/backend_state",
             json={"injected_kv_cache_ratio": 0.0, "injected_waiting": 0},
         ).raise_for_status()
         time.sleep(1.8)
@@ -227,13 +227,13 @@ def test_spot_failover_and_prometheus() -> None:
     with httpx.Client(timeout=15.0) as client:
         # Force A100 to be chosen first by raising C500 cost temporarily
         client.post(
-            f"{MOCK_C500_URL}/admin/slot_state",
+            f"{MOCK_C500_URL}/admin/backend_state",
             json={"injected_kv_cache_ratio": 0.92, "injected_waiting": 15},
         ).raise_for_status()
         time.sleep(1.8)
 
         # Immediately kill A100 right before request -> tests passive circuit-breaker + transparent retry
-        client.post(f"{MOCK_A100_URL}/admin/slot_state", json={"slot_mode": "offline"}).raise_for_status()
+        client.post(f"{MOCK_A100_URL}/admin/backend_state", json={"serving_mode": "offline"}).raise_for_status()
         r = client.post(
             f"{GATEWAY_URL}/v1/chat/completions",
             headers={"Authorization": f"Bearer {ONLINE_KEY}"},
@@ -260,8 +260,8 @@ def test_spot_failover_and_prometheus() -> None:
         print(f"[OK] Spot failover & <3s eviction verified ({time.monotonic() - t0:.2f}s)")
 
         # Restore both nodes
-        client.post(f"{MOCK_C500_URL}/admin/slot_state", json={"injected_kv_cache_ratio": 0.0, "injected_waiting": 0}).raise_for_status()
-        client.post(f"{MOCK_A100_URL}/admin/slot_state", json={"slot_mode": "online"}).raise_for_status()
+        client.post(f"{MOCK_C500_URL}/admin/backend_state", json={"injected_kv_cache_ratio": 0.0, "injected_waiting": 0}).raise_for_status()
+        client.post(f"{MOCK_A100_URL}/admin/backend_state", json={"serving_mode": "online"}).raise_for_status()
         wait_gateway_ready()
 
         # Verify Prometheus scrape for gateway metrics

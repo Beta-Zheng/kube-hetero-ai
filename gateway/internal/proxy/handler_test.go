@@ -137,7 +137,7 @@ func newFakeUpstream(t *testing.T, chat http.HandlerFunc) *fakeUpstream {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"status":"ok","node_id":%q,"slot_mode":"online","gpu_model":"MetaX-C500-64G","vendor":"metax","served_models":[%q]}`, up.nodeID, testModel)
+		fmt.Fprintf(w, `{"status":"ok","node_id":%q,"serving_mode":"online","gpu_model":"MetaX-C500-64G","vendor":"metax","served_models":[%q]}`, up.nodeID, testModel)
 	})
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -673,7 +673,7 @@ func TestImageEstimateAndAffinity(t *testing.T) {
 }
 
 func TestRoutingHeadersUseActualUpstream(t *testing.T) {
-	a := router.BackendState{Healthy: true, SlotMode: "online", Endpoint: config.BackendEndpoint{NodeID: "a"}, RTTMs: 3}
+	a := router.BackendState{Healthy: true, ServingMode: "online", Endpoint: config.BackendEndpoint{NodeID: "a"}, RTTMs: 3}
 	b := a
 	b.Endpoint.NodeID = "b"
 	b.RTTMs = 40

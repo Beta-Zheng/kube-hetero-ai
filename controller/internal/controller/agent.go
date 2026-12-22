@@ -10,9 +10,9 @@ import (
 	"github.com/charm/kube-hetero-ai/controller/internal/remotenode"
 )
 
-func (r *GPUAllocationReconciler) readAgent(ctx context.Context, url string) (remotenode.SlotState, error) {
+func (r *GPUAllocationReconciler) readAgent(ctx context.Context, url string) (remotenode.BackendState, error) {
 	defer measureStage("agent_read")()
-	return r.Remote.GetSlotState(ctx, url)
+	return r.Remote.GetBackendState(ctx, url)
 }
 func (r *GPUAllocationReconciler) setAgentMode(ctx context.Context, lease *heterov1.GPUAllocation, mode string) error {
 	defer measureStage("agent_set")()
@@ -21,7 +21,7 @@ func (r *GPUAllocationReconciler) setAgentMode(ctx context.Context, lease *heter
 func (r *GPUAllocationReconciler) commandEngine(ctx context.Context, lease *heterov1.GPUAllocation, mode, pod string) error {
 	node := lease.Spec.Node
 	if node.DeviceUUID == "" {
-		return r.Remote.SetSlotMode(ctx, node.AgentURL, mode)
+		return r.Remote.SetServingMode(ctx, node.AgentURL, mode)
 	}
 	remote, ok := r.Remote.(interface {
 		SetEngine(context.Context, string, remotenode.EngineCommand) error
@@ -56,7 +56,7 @@ func (r *GPUAllocationReconciler) checkDevice(ctx context.Context, lease *hetero
 	return nil
 }
 
-func (r *GPUAllocationReconciler) engineState(ctx context.Context, lease *heterov1.GPUAllocation) (remotenode.SlotState, error) {
+func (r *GPUAllocationReconciler) engineState(ctx context.Context, lease *heterov1.GPUAllocation) (remotenode.BackendState, error) {
 	state, err := r.readAgent(ctx, lease.Spec.Node.AgentURL)
 	if err != nil {
 		return state, err

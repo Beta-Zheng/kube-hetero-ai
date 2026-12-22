@@ -71,7 +71,7 @@ func main() {
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "slot-bridge-controller.hetero.ai",
+		LeaderElectionID:       "gpu-allocation-controller.hetero.ai",
 		Cache:                  cacheOpts,
 	})
 	if err != nil {
@@ -83,7 +83,7 @@ func main() {
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		Remote:   remotenode.NewHTTPClient(),
-		Recorder: mgr.GetEventRecorderFor("slot-bridge-controller"),
+		Recorder: mgr.GetEventRecorderFor("gpu-allocation-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "GPUAllocation")
 		os.Exit(1)

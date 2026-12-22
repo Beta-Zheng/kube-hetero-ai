@@ -2,7 +2,7 @@
 # One-off probe for the switchover window (C-2-C1). NOT part of the E2E main flow.
 #
 # Question: after completeSurge has checked offlinePodsActive == 0, the controller performs two
-# remote calls (SetSlotMode, RegisterNode) and only then writes phase=Online. Can a pod that
+# remote calls (SetServingMode, RegisterNode) and only then writes phase=Online. Can a pod that
 # appears inside that window survive into Online without being observed?
 #
 # Method: inject a pod carrying the offline-batch label (no Kueue queue, no elastic-gpu request, so
@@ -16,9 +16,9 @@
 # Usage: bash deploy/e2e/probe_switchover_race.sh [rounds]   (stdout = JSON conclusion)
 set -uo pipefail
 NS=kube-hetero-ai
-LEASE=c500-slot-1
-DEP=online-slot-lease
-SO=c500-online-slot-scaler
+LEASE=c500-elastic-1
+DEP=online-capacity
+SO=c500-online-scaler
 ROUNDS="${1:-3}"
 HOLDS=(2 8 25)
 LOCK=/tmp/kha_switchover_probe.lock
@@ -29,7 +29,7 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
 C-2-C1 probe: command list (DRY_RUN=1, no cluster writes performed)
   0. flock -n /tmp/kha_switchover_probe.lock; fail with 91 if busy
   1. preflight (read only): no run_e2e.sh / kha_e2e_* wrapper, offline jobs=0, offline pods=0,
-     surge pods=0, online-slot-lease replicas=1, KEDA paused=true, gpuallocation phase=Offline
+     surge pods=0, online-capacity replicas=1, KEDA paused=true, gpuallocation phase=Offline
   2. per round r (hold = 2s / 8s / 25s):
      kubectl apply -f -   (Pod kha-probe-offline-rN, ns kube-hetero-ai,
                            label hetero.ai/workload=offline-batch, image python:3.10-slim,
@@ -37,10 +37,10 @@ C-2-C1 probe: command list (DRY_RUN=1, no cluster writes performed)
      wait for pod phase=Running (max 30s)
      start 200ms sampler -> /tmp/kha_probe_rN.log
        (phase / SurgeReady message / status.offlinePodsActive / pod name:phase list)
-     kubectl scale deploy/online-slot-lease --replicas=2
+     kubectl scale deploy/online-capacity --replicas=2
      sleep <hold>; kubectl delete pod kha-probe-offline-rN --wait=false
      wait for gpuallocation phase=Online (max 75s), then sample 3s more
-     kubectl scale deploy/online-slot-lease --replicas=1; wait for phase=Offline
+     kubectl scale deploy/online-capacity --replicas=1; wait for phase=Offline
      wait for surge-pod cascade to drain (max 40s)
      kubectl delete pod kha-probe-offline-rN --wait=false; wait until NotFound
   3. trap on EXIT: kill sampler, scale replicas=1, delete all injected pods and the surge Job,
@@ -223,7 +223,7 @@ print(json.dumps({
     "method": "3 rounds with injection hold 2/8/25s; 200ms sampling of phase, SurgeReady message, status.offlinePodsActive and actual pod phases; injected pod carries only the offline-batch label (no Kueue queue, no elastic-gpu request).",
     "rounds": rows,
     "reproduced": reproduced,
-    "window_note": "completeSurge checks offlinePodsActive==0, then calls SetSlotMode/RegisterNode, then writes phase=Online in the SAME reconcile. There is no externally visible intermediate state, so an external probe cannot reliably inject inside that window; unit-level injection into fakeRemote would be required to force it.",
+    "window_note": "completeSurge checks offlinePodsActive==0, then calls SetServingMode/RegisterNode, then writes phase=Online in the SAME reconcile. There is no externally visible intermediate state, so an external probe cannot reliably inject inside that window; unit-level injection into fakeRemote would be required to force it.",
     "verdict": "early admission observed" if reproduced else (
         "no early admission sampled" if complete else "inconclusive: missing samples or Online transition"
     ),

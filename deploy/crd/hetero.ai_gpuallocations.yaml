@@ -97,7 +97,7 @@ spec:
                     pattern: '^(GPU|MX)-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
                   agentURL:
                     description: agentURL is the base URL of the remote agent (e.g.
-                      "http://c500-slot1:8000").
+                      "http://c500-elastic-1:8000").
                     type: string
                   registration:
                     description: registration is forwarded verbatim to the gateway
@@ -264,8 +264,8 @@ spec:
                 type: string
               observedDeviceUUID:
                 type: string
-              observedSlotMode:
-                description: observedSlotMode and agentReady are the last state read
+              observedServingMode:
+                description: observedServingMode and agentReady are the last state read
                   back from the agent.
                 type: string
               offlineJobsSuspended:

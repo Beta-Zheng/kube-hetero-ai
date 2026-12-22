@@ -56,7 +56,7 @@ spec:
               value: "Qwen3.5-9B,Qwen3.5-4B"
             - name: MODEL_DEPLOYMENTS
               value: '{"Qwen3.5-9B":{"required_vram_gb":29,"quantization":"BF16","tpot_ms":15.1,"prefill_ms_per_tok":0.020,"tpot_slope_ms":0.30},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":9.2,"prefill_ms_per_tok":0.015,"tpot_slope_ms":0.15}}'
-            - name: SLOT_COUNT
+            - name: INSTANCE_COUNT
               value: "1"
             - name: TPOT_MS
               value: "15.1"
@@ -152,7 +152,7 @@ spec:
               value: "Qwen3.5-9B,Qwen3.5-4B,Qwen4-35B-A3B-AWQ"
             - name: MODEL_DEPLOYMENTS
               value: '{"Qwen3.5-9B":{"required_vram_gb":29,"quantization":"BF16","tpot_ms":15.1,"prefill_ms_per_tok":0.020,"tpot_slope_ms":0.30},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":9.2,"prefill_ms_per_tok":0.015,"tpot_slope_ms":0.15},"Qwen4-35B-A3B-AWQ":{"required_vram_gb":36,"quantization":"AWQ-W4A16","tpot_ms":9.3,"prefill_ms_per_tok":0.035}}'
-            - name: SLOT_COUNT
+            - name: INSTANCE_COUNT
               value: "1"
             - name: TPOT_MS
               value: "15.1"
@@ -248,7 +248,7 @@ spec:
               value: "Qwen3.5-9B,Qwen3.5-4B,Qwen4-35B-A3B-AWQ"
             - name: MODEL_DEPLOYMENTS
               value: '{"Qwen3.5-9B":{"required_vram_gb":33,"quantization":"BF16","tpot_ms":13.8,"prefill_ms_per_tok":0.064,"tpot_slope_ms":0.10},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":8.3,"prefill_ms_per_tok":0.030,"tpot_slope_ms":0.09},"Qwen4-35B-A3B-AWQ":{"required_vram_gb":36,"quantization":"AWQ-W4A16","offload":"engram-cpu","tpot_ms":9.3,"prefill_ms_per_tok":0.035,"tpot_slope_ms":0.85}}'
-            - name: SLOT_COUNT
+            - name: INSTANCE_COUNT
               value: "1"
             - name: TPOT_MS
               value: "13.8"
@@ -332,7 +332,7 @@ spec:
               value: "mock"
             - name: NODE_ID
               value: "c500-64g-elastic"
-            - name: DEFAULT_SLOT_MODE
+            - name: DEFAULT_SERVING_MODE
               value: "offline"
             - name: GPU_MODEL
               value: "MetaX-C500-64G"
@@ -346,7 +346,7 @@ spec:
               value: "Qwen3.5-9B,Qwen3.5-4B"
             - name: MODEL_DEPLOYMENTS
               value: '{"Qwen3.5-9B":{"required_vram_gb":29,"quantization":"BF16","tpot_ms":15.1,"prefill_ms_per_tok":0.020,"tpot_slope_ms":0.30},"Qwen3.5-4B":{"required_vram_gb":9,"quantization":"BF16","tpot_ms":9.2,"prefill_ms_per_tok":0.015,"tpot_slope_ms":0.15}}'
-            - name: SLOT_COUNT
+            - name: INSTANCE_COUNT
               value: "1"
             - name: TPOT_MS
               value: "15.1"
@@ -432,7 +432,7 @@ spec:
               value: "mock"
             - name: NODE_ID
               value: "a100-80g-elastic"
-            - name: DEFAULT_SLOT_MODE
+            - name: DEFAULT_SERVING_MODE
               value: "offline"
             - name: GPU_MODEL
               value: "NVIDIA-A100-80G"
@@ -446,7 +446,7 @@ spec:
               value: "Qwen3.5-9B,Qwen4-35B-A3B-AWQ"
             - name: MODEL_DEPLOYMENTS
               value: '{"Qwen3.5-9B":{"required_vram_gb":33,"quantization":"BF16","tpot_ms":13.0,"prefill_ms_per_tok":0.050,"tpot_slope_ms":0.08},"Qwen4-35B-A3B-AWQ":{"required_vram_gb":69,"quantization":"AWQ-W4A16","offload":"engram-cpu","tpot_ms":6.56,"prefill_ms_per_tok":0.032,"tpot_slope_ms":0.45}}'
-            - name: SLOT_COUNT
+            - name: INSTANCE_COUNT
               value: "1"
             - name: TPOT_MS
               value: "6.56"

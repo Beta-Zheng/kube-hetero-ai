@@ -50,7 +50,7 @@ data:
         request_id TEXT UNIQUE NOT NULL,
         tenant_id TEXT NOT NULL,
         model TEXT NOT NULL,
-        target_slot TEXT NOT NULL,
+        target_node TEXT NOT NULL,
         gpu_model TEXT NOT NULL,
         prompt_tokens INT NOT NULL,
         completion_tokens INT NOT NULL,

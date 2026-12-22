@@ -20,6 +20,8 @@ export GOFLAGS="-mod=mod"
 REPO="$HOME/kube-hetero-ai"
 NS=kube-hetero-ai
 cd "$REPO"
+bash deploy/migrations/check_controller.sh "$NS"
+bash deploy/scripts/check_gateway_schema.sh
 manifest() { sed -e "s|/opt/kube-hetero-ai|$REPO|g" "$1"; }
 
 echo "=== [1/5] Unit tests + static builds (gateway, controller)"
@@ -52,17 +54,17 @@ manifest deploy/k8s/04-gateway.yaml | kubectl apply -f -
 kubectl apply -f deploy/crd/hetero.ai_gpuallocations.yaml
 kubectl apply -f deploy/kueue/01-queues.yaml
 kubectl apply -f deploy/keda/01-scaledobject.yaml
-bash deploy/scripts/advertise_gpu_slot.sh
+bash deploy/scripts/advertise_gpu_resource.sh
 manifest deploy/k8s/05-controller.yaml | kubectl apply -f -
 kubectl apply -f deploy/k8s/06-gpuallocation.yaml
 
 echo "=== [4/5] Roll pods that mount hostPath code/binaries"
 if [ "${RESTART:-1}" = "1" ]; then
-  kubectl -n "$NS" rollout restart deploy/gateway deploy/slot-bridge-controller deploy/mock-c500 deploy/mock-a100 deploy/mock-c500-slot1
+  kubectl -n "$NS" rollout restart deploy/gateway deploy/gpu-allocation-controller deploy/mock-c500 deploy/mock-a100 deploy/mock-c500-elastic-1
 fi
 
 echo "=== [5/5] Wait"
-for d in mock-c500 mock-c500-slot1 mock-a100 gateway slot-bridge-controller; do
+for d in mock-c500 mock-c500-elastic-1 mock-a100 gateway gpu-allocation-controller; do
   kubectl -n "$NS" rollout status "deploy/$d" --timeout=240s
 done
 kubectl -n "$NS" get pods -o wide | cut -c1-130

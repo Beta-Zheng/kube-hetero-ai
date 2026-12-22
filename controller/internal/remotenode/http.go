@@ -19,7 +19,7 @@ import (
 	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
 )
 
-// Slot modes understood by hetero-node-agent /admin/slot_state.
+// Serving modes understood by hetero-node-agent /admin/backend_state.
 const (
 	ModeOnline  = "online"
 	ModeOffline = "offline"
@@ -36,22 +36,22 @@ type EngineState struct {
 	Phase      string `json:"engine_phase"`
 	Revision   string `json:"engine_revision"`
 }
-type SlotState struct {
+type BackendState struct {
 	EngineState
 	ReadyReported bool
 	Inflight      *int
-	SlotMode      string
+	ServingMode   string
 	Ready         bool
 }
 
 // RemoteNode abstracts the agent and gateway control calls so the reconciler can be tested offline.
 type RemoteNode interface {
-	// SetSlotMode switches the remote agent's backend between online and offline.
-	SetSlotMode(ctx context.Context, agentURL, mode string) error
+	// SetServingMode switches the remote agent's backend between online and offline.
+	SetServingMode(ctx context.Context, agentURL, mode string) error
 	// RegisterNode registers (or refreshes) the backend endpoint in the AI gateway.
 	RegisterNode(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) error
-	// GetSlotState reads the agent's current backend state from its /health body.
-	GetSlotState(ctx context.Context, agentURL string) (SlotState, error)
+	// GetBackendState reads the agent's current backend state from its /health body.
+	GetBackendState(ctx context.Context, agentURL string) (BackendState, error)
 	GatewayState(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) (bool, bool, error)
 }
 
@@ -65,8 +65,8 @@ func NewHTTPClient() *HTTPClient {
 	return &HTTPClient{client: &http.Client{Timeout: 4 * time.Second}}
 }
 
-func (h *HTTPClient) SetSlotMode(ctx context.Context, agentURL, mode string) error {
-	return h.postJSON(ctx, agentURL+"/admin/slot_state", map[string]string{"slot_mode": mode})
+func (h *HTTPClient) SetServingMode(ctx context.Context, agentURL, mode string) error {
+	return h.postJSON(ctx, agentURL+"/admin/backend_state", map[string]string{"serving_mode": mode})
 }
 
 func (h *HTTPClient) RegisterNode(ctx context.Context, gatewayURL string, reg heterov1.NodeRegistration) error {
@@ -77,22 +77,22 @@ func (h *HTTPClient) RegisterNode(ctx context.Context, gatewayURL string, reg he
 // liveness and answers 200 for an offline backend, so the state has to come from the body.
 type healthBody struct {
 	EngineState
-	Inflight *int   `json:"inflight_requests"`
-	SlotMode string `json:"slot_mode"`
-	Ready    *bool  `json:"ready"`
+	Inflight    *int   `json:"inflight_requests"`
+	ServingMode string `json:"serving_mode"`
+	Ready       *bool  `json:"ready"`
 }
 
-func (h *HTTPClient) GetSlotState(ctx context.Context, agentURL string) (SlotState, error) {
+func (h *HTTPClient) GetBackendState(ctx context.Context, agentURL string) (BackendState, error) {
 	var body healthBody
 	if err := h.getJSON(ctx, agentURL+"/health", &body); err != nil {
-		return SlotState{}, fmt.Errorf("read agent serving state: %w", err)
+		return BackendState{}, fmt.Errorf("read agent serving state: %w", err)
 	}
-	// An agent that predates the ready field ties readiness to slot_mode.
+	// An agent that predates the ready field ties readiness to serving_mode.
 	ready := body.Ready != nil && *body.Ready
 	if body.Ready == nil {
-		ready = body.SlotMode == ModeOnline
+		ready = body.ServingMode == ModeOnline
 	}
-	return SlotState{EngineState: body.EngineState, ReadyReported: body.Ready != nil, SlotMode: body.SlotMode, Ready: ready, Inflight: body.Inflight}, nil
+	return BackendState{EngineState: body.EngineState, ReadyReported: body.Ready != nil, ServingMode: body.ServingMode, Ready: ready, Inflight: body.Inflight}, nil
 }
 
 func (h *HTTPClient) NodeRegistered(ctx context.Context, gatewayURL, nodeID string) (bool, error) {
@@ -105,7 +105,7 @@ func (h *HTTPClient) GatewayState(ctx context.Context, gatewayURL string, reg he
 		Backends []struct {
 			Healthy     bool   `json:"healthy"`
 			Ready       bool   `json:"ready"`
-			SlotMode    string `json:"slot_mode"`
+			ServingMode string `json:"serving_mode"`
 			CircuitOpen bool   `json:"circuit_open"`
 			Endpoint    struct {
 				URL    string `json:"url"`
@@ -118,7 +118,7 @@ func (h *HTTPClient) GatewayState(ctx context.Context, gatewayURL string, reg he
 	}
 	for _, b := range body.Backends {
 		if b.Endpoint.NodeID == reg.NodeID && (reg.URL == "" || strings.TrimRight(b.Endpoint.URL, "/") == strings.TrimRight(reg.URL, "/")) {
-			return true, b.Healthy && b.Ready && b.SlotMode == ModeOnline && !b.CircuitOpen, nil
+			return true, b.Healthy && b.Ready && b.ServingMode == ModeOnline && !b.CircuitOpen, nil
 		}
 	}
 	return false, false, nil

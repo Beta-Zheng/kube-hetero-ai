@@ -11,7 +11,7 @@ from pathlib import Path
 
 def snapshot(namespace):
     result = {}
-    for service, port in (("gateway", 8080), ("slot-bridge-controller", 8090)):
+    for service, port in (("gateway", 8080), ("gpu-allocation-controller", 8090)):
         raw = subprocess.check_output(
             ["kubectl", "-n", namespace, "get", "endpoints", service, "-o", "json"],
             timeout=15,

@@ -31,7 +31,7 @@ var (
 func init() { prometheus.MustRegister(discarded, transitions, inflight, excluded) }
 
 func (b BackendState) Routable() bool {
-	return b.Healthy && b.SlotMode == "online" && !b.trialBusy && (!b.CircuitOpen || b.HalfOpen) &&
+	return b.Healthy && b.ServingMode == "online" && !b.trialBusy && (!b.CircuitOpen || b.HalfOpen) &&
 		(b.metricsDeadline.IsZero() || time.Now().Before(b.metricsDeadline))
 }
 

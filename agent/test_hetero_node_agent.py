@@ -1,11 +1,11 @@
 """Contract tests for the backend/liveness semantics of hetero-node-agent.
 
-The control plane (Slot-Bridge controller, gateway) depends on these three facts:
+The control plane (GPUAllocation controller, gateway) depends on these three facts:
 
 1. /health is liveness: it answers 200 even while the backend is offline.
-2. An offline backend is not routable, both at the gateway (slot_mode in /health) and at the agent
+2. An offline backend is not routable, both at the gateway (serving_mode in /health) and at the agent
    itself (/v1/chat/completions -> 503).
-3. An elastic backend boots in DEFAULT_SLOT_MODE, so an agent restart cannot re-advertise a backend.
+3. An elastic backend boots in DEFAULT_SERVING_MODE, so an agent restart cannot re-advertise a backend.
 
 Run: python -m pytest test_hetero_node_agent.py   (or: python test_hetero_node_agent.py)
 """
@@ -20,8 +20,8 @@ sys.path.insert(0, str(AGENT_DIR))
 
 _BASE_ENV = {
     "AGENT_MODE": "mock",
-    "NODE_ID": "test-slot",
-    "DEFAULT_SLOT_MODE": "online",
+    "NODE_ID": "test-backend",
+    "DEFAULT_SERVING_MODE": "online",
     "UPSTREAM_VLLM_URL": "",
     "MOCK_MAX_RUNNING": "0",
     "MOCK_WARMUP_SECONDS": "0",
@@ -32,7 +32,7 @@ _BASE_ENV = {
 
 
 def _load_agent(**env_overrides):
-    """Import the module fresh with the given DEFAULT_SLOT_MODE."""
+    """Import the module fresh with the given DEFAULT_SERVING_MODE."""
     os.environ.update(_BASE_ENV)
     os.environ.update(env_overrides)
     from prometheus_client import REGISTRY
@@ -42,6 +42,23 @@ def _load_agent(**env_overrides):
         REGISTRY.unregister(collector)
     sys.modules.pop("hetero_node_agent", None)
     return importlib.import_module("hetero_node_agent")
+
+
+def test_serving_contract_migration(monkeypatch):
+    import pytest
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("DEFAULT_SLOT_MODE", "offline")
+    with pytest.raises(ValueError, match="DEFAULT_SERVING_MODE"):
+        _load_agent()
+    monkeypatch.delenv("DEFAULT_SLOT_MODE")
+    mod = _load_agent(DEFAULT_SERVING_MODE="offline")
+    client = TestClient(mod.app)
+    assert client.post("/admin/slot_state", json={}).status_code == 404
+    assert client.post("/admin/backend_state", json={"slot_mode": "online"}).status_code == 422
+    health = client.get("/health")
+    assert health.status_code == 200 and health.json()["serving_mode"] == "offline"
+    assert "slot_mode" not in health.json()
 
 
 def test_drain_counts_response_lifetime_and_cancellation():
@@ -60,7 +77,7 @@ def test_drain_counts_response_lifetime_and_cancellation():
         middleware = mod.InferenceDrain(streaming)
         task = asyncio.create_task(middleware(scope, None, None))
         await asyncio.wait_for(entered.wait(), 3)
-        await mod.update_slot_state(mod.SlotStatePatch(slot_mode="offline"))
+        await mod.update_backend_state(mod.BackendStatePatch(serving_mode="offline"))
         import json
         health = await mod.health()
         assert health.status_code == 200 and json.loads(health.body)["inflight_requests"] == 1
@@ -84,23 +101,23 @@ def _client(module):
     return TestClient(module.app)
 
 
-def test_always_on_slot_boots_online_and_serves():
-    mod = _load_agent(DEFAULT_SLOT_MODE="online")
+def test_always_on_backend_boots_online_and_serves():
+    mod = _load_agent(DEFAULT_SERVING_MODE="online")
     c = _client(mod)
     health = c.get("/health")
     assert health.status_code == 200
-    assert health.json()["slot_mode"] == "online" and health.json()["ready"] is True
+    assert health.json()["serving_mode"] == "online" and health.json()["ready"] is True
     assert c.get("/ready").status_code == 200
 
 
-def test_elastic_slot_boots_offline_fail_closed():
-    mod = _load_agent(DEFAULT_SLOT_MODE="offline")
+def test_elastic_backend_boots_offline_fail_closed():
+    mod = _load_agent(DEFAULT_SERVING_MODE="offline")
     c = _client(mod)
     health = c.get("/health")
     # Liveness must not depend on backend ownership: 200 even though the backend is offline.
     assert health.status_code == 200
     body = health.json()
-    assert body["slot_mode"] == "offline" and body["ready"] is False
+    assert body["serving_mode"] == "offline" and body["ready"] is False
     assert "offline" in body["not_ready_reason"]
     # ...but nothing is served from it.
     assert c.get("/ready").status_code == 503
@@ -111,34 +128,34 @@ def test_elastic_slot_boots_offline_fail_closed():
     assert chat.status_code == 503
 
 
-def test_health_stays_200_across_slot_transitions():
+def test_health_stays_200_across_mode_transitions():
     """Regression: setting the backend offline used to turn /health into 503."""
-    mod = _load_agent(DEFAULT_SLOT_MODE="online")
+    mod = _load_agent(DEFAULT_SERVING_MODE="online")
     c = _client(mod)
     for mode in ("offline", "sleeping", "online"):
-        assert c.post("/admin/slot_state", json={"slot_mode": mode}).status_code == 200
+        assert c.post("/admin/backend_state", json={"serving_mode": mode}).status_code == 200
         health = c.get("/health")
         assert health.status_code == 200, f"/health must be liveness, got {health.status_code} in {mode}"
-        assert health.json()["slot_mode"] == mode
+        assert health.json()["serving_mode"] == mode
         assert health.json()["ready"] is (mode == "online")
         assert c.get("/ready").status_code == (200 if mode == "online" else 503)
 
 
 def test_health_exposes_identity_the_gateway_routes_on():
-    mod = _load_agent(NODE_ID="moark-c500-slot1", GPU_MODEL="MetaX-C500-64G", VENDOR="metax")
+    mod = _load_agent(NODE_ID="moark-c500-elastic-1", GPU_MODEL="MetaX-C500-64G", VENDOR="metax")
     body = _client(mod).get("/health").json()
-    assert body["node_id"] == "moark-c500-slot1"
+    assert body["node_id"] == "moark-c500-elastic-1"
     assert body["gpu_model"] == "MetaX-C500-64G" and body["vendor"] == "metax"
     assert isinstance(body["served_models"], list) and body["served_models"]
 
 
-def test_invalid_default_slot_mode_fails_fast():
+def test_invalid_default_serving_mode_fails_fast():
     import pytest
 
-    with pytest.raises(ValueError, match="DEFAULT_SLOT_MODE"):
-        _load_agent(DEFAULT_SLOT_MODE="broken")
+    with pytest.raises(ValueError, match="DEFAULT_SERVING_MODE"):
+        _load_agent(DEFAULT_SERVING_MODE="broken")
     # Restore valid env so subsequent tests or imports stay clean.
-    os.environ["DEFAULT_SLOT_MODE"] = "online"
+    os.environ["DEFAULT_SERVING_MODE"] = "online"
 
 
 def test_proxy_stream_preserves_upstream_error_status_and_handles_timeouts():
@@ -185,7 +202,7 @@ def test_proxy_stream_preserves_upstream_error_status_and_handles_timeouts():
 
 
 def test_pure_get_routes_do_not_amplify_hardware_collection():
-    mod = _load_agent(DEFAULT_SLOT_MODE="online", UPSTREAM_VLLM_URL="")
+    mod = _load_agent(DEFAULT_SERVING_MODE="online", UPSTREAM_VLLM_URL="")
     calls = 0
 
     class CountingCollector(mod.BaseHardwareCollector):
@@ -201,10 +218,10 @@ def test_pure_get_routes_do_not_amplify_hardware_collection():
     with _client(mod) as c:
         # lifespan startup runs refresh_metrics() exactly once.
         assert calls == 1
-        # Pure-read GET /health and GET /admin/slot_state must NOT trigger extra collect() calls.
+        # Pure-read GET /health and GET /admin/backend_state must NOT trigger extra collect() calls.
         for _ in range(5):
             assert c.get("/health").status_code == 200
-            st = c.get("/admin/slot_state")
+            st = c.get("/admin/backend_state")
             assert st.status_code == 200
             assert st.json()["gpu_util_ratio"] == 0.42
         assert calls == 1
@@ -359,12 +376,12 @@ def test_hardware_fallback_is_marked_as_simulated(monkeypatch):
 def test_mock_warmup_window_blocks_serving_until_ready():
     import time
 
-    mod = _load_agent(DEFAULT_SLOT_MODE="offline", MOCK_WARMUP_SECONDS="0.25")
+    mod = _load_agent(DEFAULT_SERVING_MODE="offline", MOCK_WARMUP_SECONDS="0.25")
     c = _client(mod)
-    assert c.post("/admin/slot_state", json={"slot_mode": "online"}).status_code == 200
+    assert c.post("/admin/backend_state", json={"serving_mode": "online"}).status_code == 200
     h = c.get("/health")
     assert h.status_code == 200
-    assert h.json()["slot_mode"] == "online" and h.json()["ready"] is False
+    assert h.json()["serving_mode"] == "online" and h.json()["ready"] is False
     assert "loading" in h.json()["not_ready_reason"]
     chat = c.post("/v1/chat/completions", json={"model": mod.cfg.served_models[0], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 2})
     assert chat.status_code == 503
@@ -374,19 +391,19 @@ def test_mock_warmup_window_blocks_serving_until_ready():
 
 
 def test_mock_injected_error_code_and_recovery():
-    mod = _load_agent(DEFAULT_SLOT_MODE="online")
+    mod = _load_agent(DEFAULT_SERVING_MODE="online")
     c = _client(mod)
-    assert c.post("/admin/slot_state", json={"injected_error_code": 503}).status_code == 200
+    assert c.post("/admin/backend_state", json={"injected_error_code": 503}).status_code == 200
     assert c.get("/health").status_code == 200
     assert c.get("/health").json()["ready"] is False
     chat = c.post("/v1/chat/completions", json={"model": mod.cfg.served_models[0], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 2})
     assert chat.status_code == 503
-    assert c.post("/admin/slot_state", json={"injected_error_code": 0}).status_code == 200
+    assert c.post("/admin/backend_state", json={"injected_error_code": 0}).status_code == 200
     assert c.get("/health").json()["ready"] is True
 
 
 def test_mock_prefix_cache_reports_cached_tokens():
-    mod = _load_agent(DEFAULT_SLOT_MODE="online", MOCK_PREFIX_DISCOUNT="0.7", SIM_RTT_MS="0", TPOT_MS="1")
+    mod = _load_agent(DEFAULT_SERVING_MODE="online", MOCK_PREFIX_DISCOUNT="0.7", SIM_RTT_MS="0", TPOT_MS="1")
     c = _client(mod)
     payload = {
         "model": mod.cfg.served_models[0],
@@ -405,7 +422,7 @@ def test_mock_max_running_tracks_real_waiting():
     import asyncio
     import httpx
 
-    mod = _load_agent(DEFAULT_SLOT_MODE="online", MOCK_MAX_RUNNING="1", SIM_RTT_MS="80", TPOT_MS="10")
+    mod = _load_agent(DEFAULT_SERVING_MODE="online", MOCK_MAX_RUNNING="1", SIM_RTT_MS="80", TPOT_MS="10")
 
     async def exercise():
         transport = httpx.ASGITransport(app=mod.app)

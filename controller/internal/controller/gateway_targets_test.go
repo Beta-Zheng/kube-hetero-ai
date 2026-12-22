@@ -57,7 +57,7 @@ func newMultiReplicaRemote() *multiReplicaRemote {
 	}
 }
 
-func (m *multiReplicaRemote) SetSlotMode(_ context.Context, _ string, mode string) error {
+func (m *multiReplicaRemote) SetServingMode(_ context.Context, _ string, mode string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.agentMode = mode
@@ -72,14 +72,14 @@ func (m *multiReplicaRemote) RegisterNode(_ context.Context, gatewayURL string, 
 	return nil
 }
 
-func (m *multiReplicaRemote) GetSlotState(_ context.Context, _ string) (remotenode.SlotState, error) {
+func (m *multiReplicaRemote) GetBackendState(_ context.Context, _ string) (remotenode.BackendState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := m.inflight
-	return remotenode.SlotState{
-		SlotMode: m.agentMode,
-		Ready:    m.agentReady && m.agentMode == remotenode.ModeOnline,
-		Inflight: &n,
+	return remotenode.BackendState{
+		ServingMode: m.agentMode,
+		Ready:       m.agentReady && m.agentMode == remotenode.ModeOnline,
+		Inflight:    &n,
 	}, nil
 }
 

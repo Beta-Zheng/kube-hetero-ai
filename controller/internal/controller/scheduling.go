@@ -205,8 +205,8 @@ func (r *GPUAllocationReconciler) surgeJob(lease *heterov1.GPUAllocation) *batch
 	labels := map[string]string{
 		surgeJobLabel:                  surgeJobValue,
 		"app.kubernetes.io/part-of":    "kube-hetero-ai",
-		"app.kubernetes.io/component":  "slot-surge-lease",
-		"app.kubernetes.io/managed-by": "slot-bridge-controller",
+		"app.kubernetes.io/component":  "gpu-surge-placeholder",
+		"app.kubernetes.io/managed-by": "gpu-allocation-controller",
 		kueueQueueLabel:                lease.Spec.QueueName,
 		kueuePriorityClassLabel:        surgePriorityClass,
 	}

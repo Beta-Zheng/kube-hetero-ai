@@ -16,10 +16,10 @@
 # paused again at the end.
 set -uo pipefail
 NS=kube-hetero-ai
-LEASE=c500-slot-1
+LEASE=c500-elastic-1
 CYCLES="${1:-3}"
-SO=c500-online-slot-scaler
-DEP=online-slot-lease
+SO=c500-online-scaler
+DEP=online-capacity
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 GW_DEPLOY=${GW_DEPLOY:-gateway}
 GW=$(kubectl -n "$NS" get svc "$GW_DEPLOY" -o jsonpath='{.spec.clusterIP}:{.spec.ports[0].port}')
@@ -59,23 +59,23 @@ wait_phase() {
   echo "TIMEOUT waiting for phase=$1 (current=$(phase), condition=$(cond_msg))" >&2
   return 1
 }
-agent_get() { kubectl -n "$NS" exec deploy/mock-c500-slot1 -- python3 -c "
+agent_get() { kubectl -n "$NS" exec deploy/mock-c500-elastic-1 -- python3 -c "
 import urllib.request, urllib.error
 try:
     r = urllib.request.urlopen('http://127.0.0.1:8000$1', timeout=3); print(r.status, r.read().decode())
 except urllib.error.HTTPError as e:
     print(e.code, e.read().decode())" 2>/dev/null; }
-agent_post() { kubectl -n "$NS" exec deploy/mock-c500-slot1 -- python3 -c "
+agent_post() { kubectl -n "$NS" exec deploy/mock-c500-elastic-1 -- python3 -c "
 import urllib.request
-req = urllib.request.Request('http://127.0.0.1:8000/admin/slot_state', data=b'$1', headers={'Content-Type':'application/json'}, method='POST')
+req = urllib.request.Request('http://127.0.0.1:8000/admin/backend_state', data=b'$1', headers={'Content-Type':'application/json'}, method='POST')
 print(urllib.request.urlopen(req, timeout=3).read().decode())" 2>/dev/null; }
-agent_mode() { agent_get /admin/slot_state | cut -d' ' -f2- | python3 -c 'import json,sys;print(json.load(sys.stdin)["slot_mode"])' 2>/dev/null; }
+agent_mode() { agent_get /admin/backend_state | cut -d' ' -f2- | python3 -c 'import json,sys;print(json.load(sys.stdin)["serving_mode"])' 2>/dev/null; }
 # agent_get prints "<http status> <body>" on one line; strip the status before JSON parsing.
 health_body() { agent_get /health | cut -d' ' -f2-; }
 gw_field() { curl -s --max-time 3 "$GW/admin/backends" | python3 -c "
 import json,sys
 for b in json.load(sys.stdin)['backends']:
-    if b['endpoint']['node_id'] == '$LEASE' or b['endpoint']['node_id'] == 'moark-c500-slot1':
+    if b['endpoint']['node_id'] == '$LEASE' or b['endpoint']['node_id'] == 'moark-c500-elastic-1':
         print(b.get('$1')); break
 else:
     print('ABSENT')" 2>/dev/null; }
@@ -86,7 +86,7 @@ for b in json.load(sys.stdin)['backends']:
         print(b['healthy']); break
 else:
     print('ABSENT')" 2>/dev/null; }
-# Count offline pods that still hold the slot. Read .status.phase, not kubectl's STATUS column:
+# Count offline pods that still hold the GPU. Read .status.phase, not kubectl's STATUS column:
 # the column renders phase=Succeeded as "Completed" and phase=Failed as "Error", so filtering on
 # the literal strings Succeeded/Failed never matched anything and finished pods were counted as
 # active. Keep this in sync with controller/internal/controller/gpuallocation_controller.go,
@@ -111,7 +111,7 @@ offline_pod_details() {
     -o custom-columns='NAME:.metadata.name,PHASE:.status.phase,DELETING:.metadata.deletionTimestamp,OWNER:.metadata.ownerReferences[0].name' \
     --no-headers 2>/dev/null
 }
-# Bounded wait until no offline pod still holds the slot. A Terminating pod keeps phase=Running
+# Bounded wait until no offline pod still holds the GPU. A Terminating pod keeps phase=Running
 # until the kubelet confirms it is gone, so it is still counted (same rule as the controller).
 wait_offline_drained() {
   local limit="$1" i
@@ -125,8 +125,8 @@ wait_offline_drained() {
 }
 surge_pods()    { kubectl -n "$NS" get pods -l hetero.ai/workload=online-surge --no-headers 2>/dev/null | awk 'NF' | wc -l; }
 surge_workloads(){ kubectl -n "$NS" get workloads --no-headers 2>/dev/null | grep -c "job-$LEASE-surge-"; }
-drift_events()  { kubectl -n "$NS" get events --field-selector reason=SlotDriftCorrected -o jsonpath='{range .items[*]}{.lastTimestamp} {.message}{"\n"}{end}' 2>/dev/null; }
-slot1_pod()     { kubectl -n "$NS" get pods -l node-role=mock-c500-slot1 -o jsonpath='{.items[0].metadata.uid} {.items[0].status.containerStatuses[0].restartCount} {.items[0].status.phase}' 2>/dev/null; }
+drift_events()  { kubectl -n "$NS" get events --field-selector reason=BackendDriftCorrected -o jsonpath='{range .items[*]}{.lastTimestamp} {.message}{"\n"}{end}' 2>/dev/null; }
+elastic_pod()     { kubectl -n "$NS" get pods -l node-role=mock-c500-elastic-1 -o jsonpath='{.items[0].metadata.uid} {.items[0].status.containerStatuses[0].restartCount} {.items[0].status.phase}' 2>/dev/null; }
 
 checkpoint_field() {
   kubectl -n "$NS" exec deploy/redis -- timeout 3 redis-cli -e --raw HGET "offline-batch:$job_uid" "$1"
@@ -172,8 +172,8 @@ gateway_recovered() {
       python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("gpuallocation_synced") is True else 1)' || return 1
     curl -fsS --max-time 3 "http://$ip:8080/admin/backends" |
       python3 -c 'import json,sys
-nodes=[n for n in json.load(sys.stdin)["backends"] if n["endpoint"]["node_id"]=="moark-c500-slot1"]
-sys.exit(0 if len(nodes)==1 and nodes[0].get("slot_mode")=="online" and nodes[0].get("ready") and nodes[0].get("healthy") else 1)' || return 1
+nodes=[n for n in json.load(sys.stdin)["backends"] if n["endpoint"]["node_id"]=="moark-c500-elastic-1"]
+sys.exit(0 if len(nodes)==1 and nodes[0].get("serving_mode")=="online" and nodes[0].get("ready") and nodes[0].get("healthy") else 1)' || return 1
   done <<<"$current"
 }
 
@@ -260,11 +260,11 @@ for c in $(seq 1 "$CYCLES"); do
   else
     fail "missing or inconsistent SIGTERM checkpoint"
   fi
-  expect_eq "agent slot_mode" online "$(agent_mode)"
+  expect_eq "agent serving_mode" online "$(agent_mode)"
   expect_eq "agent /health is 200 while online" 200 "$(agent_get /health | cut -d' ' -f1)"
-  expect_eq "status.observedSlotMode" online "$(status .status.observedSlotMode)"
+  expect_eq "status.observedServingMode" online "$(status .status.observedServingMode)"
   expect_eq "status.agentReady" true "$(status .status.agentReady)"
-  expect_eq "gateway: elastic backend registered" online "$(gw_field slot_mode)"
+  expect_eq "gateway: elastic backend registered" online "$(gw_field serving_mode)"
   expect_eq "gateway: elastic backend healthy" True "$(gw_field healthy)"
   expect_eq "gateway: elastic backend ready" True "$(gw_field ready)"
   expect_eq "base backend still healthy while elastic backend is online" True "$(gw_base_healthy)"
@@ -290,7 +290,7 @@ for c in $(seq 1 "$CYCLES"); do
   expect_eq "surge Job deleted (cascade completes)" yes "$gone"
   expect_eq "surge pods" 0 "$(surge_pods)"
   expect_eq "surge Workloads" 0 "$(surge_workloads)"
-  expect_eq "agent slot_mode" offline "$(agent_mode)"
+  expect_eq "agent serving_mode" offline "$(agent_mode)"
   expect_eq "gateway: elastic backend no longer healthy" False "$(gw_field healthy)"
 
   ok=no; for i in $(seq 1 60); do
@@ -340,7 +340,7 @@ sleep 2
 d0=$(status_num .status.driftCorrections)
 
 echo "-- 2a. agent loses its serving state (as after a restart): forced to offline out of band"
-injected=$(agent_post '{"slot_mode":"offline"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["slot_mode"])')
+injected=$(agent_post '{"serving_mode":"offline"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["serving_mode"])')
 expect_eq "offline injection acknowledged by Agent" offline "$injected"
 t0=$SECONDS
 recovered=no
@@ -355,12 +355,12 @@ expect_eq "Agent restored online with one correction within 15s" yes "$recovered
 
 echo "-- 2b. elastic backend agent pod deleted while Online: replacement boots offline and is corrected"
 d0=$(status_num .status.driftCorrections)
-old=$(slot1_pod | cut -d' ' -f1)
-kubectl -n "$NS" delete pod -l node-role=mock-c500-slot1 --wait=false >/dev/null 2>&1
+old=$(elastic_pod | cut -d' ' -f1)
+kubectl -n "$NS" delete pod -l node-role=mock-c500-elastic-1 --wait=false >/dev/null 2>&1
 t0=$SECONDS
 recovered=no
 while (( SECONDS - t0 < 60 )); do
-  new=$(slot1_pod | cut -d' ' -f1)
+  new=$(elastic_pod | cut -d' ' -f1)
   if [[ -n "$old" && -n "$new" && "$new" != "$old" && "$(agent_mode)" == online &&
         "$(status_num .status.driftCorrections)" == "$((d0 + 1))" && "$(gw_field healthy)" == True ]]; then
     recovered=yes
@@ -391,27 +391,27 @@ kubectl -n "$NS" scale deploy/"$DEP" --replicas=1 >/dev/null
 wait_phase Offline 60 >/dev/null && pass "back to Offline" || fail "did not return to Offline"
 
 step "3. Liveness while Offline: being offline must not get the agent killed"
-p0=$(slot1_pod); echo "elastic backend pod (uid restarts phase): $p0"
+p0=$(elastic_pod); echo "elastic backend pod (uid restarts phase): $p0"
 echo "watching for 45s (liveness probe period 10s)"
 max_offline_bad=0
 for i in $(seq 1 45); do
   [ "$(agent_get /health | cut -d' ' -f1)" != "200" ] && max_offline_bad=$((max_offline_bad + 1))
   sleep 1
 done
-expect_eq "same pod, no restarts, after 45s offline" "$p0" "$(slot1_pod)"
+expect_eq "same pod, no restarts, after 45s offline" "$p0" "$(elastic_pod)"
 expect_eq "/health answers while offline (samples not 200)" 0 "$max_offline_bad"
-expect_eq "/health body: slot_mode" offline "$(health_body | python3 -c 'import json,sys;print(json.load(sys.stdin)["slot_mode"])' 2>/dev/null)"
+expect_eq "/health body: serving_mode" offline "$(health_body | python3 -c 'import json,sys;print(json.load(sys.stdin)["serving_mode"])' 2>/dev/null)"
 expect_eq "/health body: ready" False "$(health_body | python3 -c 'import json,sys;print(json.load(sys.stdin)["ready"])' 2>/dev/null)"
 expect_eq "/ready answers 503 while offline" 503 "$(agent_get /ready | cut -d' ' -f1)"
 expect_eq "gateway: elastic backend not routable while offline" False "$(gw_field healthy)"
 expect_eq "base backend healthy the whole time" True "$(gw_base_healthy)"
 echo "-- delete the elastic backend pod while Offline: the replacement must boot offline and stay"
-kubectl -n "$NS" delete pod -l node-role=mock-c500-slot1 --wait=true >/dev/null 2>&1
-ok=no; for i in $(seq 1 60); do [ "$(slot1_pod | awk '{print $3}')" = Running ] && [ "$(agent_get /health | cut -d' ' -f1)" = "200" ] && { ok=yes; break; }; sleep 1; done
+kubectl -n "$NS" delete pod -l node-role=mock-c500-elastic-1 --wait=true >/dev/null 2>&1
+ok=no; for i in $(seq 1 60); do [ "$(elastic_pod | awk '{print $3}')" = Running ] && [ "$(agent_get /health | cut -d' ' -f1)" = "200" ] && { ok=yes; break; }; sleep 1; done
 expect_eq "replacement agent up" yes "$ok"
 expect_eq "replacement boots offline (fail closed)" offline "$(agent_mode)"
 sleep 15
-expect_eq "and is left offline: restarts" 0 "$(slot1_pod | awk '{print $2}')"
+expect_eq "and is left offline: restarts" 0 "$(elastic_pod | awk '{print $2}')"
 expect_eq "and phase stays Offline" Offline "$(phase)"
 
 step "4. KEDA: pressure on elastic backend must not scale elastic backend"
@@ -434,14 +434,14 @@ echo "HPA desired after elastic backend pressure: $(hpa_desired)  lease replicas
 echo "-- base backend under pressure (20 waiting): the scaler must react"
 kubectl -n "$NS" exec deploy/mock-c500 -- python3 -c "
 import urllib.request
-req = urllib.request.Request('http://127.0.0.1:8000/admin/slot_state', data=b'{\"injected_waiting\":20}', headers={'Content-Type':'application/json'}, method='POST')
+req = urllib.request.Request('http://127.0.0.1:8000/admin/backend_state', data=b'{\"injected_waiting\":20}', headers={'Content-Type':'application/json'}, method='POST')
 urllib.request.urlopen(req, timeout=3).read()" >/dev/null 2>&1
 sleep 45
 echo "HPA desired after base pressure: $(hpa_desired)  lease replicas: $(kubectl -n "$NS" get deploy "$DEP" -o jsonpath='{.spec.replicas}')  phase=$(phase)"
-[ "$(hpa_desired)" = "2" ] && pass "base-slot pressure scales the lease" || fail "base-slot pressure did not scale (desired=$(hpa_desired))"
+[ "$(hpa_desired)" = "2" ] && pass "base backend pressure scales the lease" || fail "base backend pressure did not scale (desired=$(hpa_desired))"
 kubectl -n "$NS" exec deploy/mock-c500 -- python3 -c "
 import urllib.request
-req = urllib.request.Request('http://127.0.0.1:8000/admin/slot_state', data=b'{\"injected_waiting\":0}', headers={'Content-Type':'application/json'}, method='POST')
+req = urllib.request.Request('http://127.0.0.1:8000/admin/backend_state', data=b'{\"injected_waiting\":0}', headers={'Content-Type':'application/json'}, method='POST')
 urllib.request.urlopen(req, timeout=3).read()" >/dev/null 2>&1
 agent_post '{"injected_waiting":0}' >/dev/null
 kill $PF 2>/dev/null
@@ -451,7 +451,7 @@ wait_phase Offline 60 >/dev/null
 
 step "Summary"
 echo "GPUAllocation status:"; kubectl -n "$NS" get gpuallocation "$LEASE" -o jsonpath='{.status}' | python3 -m json.tool | sed 's/^/    /'
-echo "controller error lines in the last 10 minutes: $(kubectl -n "$NS" logs deploy/slot-bridge-controller --since=10m 2>/dev/null | grep -c '"level":"error"')"
+echo "controller error lines in the last 10 minutes: $(kubectl -n "$NS" logs deploy/gpu-allocation-controller --since=10m 2>/dev/null | grep -c '"level":"error"')"
 echo "final: surge pods=$(surge_pods) surge workloads=$(surge_workloads) offline pods active=$(offline_active)"
 echo "failures: $FAILS"
 FINISHED=yes

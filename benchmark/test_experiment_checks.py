@@ -68,7 +68,7 @@ def test_terminating_pod_is_active():
 
 def test_restore_after_wrong_inference_node(monkeypatch):
     scales = []
-    args = SimpleNamespace(namespace="ns", lease_deployment="dep", gpu_allocation="slot", offline_job="offline",
+    args = SimpleNamespace(namespace="ns", lease_deployment="dep", gpu_allocation="allocation", offline_job="offline",
                            surge_replicas=4, node_id="a", agent_url="http://agent", gw_url="http://gw",
                            api_key="test", model="m")
 
@@ -96,7 +96,7 @@ def test_restore_after_wrong_inference_node(monkeypatch):
         if req.method == "POST":
             return httpx.Response(200, json={"choices": [{}]}, headers={"X-Selected-Node": "wrong"})
         if req.url.host == "agent":
-            return httpx.Response(200, json=dict(node_id="a", slot_mode="online" if active else "offline", ready=active))
+            return httpx.Response(200, json=dict(node_id="a", serving_mode="online" if active else "offline", ready=active))
         return httpx.Response(200, json=dict(backends=[dict(endpoint=dict(node_id="a"), healthy=active, ready=active)]))
 
     async def run():
@@ -117,7 +117,7 @@ def test_restore_after_failed_drain():
     report = dict(rows=[], metrics_ms={})
 
     def reply(req):
-        node = dict(node_id="a", ready=True, healthy=True, slot_mode="online", served_models=["m"])
+        node = dict(node_id="a", ready=True, healthy=True, serving_mode="online", served_models=["m"])
         if req.url.path == "/health":
             return httpx.Response(200, json=node)
         if req.url.path == "/admin/backends":

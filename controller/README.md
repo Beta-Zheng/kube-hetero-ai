@@ -3,14 +3,14 @@
 `GPUAllocation` Reconciler 是同步 Kubernetes 调度与远端节点状态的 External Resource Reconciler。高优先级占位任务（Preemption Placeholder，即 Surge Job）用于触发 Kueue 抢占。`Preempting` 阶段等待 Kueue 准入（`PendingAdmission`）和离线 Pod 退出。
 
 ```text
-KEDA 扩 online-slot-lease 1 -> 2
+KEDA 扩 online-capacity 1 -> 2
   └─ Reconciler(GPUAllocation) 观察到扩容需求
        └─ 创建高优先级占位 Job（suspended，带 kueue.x-k8s.io/queue-name / priority-class 标签，
           申请 1 个 hetero.ai/elastic-gpu）
             └─ Kueue 准入占位 Job，抢占 offline-batch-low（WorkloadPriorityClass 100 < 1000），
                把离线 Job 的 spec.suspend 置为 true
                  └─ 当前占位 Job 已准入，未结束的离线 Job 均已挂起，活跃离线 Pod 为零
-                      └─ agent /admin/slot_state -> online，并向所有就绪 gateway 副本注册
+                      └─ agent /admin/backend_state -> online，并向所有就绪 gateway 副本注册
                            └─ phase=Online，SurgeReady=False，等待读回 Agent 和全部就绪 Gateway 副本
 KEDA 缩 2 -> 1
   └─ Agent offline 拒绝新请求 -> 等待在途请求归零 -> 后台删除占位 Job 并清理 Workload
@@ -22,7 +22,7 @@ KEDA 缩 2 -> 1
 
 ## 升级和排空
 
-1. 先升级单进程 Agent，确认 `/health` 始终返回 200，正文包含 `slot_mode`、`ready` 和 `inflight_requests`。更新 Gateway 后再应用 Controller RBAC 和新控制器。
+1. 先升级单进程 Agent，确认 `/health` 始终返回 200，正文包含 `serving_mode`、`ready` 和 `inflight_requests`。更新 Gateway 后再应用 Controller RBAC 和新控制器。
 2. 在线容量同时要求 `phase=Online` 和当前 generation 的 `SurgeReady=True`。控制器核对 Agent 就绪、Gateway 中的 NodeID 和地址、在线状态、健康状态及熔断状态。只完成注册时原因是 `Verifying`。地址不一致时重新注册，下次读回再确认。离线时该 Condition 表示期望的离线状态已达成。
 3. 缩容时 `Draining` 表示 Agent 已收到停止接流请求，控制器仍在等待回读确认 offline、ready=false 且在途计数存在并为零。删除 `GPUAllocation` 时，`hetero.ai/gpuallocation-cleanup` 使用相同的排空与清理流程。旧 Agent 缺少计数或 Agent 不可达时保留占位资源，先恢复 Agent 和网络，再等待重试。
 4. 计数覆盖经过该 Agent 的模拟和代理请求，持续至 ASGI 响应结束或取消清理。它无法证明绕过 Agent 的请求已停止、上游已卸载模型或显存已释放。共享真实 GPU 前还需验证引擎资源释放或独立隔离机制。
@@ -46,9 +46,9 @@ KEDA 缩 2 -> 1
 
 ## 运行特性
 
-- **Leader election**：`--leader-elect=true`（默认），Lease `slot-bridge-controller.hetero.ai`，Deployment 跑 2 副本。
+- **Leader election**：`--leader-elect=true`（默认），Lease `gpu-allocation-controller.hetero.ai`，Deployment 跑 2 副本。
 - **健康探针**：`--health-probe-bind-address=:8091`（`/healthz`、`/readyz`）。
-- **指标**：`--metrics-bind-address=:8090`，`hetero_slot_bridge_online_slots`、`hetero_slot_bridge_preemptions`、`hetero_slot_bridge_switchover_ms`、`hetero_slot_bridge_gateway_replicas_*`、`hetero_slot_bridge_gateway_convergence_ms`（带 `gpu_allocation` 标签）。
+- **指标**：`--metrics-bind-address=:8090`，`hetero_controller_online_backends`、`hetero_controller_preemptions`、`hetero_controller_switchover_ms`、`hetero_controller_gateway_replicas_*`、`hetero_controller_gateway_convergence_ms`（带 `gpu_allocation` 标签）。
 - **RBAC**：由 `//+kubebuilder:rbac` 标记生成（`config/rbac/role.yaml`），同步到 `deploy/k8s/05-controller.yaml`。
 
 ## 生成与测试
@@ -57,7 +57,7 @@ KEDA 缩 2 -> 1
 # CRD / deepcopy / RBAC（controller-gen v0.16.5；中文路径下请用精确包路径而不是 ./...）
 controller-gen object:headerFile="hack/boilerplate.go.txt" paths="./api/v1alpha1"
 controller-gen crd:allowDangerousTypes=true paths="./api/v1alpha1" output:crd:artifacts:config=config/crd/bases
-controller-gen rbac:roleName=slot-bridge-controller-role paths="./internal/controller" output:artifacts:config=config/rbac
+controller-gen rbac:roleName=gpu-allocation-controller-role paths="./internal/controller" output:artifacts:config=config/rbac
 
 go vet ./... && go test ./...
 ```
@@ -75,7 +75,7 @@ go vet ./... && go test ./...
 
 - 将实际整卡 UUID 同时写入 `spec.node.deviceUUID` 和 Agent 的 `ENGINE_GPU_UUID`。在节点执行 `nvidia-smi --query-gpu=uuid,memory.used --format=csv` 核对。Agent 需要访问相同的主机 PID 视图、设备和共享锁目录 `/run/lock`。使用独立可信节点，避免授予不可信容器主机进程访问权限。
 - 将 `ENGINE_ALLOCATION` 设为 `命名空间/GPUAllocation名称`。给控制器和 Agent 注入相同的 `ENGINE_CONTROL_TOKEN`，使用 Secret 管理。限制管理接口的网络访问，使用可信加密通道。控制请求携带消息签名和一次性版本，健康响应依赖传输通道的可信性。
-- Agent 配置 `AGENT_MODE=nvidia`、`DEFAULT_SLOT_MODE=offline`、`SERVED_MODELS` 单一模型名及 `UPSTREAM_VLLM_URL=http://127.0.0.1:8181`。示例端口须与实际引擎匹配。弹性 Agent 的 Service 不使用 `/ready`。
+- Agent 配置 `AGENT_MODE=nvidia`、`DEFAULT_SERVING_MODE=offline`、`SERVED_MODELS` 单一模型名及 `UPSTREAM_VLLM_URL=http://127.0.0.1:8181`。示例端口须与实际引擎匹配。弹性 Agent 的 Service 不使用 `/ready`。
 - `ENGINE_ARGV` 为本地固定的 JSON 参数数组，例如 `["vllm","serve","/models/model","--served-model-name","model","--host","127.0.0.1","--port","8181"]`。Agent 直接启动子进程，在 NVIDIA 模式设置 `CUDA_VISIBLE_DEVICES`，不接受远程传入命令。需另行提供兼容的引擎、模型、驱动和 nvidia-smi，仓库的轻量 Agent 镜像不包含这些依赖。
 - 实测设备空闲基线后配置 `ENGINE_IDLE_MAX_MIB`。加载前与释放时均需连续三次读到显存不超过上限且没有计算进程，间隔 0.5 秒。阶段超时 `ENGINE_TIMEOUT_SECONDS` 默认为 600 秒。Agent 停止引擎时只向自己启动的进程组发送 SIGTERM。进程残留、采样失败或超时会阻止正常交接，需检查 Agent 日志和设备进程。
 - Kueue 扩展资源仍负责配额，离线任务必须由部署侧绑定同一物理设备。控制器不会自动为离线 Pod 注入 UUID。真实集群须验证设备映射、异常退出、抢占撤销和在途 SSE 排空。外部强制删除占位任务或撤销准入可能使配额提前失效。
@@ -98,7 +98,7 @@ C500 使用 `AGENT_MODE=metax`，禁止休眠。部署方必须隔离单台整�
 
 ### 运行隔离联调
 
-`REQUIRES_CLUSTER` 在 controller 目录执行 `KHA_TEST_DEVICE_QUEUE=isolated go test -count=1 -v ./internal/controller -run '^TestLiveDeviceQueue$'`。需已有 GPUAllocation CRD、Kueue、flavor-virtual-slot 和两种优先级。用例创建临时命名空间和 ClusterQueue，不修改节点资源，使用真实 Kueue、模拟 Agent 和 Gateway。测试结束时请求删除临时对象。
+`REQUIRES_CLUSTER` 在 controller 目录执行 `KHA_TEST_DEVICE_QUEUE=isolated go test -count=1 -v ./internal/controller -run '^TestLiveDeviceQueue$'`。需已有 GPUAllocation CRD、Kueue、flavor-elastic-gpu 和两种优先级。用例创建临时命名空间和 ClusterQueue，不修改节点资源，使用真实 Kueue、模拟 Agent 和 Gateway。测试结束时请求删除临时对象。
 
 ### 可选休眠和缩容等待
 

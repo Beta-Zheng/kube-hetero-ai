@@ -4,7 +4,7 @@
 
 ## 结算升级与核对
 
-升级已有 PostgreSQL 实例时，脚本在一个事务中执行[扣款迁移](../deploy/migrations/001_usage_settlement.sql)和[用量来源迁移](../deploy/migrations/002_usage_source.sql)，检查列后提交。任一步失败都会回滚。新库使用 [初始化清单](../deploy/k8s/02-postgres.yaml)。只更新 ConfigMap 不会修改已有表。网关启动时检查新列，缺列会退出。
+升级前先按[迁移说明](../deploy/migrations/README.md)停止旧版写入。升级已有 PostgreSQL 实例时，脚本在一个事务中执行[扣款迁移](../deploy/migrations/001_usage_settlement.sql)、[用量来源迁移](../deploy/migrations/002_usage_source.sql)和[目标节点列迁移](../deploy/migrations/003_usage_target_node.sql)，检查列后提交。任一步失败都会回滚。新库使用 [初始化清单](../deploy/k8s/02-postgres.yaml)。只更新 ConfigMap 不会修改已有表。网关启动时检查新列，缺列会退出。
 
 直连已有数据库时，在仓库根目录设置 `DATABASE_URL` 后执行一次迁移。不加 `--migrate` 时只检查表结构。
 

@@ -13,7 +13,7 @@ case "$*" in
     "") ;;
     --migrate)
         # 先读完所有文件，防止缺失文件时只执行一部分迁移。
-        for file in 001_usage_settlement.sql 002_usage_source.sql; do
+        for file in 001_usage_settlement.sql 002_usage_source.sql 003_usage_target_node.sql; do
             sql=$(cat "$migrations/$file")
             [[ -n "$sql" ]] || exit 1
             ddl+="$sql"$'\n'
@@ -36,6 +36,12 @@ DO $$
 DECLARE
     col record;
 BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute WHERE attrelid = 'usage_records'::regclass AND NOT attisdropped
+          AND attname = 'target_node' AND atttypid = 'text'::regtype AND attnotnull
+    ) THEN
+        RAISE EXCEPTION 'Expected usage_records.target_node TEXT NOT NULL. See deploy/migrations before rollout.';
+    END IF;
     FOR col IN SELECT * FROM (VALUES
         ('charged_tokens', 'bigint'),
         ('settlement_state', 'text'),

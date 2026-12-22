@@ -9,7 +9,7 @@
 3. 推理接口：提供 OpenAI 兼容的 ``/v1/chat/completions``，既可在未接入
    真实引擎时按配置参数模拟生成，也可在配置 ``UPSTREAM_VLLM_URL`` 时把请求
    转发到上游 vLLM。
-4. 节点状态控制：通过 ``/admin/slot_state`` 暴露接流模式（仅 online 接收新推理请求）、并发数、
+4. 节点状态控制：通过 ``/admin/backend_state`` 暴露接流模式（仅 online 接收新推理请求）、并发数、
    KV 缓存比例、RTT 等状态，供 Gateway / Controller 动态注入与观测。
 
 采集器与上游探测均带降级逻辑（失败时回退到 Mock 或跳过），以保证 Agent
@@ -38,12 +38,12 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 from prometheus_client import CONTENT_TYPE_LATEST, Gauge, Histogram, generate_latest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # 1 GiB 对应的字节数，用于把“GB / MiB”等显存单位统一换算为字节。
 GIB = 1024 * 1024 * 1024
 MIB = 1024 * 1024
-VALID_SLOT_MODES = ("online", "offline", "sleeping")
+VALID_SERVING_MODES = ("online", "offline", "sleeping")
 # 真实硬件采集节流 TTL 与后台采样间隔（秒），防止高频轮询放大 nvidia-smi/mx-smi 子进程调用。
 HARDWARE_SAMPLE_TTL_S = float(os.getenv("HARDWARE_SAMPLE_TTL_S", "1.0"))
 HARDWARE_POLL_INTERVAL_S = float(os.getenv("HARDWARE_POLL_INTERVAL_S", "1.5"))
@@ -103,7 +103,7 @@ class AgentConfig:
     * ``sim_rtt_ms``：模拟的节点网络往返时延，参与首 token 延迟计算。
     * ``served_models``：本节点声称可服务的模型列表；代理模式下会被上游
       ``/v1/models`` 的返回结果动态覆盖。
-    * ``slot_count``：兼容字段，仅记录配置的逻辑实例数，不分配设备资源。
+    * ``instance_count``：兼容字段，仅记录配置的逻辑实例数，不分配设备资源。
     * ``tpot_ms``：每输出 token 耗时（毫秒），模拟模式下的生成节奏。
     * ``base_power_watts``：空载功耗基准，合成遥测的功耗基线。
     * ``stage_download_seconds`` / ``engine_load_seconds``：模型下载与推理
@@ -126,7 +126,7 @@ class AgentConfig:
             if m.strip()
         ]
     )
-    slot_count: int = int(os.getenv("SLOT_COUNT", "2"))
+    instance_count: int = int(os.getenv("INSTANCE_COUNT", "2"))
     # 不同厂商的默认生成节奏不同：NVIDIA 更快（18ms），其余（MetaX）取 26ms。
     tpot_ms: float = float(
         os.getenv("TPOT_MS", "18" if os.getenv("VENDOR", "metax") == "nvidia" else "26")
@@ -137,10 +137,10 @@ class AgentConfig:
     # 去掉尾部斜杠，保证后续拼接 "/health" 等路径时不会出现 "//"。
     upstream_vllm_url: str = os.getenv("UPSTREAM_VLLM_URL", "").strip().rstrip("/")
     # Mode the backend boots in. An always-on backend boots "online"; an elastic backend that Kueue lends to
-    # offline workloads must boot "offline" (fail closed), because slot_mode lives in memory and a
+    # offline workloads must boot "offline" (fail closed), because serving_mode lives in memory and a
     # restarted agent would otherwise re-advertise a backend that may currently belong to someone else.
-    default_slot_mode: Literal["online", "offline", "sleeping"] = os.getenv(
-        "DEFAULT_SLOT_MODE", "online"
+    default_serving_mode: Literal["online", "offline", "sleeping"] = os.getenv(
+        "DEFAULT_SERVING_MODE", "online"
     ).strip().lower()  # type: ignore[assignment]
     # Mock 模式的可选负载与延迟模拟参数（默认关闭，不影响原有单测）。
     mock_max_running: int = int(os.getenv("MOCK_MAX_RUNNING", "0"))
@@ -150,18 +150,21 @@ class AgentConfig:
     mock_tpot_slope_ms: float = float(os.getenv("MOCK_TPOT_SLOPE_MS", "0"))
 
     def __post_init__(self) -> None:
-        if self.default_slot_mode not in VALID_SLOT_MODES:
+        # Never boot an elastic backend online because its old environment was ignored.
+        if "DEFAULT_SLOT_MODE" in os.environ:
+            raise ValueError("replace DEFAULT_SLOT_MODE with DEFAULT_SERVING_MODE")
+        if self.default_serving_mode not in VALID_SERVING_MODES:
             raise ValueError(
-                f"invalid DEFAULT_SLOT_MODE={self.default_slot_mode!r}, expected one of {VALID_SLOT_MODES}"
+                f"invalid DEFAULT_SERVING_MODE={self.default_serving_mode!r}, expected one of {VALID_SERVING_MODES}"
             )
         if self.vram_total_gb <= 0:
             raise ValueError(f"VRAM_TOTAL_GB must be > 0, got {self.vram_total_gb}")
-        if self.slot_count < 1:
-            raise ValueError(f"SLOT_COUNT must be >= 1, got {self.slot_count}")
+        if self.instance_count < 1:
+            raise ValueError(f"INSTANCE_COUNT must be >= 1, got {self.instance_count}")
 
 
 @dataclass
-class SlotRuntimeState:
+class BackendRuntimeState:
     """可变运行时状态，供实时模拟以及 KEDA / Gateway 控制使用。
 
     这是全进程共享的单实例（见模块下方的 ``state``）。由于 FastAPI 以异步
@@ -170,7 +173,7 @@ class SlotRuntimeState:
 
     字段含义：
 
-    * ``slot_mode``：后端接流模式，sleeping 也只阻止接流，不调用引擎休眠接口。``offline`` 时 ``/health`` 仍返回 200（``ready=False``），
+    * ``serving_mode``：后端接流模式，sleeping 也只阻止接流，不调用引擎休眠接口。``offline`` 时 ``/health`` 仍返回 200（``ready=False``），
       ``/ready`` 与推理接口返回 503 且模拟遥测归零；``sleeping`` 时保留少量基础占用；
       ``online`` 时正常服务。
     * ``active_requests``：当前进行中的模拟请求数。
@@ -178,12 +181,12 @@ class SlotRuntimeState:
     * ``injected_kv_cache_ratio``：外部注入的 KV 缓存占用比例；``None`` 表示
       未注入，此时按 ``active_requests`` 估算。
     * ``sim_rtt_ms``：当前生效的模拟 RTT。
-    * ``slot_count``：配置的逻辑实例数。
+    * ``instance_count``：配置的逻辑实例数。
     * ``model_running``：每个模型正在运行的请求数。
     * ``_lock``：保护上述字段的 ``asyncio.Lock``。
     """
 
-    slot_mode: Literal["online", "offline", "sleeping"] = "online"
+    serving_mode: Literal["online", "offline", "sleeping"] = "online"
     active_requests: int = 0
     inflight_requests: int = 0
     real_waiting: int = 0
@@ -193,7 +196,7 @@ class SlotRuntimeState:
     injected_waiting: int = 0
     injected_kv_cache_ratio: Optional[float] = None
     sim_rtt_ms: float = 30.0
-    slot_count: int = 2
+    instance_count: int = 2
     model_running: Dict[str, int] = field(default_factory=dict)
     prefix_cache: "OrderedDict[str, int]" = field(default_factory=OrderedDict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -225,7 +228,7 @@ class BaseHardwareCollector:
     转换为统一的 ``HardwareSample``。
     """
 
-    def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+    def collect(self, cfg: AgentConfig, state: BackendRuntimeState) -> HardwareSample:
         """采集一次硬件遥测快照。
 
         :param cfg: 运行期配置，提供显存总量、功耗基准等参数。
@@ -242,14 +245,14 @@ class MockCollector(BaseHardwareCollector):
     测试以及真实采集器不可用时的降级回退。
     """
 
-    def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+    def collect(self, cfg: AgentConfig, state: BackendRuntimeState) -> HardwareSample:
         """按当前接流模式与负载合成一份遥测快照。"""
         total_bytes = cfg.vram_total_gb * GIB
         # 离线时完全不占用算力，仅保留总量信息；休眠时保留极低利用率与
         # 固定的基础显存（模拟常驻权重），避免指标出现突变式的零值。
-        if state.slot_mode == "offline":
+        if state.serving_mode == "offline":
             return HardwareSample(0.0, 0.0, total_bytes, 35.0, simulated=True)
-        if state.slot_mode == "sleeping":
+        if state.serving_mode == "sleeping":
             return HardwareSample(0.02, 1.5 * GIB, total_bytes, 45.0, simulated=True)
 
         # 权重占用按显存的 35% 估算，但封顶 20GB，防止大显存卡失真。
@@ -290,7 +293,7 @@ class NvidiaCollector(BaseHardwareCollector):
             logger.debug("pynvml unavailable, falling back to nvidia-smi: %s", exc)
             self._nvml = None
 
-    def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+    def collect(self, cfg: AgentConfig, state: BackendRuntimeState) -> HardwareSample:
         """采集 NVIDIA GPU 遥测；全程失败时回退到 MockCollector。"""
         if self._nvml is not None:
             try:
@@ -343,7 +346,7 @@ class MetaxCollector(BaseHardwareCollector):
     64GB 视图；解析失败时同样回退到合成数据。
     """
 
-    def collect(self, cfg: AgentConfig, state: SlotRuntimeState) -> HardwareSample:
+    def collect(self, cfg: AgentConfig, state: BackendRuntimeState) -> HardwareSample:
         """解析 mx-smi 文本，优先匹配 sGPU 切片行，再匹配整卡行。"""
         try:
             out = subprocess.check_output(["mx-smi"], text=True, timeout=3)
@@ -457,10 +460,10 @@ if os.getenv("ENGINE_GPU_UUID"):
     else:
         from managed_engine import ManagedEngine
     engine = ManagedEngine(cfg)
-state = SlotRuntimeState(
-    slot_mode=cfg.default_slot_mode,
+state = BackendRuntimeState(
+    serving_mode=cfg.default_serving_mode,
     sim_rtt_ms=cfg.sim_rtt_ms,
-    slot_count=cfg.slot_count,
+    instance_count=cfg.instance_count,
     model_running={m: 0 for m in cfg.served_models},
 )
 collector = build_collector(cfg.mode)
@@ -470,7 +473,7 @@ _sample_lock: Optional[asyncio.Lock] = None
 _mock_sem: Optional[asyncio.Semaphore] = None
 
 
-def _compute_mock_kv_ratio(c: AgentConfig, st: SlotRuntimeState) -> float:
+def _compute_mock_kv_ratio(c: AgentConfig, st: BackendRuntimeState) -> float:
     if st.injected_kv_cache_ratio is not None:
         return st.injected_kv_cache_ratio
     if c.mock_kv_capacity_tokens > 0:
@@ -717,8 +720,8 @@ class InferenceDrain:
         if scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
             return await self.app(scope, receive, send)
         # 同一事件循环内检查模式与引擎就绪状态并占用名额，中间不能 await。
-        if state.slot_mode != "online" or (engine and engine.snapshot()["engine_phase"] != "Ready"):
-            response = JSONResponse({"detail": f"inference unavailable: {state.slot_mode}"}, status_code=503)
+        if state.serving_mode != "online" or (engine and engine.snapshot()["engine_phase"] != "Ready"):
+            response = JSONResponse({"detail": f"inference unavailable: {state.serving_mode}"}, status_code=503)
             return await response(scope, receive, send)
         if state.injected_error_code is not None:
             response = JSONResponse(
@@ -768,20 +771,21 @@ class ChatCompletionRequest(BaseModel):
     stream_options: Optional[StreamOptions] = None
 
 
-class SlotStatePatch(BaseModel):
-    """``/admin/slot_state`` 的部分更新请求体。
+class BackendStatePatch(BaseModel):
+    """``/admin/backend_state`` 的部分更新请求体。
 
     所有字段均可选：请求中缺省的字段保持原值；数值字段带范围约束
     （等待数 0..500、KV 比例 0..1、RTT 0..5000ms、逻辑实例数 1..8），防止外部
     控制器注入越界值破坏模拟数据。
     """
 
-    slot_mode: Optional[Literal["online", "offline", "sleeping"]] = None
+    model_config = ConfigDict(extra="forbid")
+    serving_mode: Optional[Literal["online", "offline", "sleeping"]] = None
     injected_waiting: Optional[int] = Field(default=None, ge=0, le=500)
     injected_kv_cache_ratio: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     injected_error_code: Optional[int] = Field(default=None, ge=0, le=599)
     sim_rtt_ms: Optional[float] = Field(default=None, ge=0.0, le=5000.0)
-    slot_count: Optional[int] = Field(default=None, ge=1, le=8)
+    instance_count: Optional[int] = Field(default=None, ge=1, le=8)
 
 
 def _estimate_prompt_tokens(messages: List[ChatMessage]) -> int:
@@ -828,8 +832,8 @@ async def _serving_status() -> Tuple[bool, str]:
     """Whether this agent currently serves inference, and why not if it does not."""
     if engine and engine.snapshot()["engine_phase"] != "Ready":
         return False, "engine not ready"
-    if state.slot_mode != "online":
-        return False, f"inference unavailable: {state.slot_mode}"
+    if state.serving_mode != "online":
+        return False, f"inference unavailable: {state.serving_mode}"
     if state.injected_error_code is not None:
         return False, f"injected error: {state.injected_error_code}"
     if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:
@@ -843,7 +847,7 @@ async def _serving_status() -> Tuple[bool, str]:
 async def health() -> JSONResponse:
     """进程存活检查（Liveness）：进程可达即返回 200。
 
-    接流模式与上游就绪状态通过响应体中的 `slot_mode` 与 `ready` 字段返回，避免将进程存活探针与接流模式绑定，
+    接流模式与上游就绪状态通过响应体中的 `serving_mode` 与 `ready` 字段返回，避免将进程存活探针与接流模式绑定，
     防止 offline 后端被 kubelet 误重启后回落默认在线状态。
     """
     ready, reason = await _serving_status()
@@ -855,7 +859,7 @@ async def health() -> JSONResponse:
         "hardware_sample_real": _last_sample is not None and not sample.simulated and cfg.mode != "mock",
         "proxy_enabled": bool(cfg.upstream_vllm_url),
         "inflight_requests": state.inflight_requests,
-        "slot_mode": state.slot_mode,
+        "serving_mode": state.serving_mode,
         "ready": ready,
         "gpu_model": cfg.gpu_model,
         "vendor": cfg.vendor,
@@ -883,7 +887,7 @@ async def readiness() -> JSONResponse:
     ready, reason = await _serving_status()
     if not ready:
         raise HTTPException(status_code=503, detail=reason)
-    return JSONResponse({"status": "ready", "node_id": cfg.node_id, "slot_mode": state.slot_mode})
+    return JSONResponse({"status": "ready", "node_id": cfg.node_id, "serving_mode": state.serving_mode})
 
 
 @app.get("/metrics")
@@ -941,15 +945,15 @@ async def list_models() -> Dict[str, Any]:
     }
 
 
-@app.get("/admin/slot_state")
-async def get_slot_state() -> Dict[str, Any]:
+@app.get("/admin/backend_state")
+async def get_backend_state() -> Dict[str, Any]:
     """纯读当前接流模式与最近一次硬件快照（不触发硬件子进程，不改写全局 Gauge）。"""
     sample = _current_sample()
     ready, _ = await _serving_status()
     return {
         "node_id": cfg.node_id,
         "gpu_model": cfg.gpu_model,
-        "slot_mode": state.slot_mode,
+        "serving_mode": state.serving_mode,
         "ready": ready,
         "active_requests": state.active_requests,
         "real_waiting": state.real_waiting,
@@ -957,7 +961,7 @@ async def get_slot_state() -> Dict[str, Any]:
         "injected_kv_cache_ratio": state.injected_kv_cache_ratio,
         "injected_error_code": state.injected_error_code,
         "sim_rtt_ms": state.sim_rtt_ms,
-        "slot_count": state.slot_count,
+        "instance_count": state.instance_count,
         "gpu_util_ratio": round(sample.util_ratio, 4),
     }
 
@@ -995,7 +999,7 @@ async def batch_inference(request: Request):
         raise HTTPException(400, "only non-streaming batch requests are supported")
     pod = request.headers.get("x-batch-pod")
     if (not pod or pod != engine.batch_pod or not engine.batch_ready
-            or time.monotonic() >= engine.batch_deadline or state.slot_mode != "offline"):
+            or time.monotonic() >= engine.batch_deadline or state.serving_mode != "offline"):
         raise HTTPException(503, "batch worker not admitted")
     async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
         try:
@@ -1007,24 +1011,24 @@ async def batch_inference(request: Request):
     return Response(result.content, status_code=result.status_code, media_type="application/json")
 
 
-@app.post("/admin/slot_state")
-async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
+@app.post("/admin/backend_state")
+async def update_backend_state(patch: BackendStatePatch) -> Dict[str, Any]:
     """更新接流模式和模拟参数，不启动或卸载上游模型。
 
     只更新请求中显式提供的字段；在 ``state._lock`` 内完成整组赋值，
     保证并发请求看到一致的状态组合而非半更新状态；返回更新后的完整快照。
     """
     async with state._lock:
-        if engine and patch.slot_mode is not None:
+        if engine and patch.serving_mode is not None:
             raise HTTPException(409, "agent-managed mode requires a signed engine request")
-        if patch.slot_mode is not None:
-            prev_mode = state.slot_mode
-            state.slot_mode = patch.slot_mode
-            if patch.slot_mode == "online" and prev_mode != "online" and cfg.mock_warmup_seconds > 0:
+        if patch.serving_mode is not None:
+            prev_mode = state.serving_mode
+            state.serving_mode = patch.serving_mode
+            if patch.serving_mode == "online" and prev_mode != "online" and cfg.mock_warmup_seconds > 0:
                 state.ready_after_monotonic = time.monotonic() + cfg.mock_warmup_seconds
-            elif patch.slot_mode != "online":
+            elif patch.serving_mode != "online":
                 state.ready_after_monotonic = 0.0
-                if patch.slot_mode == "offline":
+                if patch.serving_mode == "offline":
                     state.prefix_cache.clear()
         if patch.injected_waiting is not None:
             state.injected_waiting = patch.injected_waiting
@@ -1034,12 +1038,12 @@ async def update_slot_state(patch: SlotStatePatch) -> Dict[str, Any]:
             state.injected_error_code = None if patch.injected_error_code == 0 else patch.injected_error_code
         if patch.sim_rtt_ms is not None:
             state.sim_rtt_ms = patch.sim_rtt_ms
-        if patch.slot_count is not None:
-            state.slot_count = patch.slot_count
+        if patch.instance_count is not None:
+            state.instance_count = patch.instance_count
     _apply_state_metrics()
     if isinstance(collector, MockCollector):
         _apply_hardware_sample(collector.collect(cfg, state))
-    return await get_slot_state()
+    return await get_backend_state()
 
 
 async def _proxy_chat_completions(raw_request: Request) -> Any:
@@ -1157,8 +1161,8 @@ async def chat_completions(raw_request: Request) -> Any:
     关键约束：无论正常结束、异常还是客户端中途断开，都必须在 ``finally``
     中归还等待计数、并发信号量与 KV 占用，避免状态泄漏。
     """
-    if state.slot_mode != "online":
-        raise HTTPException(status_code=503, detail=f"inference unavailable: {state.slot_mode}")
+    if state.serving_mode != "online":
+        raise HTTPException(status_code=503, detail=f"inference unavailable: {state.serving_mode}")
     if state.injected_error_code is not None:
         raise HTTPException(status_code=state.injected_error_code, detail=f"injected error: {state.injected_error_code}")
     if state.ready_after_monotonic > 0 and time.monotonic() < state.ready_after_monotonic:
@@ -1231,7 +1235,7 @@ async def chat_completions(raw_request: Request) -> Any:
 
     released = False
 
-    async def release_slot() -> None:
+    async def release_request_capacity() -> None:
         """归还本次请求占用的并发额度、KV 占用与信号量。"""
         nonlocal released
         if released:
@@ -1269,7 +1273,7 @@ async def chat_completions(raw_request: Request) -> Any:
                 "x_gpu_model": cfg.gpu_model,
             }
         finally:
-            await release_slot()
+            await release_request_capacity()
 
     include_usage = bool(req.stream_options and req.stream_options.include_usage)
 
@@ -1325,6 +1329,6 @@ async def chat_completions(raw_request: Request) -> Any:
 
             yield "data: [DONE]\n\n"
         finally:
-            await release_slot()
+            await release_request_capacity()
 
     return StreamingResponse(sse_stream(), media_type="text/event-stream")

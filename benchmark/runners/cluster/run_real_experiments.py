@@ -36,8 +36,8 @@ def _load_config_env() -> None:
 _load_config_env()
 
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:30080")
-SLOT0_URL = os.environ.get("SLOT0_URL", "http://127.0.0.1:18001")
-SLOT1_URL = os.environ.get("SLOT1_URL", "http://127.0.0.1:18002")
+BASE_AGENT_URL = os.environ.get("BASE_AGENT_URL", "http://127.0.0.1:18001")
+ELASTIC_AGENT_URL = os.environ.get("ELASTIC_AGENT_URL", "http://127.0.0.1:18002")
 MOCK_C500_URL = os.environ.get("MOCK_C500_URL", "")
 MOCK_A100_URL = os.environ.get("MOCK_A100_URL", "")
 PG_DSN = os.environ.get("PG_DSN", "")
@@ -195,7 +195,7 @@ async def run_profile_case(
     async def sample_midrun() -> None:
         await asyncio.sleep(min(1.5, max(0.3, num_requests * 0.1)))
         try:
-            snap_holder.update(parse_agent_metrics((await client.get(f"{SLOT0_URL}/metrics")).text))
+            snap_holder.update(parse_agent_metrics((await client.get(f"{BASE_AGENT_URL}/metrics")).text))
         except Exception:
             pass
 
@@ -250,8 +250,8 @@ async def run_exp1(model: str, cases: List[Tuple[int, int, int]], out_name: str)
                 f"Cost/1M_Out=${res['cost_per_1m_output_usd']} nodes={res['selected_nodes']}"
             )
 
-        snap = parse_agent_metrics((await client.get(f"{SLOT0_URL}/metrics")).text)
-        health = (await client.get(f"{SLOT0_URL}/health")).json()
+        snap = parse_agent_metrics((await client.get(f"{BASE_AGENT_URL}/metrics")).text)
+        health = (await client.get(f"{BASE_AGENT_URL}/health")).json()
 
     await asyncio.sleep(1.0)
     pg_summary = {}
@@ -416,7 +416,7 @@ async def run_exp3_baseline() -> None:
         t0 = time.perf_counter()
         on_task = asyncio.create_task(_run_timed_online_loop(client, key, 4, 20.0))
         await asyncio.sleep(8.0)
-        snap = parse_agent_metrics((await client.get(f"{SLOT0_URL}/metrics")).text)
+        snap = parse_agent_metrics((await client.get(f"{BASE_AGENT_URL}/metrics")).text)
         on_res = await on_task
         wall = time.perf_counter() - t0
         stop_off.set()
@@ -440,21 +440,21 @@ async def run_exp3_baseline() -> None:
 
 
 async def run_exp3_treatment() -> None:
-    print("\n=== Real C500 Experiment 3 Treatment: Dual-Slot Isolation & Peak Preemption ===")
+    print("\n=== Real C500 Experiment 3 Treatment: Dual-Backend Isolation & Peak Preemption ===")
     t_id, key = "tenant-real-exp3", "sk-real-exp3"
     async with httpx.AsyncClient(timeout=180.0) as client:
         await reset_tenant(client, t_id, key, 20000000)
         # Warm up the elastic backend directly
-        await stream_request(client, SLOT1_URL, None, "Qwen3.5-9B", make_prompt(128), 16)
+        await stream_request(client, ELASTIC_AGENT_URL, None, "Qwen3.5-9B", make_prompt(128), 16)
 
         # Phase A: Gateway traffic on the base backend, direct batch traffic on the elastic backend
         stop_off = asyncio.Event()
-        off_task = asyncio.create_task(_run_timed_offline_loop(client, SLOT1_URL, None, 4, stop_off))
+        off_task = asyncio.create_task(_run_timed_offline_loop(client, ELASTIC_AGENT_URL, None, 4, stop_off))
         await asyncio.sleep(2.0)
         t0 = time.perf_counter()
         on_iso_task = asyncio.create_task(_run_timed_online_loop(client, key, 4, 20.0))
         await asyncio.sleep(8.0)
-        snap_iso = parse_agent_metrics((await client.get(f"{SLOT0_URL}/metrics")).text)
+        snap_iso = parse_agent_metrics((await client.get(f"{BASE_AGENT_URL}/metrics")).text)
         on_iso = await on_iso_task
         wall_iso = time.perf_counter() - t0
         stop_off.set()
@@ -465,8 +465,8 @@ async def run_exp3_treatment() -> None:
         reg = await client.post(
             f"{GATEWAY_URL}/admin/nodes/register",
             json={
-                "node_id": "moark-c500-slot1",
-                "url": SLOT1_URL,
+                "node_id": "moark-c500-elastic-1",
+                "url": ELASTIC_AGENT_URL,
                 "vendor": "metax",
                 "gpu_model": "MetaX-C500-64G",
                 "region": "cn-east",
@@ -481,7 +481,7 @@ async def run_exp3_treatment() -> None:
         t1 = time.perf_counter()
         on_surge_task = asyncio.create_task(_run_timed_online_loop(client, key, 8, 20.0, policy="least-conn"))
         await asyncio.sleep(8.0)
-        snap_surge = parse_agent_metrics((await client.get(f"{SLOT0_URL}/metrics")).text)
+        snap_surge = parse_agent_metrics((await client.get(f"{BASE_AGENT_URL}/metrics")).text)
         on_surge = await on_surge_task
         wall_surge = time.perf_counter() - t1
 
@@ -504,7 +504,7 @@ async def run_exp3_treatment() -> None:
             "offline_output_tps": round(sum(r["completion_tokens"] for r in off_res) / wall_iso, 2),
             "hardware_snapshot": snap_iso,
         },
-        "peak_preemption_dual_slot": {
+        "peak_preemption_dual_backend": {
             "switchover_ms": round(switchover_ms, 2),
             "probe_node": probe["selected_node"],
             "online_requests": len(on_surge),

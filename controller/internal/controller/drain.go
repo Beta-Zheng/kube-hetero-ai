@@ -38,14 +38,14 @@ func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.
 	}
 	lease.Status.Phase = heterov1.AllocationPhaseDraining
 	lease.Status.AgentReady = nil
-	lease.Status.ObservedSlotMode = ""
+	lease.Status.ObservedServingMode = ""
 	state, err := r.engineState(ctx, lease)
 	if err != nil {
 		return err
 	}
-	lease.Status.ObservedSlotMode = state.SlotMode
+	lease.Status.ObservedServingMode = state.ServingMode
 	lease.Status.AgentReady = &state.Ready
-	if state.BatchPod != "" || state.SlotMode != remotenode.ModeOffline || state.Ready || state.Inflight == nil || *state.Inflight != 0 {
+	if state.BatchPod != "" || state.ServingMode != remotenode.ModeOffline || state.Ready || state.Inflight == nil || *state.Inflight != 0 {
 		return errDraining
 	}
 	if lease.Spec.Node.DeviceUUID != "" && state.Phase != "Released" && !(mode == remotenode.ModeSleep && state.Phase == "Sleeping") {

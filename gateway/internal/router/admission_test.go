@@ -20,7 +20,7 @@ func testRegistry(t testing.TB, count int) *DiscoveryRegistry {
 		r.Register(config.BackendEndpoint{NodeID: id, URL: "http://" + id})
 		r.mu.Lock()
 		b := r.backends[id]
-		b.SlotMode, b.Ready, b.ProbeHealthy = "online", true, true
+		b.ServingMode, b.Ready, b.ProbeHealthy = "online", true, true
 		b.LastMetricsAt = time.Now()
 		b.ServedModels = []string{"m"}
 		b.Deployments = map[string]ModelDeployment{"m": {RequiredVRAMGB: 8}}
@@ -114,7 +114,7 @@ func TestMetricsAndRecovery(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/health" {
 			if offline.Load() {
-				fmt.Fprint(w, `{"ready":false,"slot_mode":"offline"}`)
+				fmt.Fprint(w, `{"ready":false,"serving_mode":"offline"}`)
 				return
 			}
 			fmt.Fprint(w, `{"ready":true,"served_models":["m"]}`)
@@ -266,7 +266,7 @@ func TestAdmissionRejectsExpiredAndOffline(t *testing.T) {
 	r.mu.Lock()
 	r.backends[d.Selected.Endpoint.NodeID].metricsDeadline = time.Now().Add(-time.Second)
 	other := r.backends[d.Candidates[1].Endpoint.NodeID]
-	other.SlotMode = "offline"
+	other.ServingMode = "offline"
 	other.publish()
 	r.mu.Unlock()
 	if r.CanForward(d.Selected, "m") {

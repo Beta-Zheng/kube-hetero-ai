@@ -64,7 +64,7 @@ async def switch(args, client, report):
     suspended, pods = await offline()
     health, ready = await routing()
     original = ready_ids(pods)
-    if suspended or not original or ready or health["slot_mode"] != "offline" or health["ready"]:
+    if suspended or not original or ready or health["serving_mode"] != "offline" or health["ready"]:
         raise RuntimeError("Expected running offline work and an unroutable backend")
     report.update(initial_replicas=initial, original_pods=original)
     marks = report["cumulative_ms_from_trigger"]
@@ -85,7 +85,7 @@ async def switch(args, client, report):
                 mark("t3b_gpuallocation_online")
                 report["surge_job_uid"] = status["surgeJobUID"]
             health, ready = await routing()
-            online = health["slot_mode"] == "online" and health["ready"]
+            online = health["serving_mode"] == "online" and health["ready"]
             if online:
                 mark("t3a_agent_online")
             if ready:
@@ -108,7 +108,7 @@ async def switch(args, client, report):
             current = ready_ids(pods)
             resumed = set(current) - set(original)
             if (not suspended and current and (resumed or "t2_offline_pod_exited" not in marks)
-                    and status["phase"] == "Offline" and health["slot_mode"] == "offline" and not health["ready"] and not ready):
+                    and status["phase"] == "Offline" and health["serving_mode"] == "offline" and not health["ready"] and not ready):
                 if "surge_job_uid" in report:
                     selector = "kueue.x-k8s.io/job-uid=" + report["surge_job_uid"]
                     if (await kubectl(ns, "get", "workloads.kueue.x-k8s.io", "-l", selector))["items"]:

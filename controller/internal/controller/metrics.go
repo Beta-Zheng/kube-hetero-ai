@@ -10,40 +10,40 @@ import (
 )
 
 var (
-	onlineSlotsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_online_slots",
-		Help: "Online backends managed by Slot-Bridge for a lease (1 = base backend only, 2 = surge backend online).",
+	onlineBackendsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hetero_controller_online_backends",
+		Help: "Online backends managed by GPUAllocation controller for a lease (1 = base backend only, 2 = surge backend online).",
 	}, []string{"gpu_allocation"})
 	// preemptionsGauge mirrors GPUAllocation.status.preemptions. It is derived from persisted status
 	// rather than incremented inline, so a reconcile that is retried after a failed status write
 	// cannot double-count (observed on the cluster: status=1, counter=2).
 	preemptionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_preemptions",
+		Name: "hetero_controller_preemptions",
 		Help: "Completed offline-to-online backend preemption transitions, as persisted in GPUAllocation status.",
 	}, []string{"gpu_allocation"})
 	// driftCorrectionsGauge mirrors GPUAllocation.status.driftCorrections, derived from persisted status.
 	driftCorrectionsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_drift_corrections",
+		Name: "hetero_controller_drift_corrections",
 		Help: "Times the controller found the agent or gateway out of step with the lease and re-applied the desired state, as persisted in GPUAllocation status.",
 	}, []string{"gpu_allocation"})
 	switchoverGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_switchover_ms",
+		Name: "hetero_controller_switchover_ms",
 		Help: "Duration of the most recent surge-request-to-online transition in milliseconds.",
 	}, []string{"gpu_allocation"})
 	gatewayReplicasReadyGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_gateway_replicas_ready",
+		Name: "hetero_controller_gateway_replicas_ready",
 		Help: "Number of ready gateway replicas observed for a GPUAllocation.",
 	}, []string{"gpu_allocation"})
 	gatewayReplicasRegisteredGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_gateway_replicas_registered",
+		Name: "hetero_controller_gateway_replicas_registered",
 		Help: "Number of ready gateway replicas that have the GPUAllocation node registered.",
 	}, []string{"gpu_allocation"})
 	gatewayReplicasRoutableGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_gateway_replicas_routable",
+		Name: "hetero_controller_gateway_replicas_routable",
 		Help: "Number of ready gateway replicas reporting the GPUAllocation node as routable.",
 	}, []string{"gpu_allocation"})
 	gatewayConvergenceGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "hetero_slot_bridge_gateway_convergence_ms",
+		Name: "hetero_controller_gateway_convergence_ms",
 		Help: "Duration in milliseconds from surge request until all ready gateway replicas report the backend routable.",
 	}, []string{"gpu_allocation"})
 )
@@ -51,7 +51,7 @@ var (
 func init() {
 	metrics.Registry.MustRegister(
 		stageDuration,
-		onlineSlotsGauge,
+		onlineBackendsGauge,
 		preemptionsGauge,
 		driftCorrectionsGauge,
 		switchoverGauge,

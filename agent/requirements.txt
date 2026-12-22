@@ -6,5 +6,5 @@ uvicorn>=0.32.0
 prometheus-client>=0.21.0
 # 异步 HTTP 客户端：代理模式下请求上游 vLLM
 httpx>=0.27.0
-# 请求体校验：定义 ChatCompletionRequest / SlotStatePatch 等模型
+# 请求体校验：定义 ChatCompletionRequest / BackendStatePatch 等模型
 pydantic>=2.9.0

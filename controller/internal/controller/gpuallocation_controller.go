@@ -233,9 +233,9 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		observeTransitions(orig, &lease)
 		// Export only what has been persisted, so metrics can never run ahead of status.
 		if lease.Status.Phase == heterov1.AllocationPhaseOnline && cond.Status == metav1.ConditionTrue {
-			onlineSlotsGauge.WithLabelValues(lease.Name).Set(2)
+			onlineBackendsGauge.WithLabelValues(lease.Name).Set(2)
 		} else {
-			onlineSlotsGauge.WithLabelValues(lease.Name).Set(1)
+			onlineBackendsGauge.WithLabelValues(lease.Name).Set(1)
 		}
 
 		preemptionsGauge.WithLabelValues(lease.Name).Set(float64(lease.Status.Preemptions))

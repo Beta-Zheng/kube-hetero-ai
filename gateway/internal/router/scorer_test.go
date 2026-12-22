@@ -19,7 +19,7 @@ func sampleBackends() []BackendState {
 				GPUModel: "MetaX-C500-64G",
 			},
 			Healthy:      true,
-			SlotMode:     "online",
+			ServingMode:  "online",
 			VRAMTotalGB:  64,
 			RTTMs:        30,
 			ServedModels: []string{"Qwen3.5-9B", "Qwen3-4B", "Qwen3.8-27B-W8A8"},
@@ -32,7 +32,7 @@ func sampleBackends() []BackendState {
 				Preemptible: true,
 			},
 			Healthy:      true,
-			SlotMode:     "online",
+			ServingMode:  "online",
 			VRAMTotalGB:  80,
 			RTTMs:        180,
 			ServedModels: []string{"Qwen3.5-9B", "Qwen3-4B", "Qwen3.8-27B"},
@@ -141,7 +141,7 @@ func TestSelectRejects32GBFor35BMoE(t *testing.T) {
 		{
 			Endpoint:     config.BackendEndpoint{NodeID: "c500-32g", Vendor: "metax", GPUModel: "MetaX-C500-32G"},
 			Healthy:      true,
-			SlotMode:     "online",
+			ServingMode:  "online",
 			VRAMTotalGB:  32,
 			RTTMs:        15,
 			ServedModels: []string{"Qwen4-35B-A3B", "Qwen3.5-9B"},
@@ -149,7 +149,7 @@ func TestSelectRejects32GBFor35BMoE(t *testing.T) {
 		{
 			Endpoint:     config.BackendEndpoint{NodeID: "a100-40g", Vendor: "nvidia", GPUModel: "NVIDIA-A100-40G"},
 			Healthy:      true,
-			SlotMode:     "online",
+			ServingMode:  "online",
 			VRAMTotalGB:  40,
 			RTTMs:        120,
 			ServedModels: []string{"Qwen4-35B-A3B", "Qwen4-35B-A3B-BF16", "Qwen4-35B-A3B-BF16-FULL"},
@@ -178,7 +178,7 @@ func TestDeploymentOverridesModelFallback(t *testing.T) {
 		}
 	}
 	const model = "test-35B"
-	b := BackendState{Healthy: true, SlotMode: "online", ServedModels: []string{model}, VRAMTotalGB: 32, Deployments: map[string]ModelDeployment{model: {RequiredVRAMGB: 28, Offload: "cpu"}}}
+	b := BackendState{Healthy: true, ServingMode: "online", ServedModels: []string{model}, VRAMTotalGB: 32, Deployments: map[string]ModelDeployment{model: {RequiredVRAMGB: 28, Offload: "cpu"}}}
 	check := func(want int) {
 		t.Helper()
 		if got := len(FilterEligible([]BackendState{b}, model)); got != want {
@@ -191,9 +191,9 @@ func TestDeploymentOverridesModelFallback(t *testing.T) {
 	check(0)
 	b.VRAMTotalGB = 0
 	check(1)
-	b.SlotMode = "offline"
+	b.ServingMode = "offline"
 	check(0)
-	b.SlotMode = "online"
+	b.ServingMode = "online"
 	b.Healthy = false
 	check(0)
 	b.Healthy = true
@@ -262,7 +262,7 @@ func TestOmitOneRoutingFactor(t *testing.T) {
 		return BackendState{
 			Endpoint:     config.BackendEndpoint{NodeID: id, Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
 			Healthy:      true,
-			SlotMode:     "online",
+			ServingMode:  "online",
 			VRAMTotalGB:  80,
 			RTTMs:        20,
 			ServedModels: []string{"m"},
@@ -384,7 +384,7 @@ func TestScorerUsesDeploymentLatencyOverrides(t *testing.T) {
 	fastA100 := BackendState{
 		Endpoint:     config.BackendEndpoint{NodeID: "a100-cudagraph", Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
 		Healthy:      true,
-		SlotMode:     "online",
+		ServingMode:  "online",
 		VRAMTotalGB:  80,
 		RTTMs:        20,
 		Waiting:      4,
@@ -394,7 +394,7 @@ func TestScorerUsesDeploymentLatencyOverrides(t *testing.T) {
 	slowEager := BackendState{
 		Endpoint:     config.BackendEndpoint{NodeID: "a100-eager", Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
 		Healthy:      true,
-		SlotMode:     "online",
+		ServingMode:  "online",
 		VRAMTotalGB:  80,
 		RTTMs:        20,
 		Waiting:      4,
@@ -421,7 +421,7 @@ func TestScorerConfigurableUnitPricesAndKVThreshold(t *testing.T) {
 	c500_32 := BackendState{
 		Endpoint:     config.BackendEndpoint{NodeID: "c500-32", Vendor: "metax", GPUModel: "MetaX-C500-32G"},
 		Healthy:      true,
-		SlotMode:     "online",
+		ServingMode:  "online",
 		VRAMTotalGB:  32,
 		RTTMs:        20,
 		ServedModels: []string{"m"},
@@ -462,7 +462,7 @@ func TestScorerConfigurableUnitPricesAndKVThreshold(t *testing.T) {
 	kvHigh := BackendState{
 		Endpoint:         config.BackendEndpoint{NodeID: "kv-60", Vendor: "nvidia", GPUModel: "NVIDIA-A100-80G"},
 		Healthy:          true,
-		SlotMode:         "online",
+		ServingMode:      "online",
 		VRAMTotalGB:      80,
 		RTTMs:            20,
 		KVCacheUsagePerc: 0.60,

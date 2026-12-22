@@ -45,7 +45,7 @@ type UsageRecord struct {
 	RequestID                string
 	TenantID                 string
 	Model                    string
-	TargetSlot               string
+	TargetNode               string
 	GPUModel                 string
 	PromptTokens             int
 	CompletionTokens         int
@@ -80,7 +80,7 @@ func NewLedger(ctx context.Context, dsn string, redisMeter *RedisMeter) (*Ledger
 		return nil, err
 	}
 	// 旧实例须先执行 deploy/migrations/ 下的迁移脚本，避免上线后整批写入失败。
-	if _, err := pool.Exec(ctx, "SELECT charged_tokens, settlement_state, usage_source, upstream_prompt_tokens, upstream_completion_tokens FROM usage_records LIMIT 0"); err != nil {
+	if _, err := pool.Exec(ctx, "SELECT target_node, charged_tokens, settlement_state, usage_source, upstream_prompt_tokens, upstream_completion_tokens FROM usage_records LIMIT 0"); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
 		tenants[r.TenantID] = struct{}{}
 		pgBatch.Queue(`
 			INSERT INTO usage_records (
-				request_id, tenant_id, model, target_slot, gpu_model,
+				request_id, tenant_id, model, target_node, gpu_model,
 				prompt_tokens, completion_tokens, total_tokens, cost_usd,
 				ttft_ms, total_latency_ms, disconnected, status_code, charged_tokens, settlement_state,
 				usage_source, upstream_prompt_tokens, upstream_completion_tokens
@@ -247,7 +247,7 @@ func (l *Ledger) flushBatch(ctx context.Context, batch []UsageRecord) error {
             SET charged_tokens=EXCLUDED.charged_tokens, settlement_state=EXCLUDED.settlement_state
             WHERE usage_records.settlement_state IS DISTINCT FROM 'SETTLED'
               AND EXCLUDED.settlement_state='SETTLED' AND usage_records.tenant_id=EXCLUDED.tenant_id
-		`, r.RequestID, r.TenantID, r.Model, r.TargetSlot, r.GPUModel,
+		`, r.RequestID, r.TenantID, r.Model, r.TargetNode, r.GPUModel,
 			r.PromptTokens, r.CompletionTokens, r.TotalTokens, r.CostUSD,
 			r.TTFTMs, r.TotalLatencyMs, r.Disconnected, r.StatusCode, r.ChargedTokens, r.SettlementState,
 			r.UsageSource, r.UpstreamPromptTokens, r.UpstreamCompletionTokens)

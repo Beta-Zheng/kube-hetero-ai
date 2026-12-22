@@ -59,7 +59,7 @@ func (h *Handler) settleAndLog(
 		RequestID:        reqID,
 		TenantID:         tenantID,
 		Model:            model,
-		TargetSlot:       nodeID,
+		TargetNode:       nodeID,
 		GPUModel:         gpuModel,
 		PromptTokens:     promptTok,
 		CompletionTokens: compTok,

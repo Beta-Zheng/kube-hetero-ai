@@ -15,8 +15,8 @@ import (
 )
 
 func TestDiscardStaleProbe(t *testing.T) {
-	const online = `{"slot_mode":"online","ready":true}`
-	const offline = `{"slot_mode":"offline","ready":false}`
+	const online = `{"serving_mode":"online","ready":true}`
+	const offline = `{"serving_mode":"offline","ready":false}`
 	for _, tc := range []struct {
 		name, first, next string
 	}{
@@ -89,7 +89,7 @@ func TestDiscardStaleProbe(t *testing.T) {
 	}
 }
 
-// The agent's /health is liveness-only since the slot-mode fix: it answers 200 with backend and upstream
+// The agent's /health is liveness-only since the serving-mode fix: it answers 200 with backend and upstream
 // state in the body. Routability is therefore decided by the body, not the status code.
 func TestPollDerivesRoutabilityFromBody(t *testing.T) {
 	cases := []struct {
@@ -100,25 +100,25 @@ func TestPollDerivesRoutabilityFromBody(t *testing.T) {
 	}{
 		{
 			name:        "backend offline is not routable although /health is 200",
-			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"offline","ready":false}`,
+			healthBody:  `{"status":"ok","node_id":"n1","serving_mode":"offline","ready":false}`,
 			wantHealthy: false,
 			wantReady:   false,
 		},
 		{
 			name:        "backend online but upstream engine not ready is not routable",
-			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`,
+			healthBody:  `{"status":"ok","node_id":"n1","serving_mode":"online","ready":false,"not_ready_reason":"upstream vLLM engine not ready"}`,
 			wantHealthy: false,
 			wantReady:   false,
 		},
 		{
 			name:        "backend online and ready is routable",
-			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"online","ready":true}`,
+			healthBody:  `{"status":"ok","node_id":"n1","serving_mode":"online","ready":true}`,
 			wantHealthy: true,
 			wantReady:   true,
 		},
 		{
-			name:        "agent predating the ready field stays routable on slot_mode alone",
-			healthBody:  `{"status":"ok","node_id":"n1","slot_mode":"online"}`,
+			name:        "agent predating the ready field stays routable on serving_mode alone",
+			healthBody:  `{"status":"ok","node_id":"n1","serving_mode":"online"}`,
 			wantHealthy: true,
 			wantReady:   true,
 		},
@@ -174,7 +174,7 @@ func TestConcurrentPollSnapshotSelectAndMarkUnhealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
-			_, _ = w.Write([]byte(`{"status":"ok","node_id":"n1","slot_mode":"online","ready":true,"gpu_model":"MetaX-C500-64G","vendor":"metax","vram_total_gb":64,"served_models":["Qwen3.5-9B"],"model_deployments":{"Qwen3.5-9B":{"required_vram_gb":24,"offload":"cpu"}}}`))
+			_, _ = w.Write([]byte(`{"status":"ok","node_id":"n1","serving_mode":"online","ready":true,"gpu_model":"MetaX-C500-64G","vendor":"metax","vram_total_gb":64,"served_models":["Qwen3.5-9B"],"model_deployments":{"Qwen3.5-9B":{"required_vram_gb":24,"offload":"cpu"}}}`))
 		case "/metrics":
 			_, _ = w.Write([]byte("hetero_node_rtt_ms 18\nvllm:num_requests_running 1\nvllm:num_requests_waiting 0\nvllm:gpu_cache_usage_perc 0.2\n"))
 		default:
@@ -241,7 +241,7 @@ func TestProbeInvalidEndpointAndMetricsStatus(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
-			fmt.Fprint(w, `{"slot_mode":"online","ready":true}`)
+			fmt.Fprint(w, `{"serving_mode":"online","ready":true}`)
 			return
 		}
 		w.WriteHeader(503)
@@ -273,14 +273,14 @@ func TestOfflineVisibleBeforeMetricsFinish(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		fmt.Fprint(w, `{"slot_mode":"offline","ready":false}`)
+		fmt.Fprint(w, `{"serving_mode":"offline","ready":false}`)
 	}))
 	defer srv.Close()
 	ep := config.BackendEndpoint{NodeID: "n", URL: srv.URL}
 	reg := NewDiscoveryRegistry([]config.BackendEndpoint{ep}, time.Second)
 	reg.mu.Lock()
 	b := reg.backends["n"]
-	b.Healthy, b.Ready, b.SlotMode = true, true, "online"
+	b.Healthy, b.Ready, b.ServingMode = true, true, "online"
 	reg.mu.Unlock()
 	finished := make(chan struct{})
 	go func() { defer close(finished); reg.PollAll(context.Background()) }()
@@ -292,7 +292,7 @@ func TestOfflineVisibleBeforeMetricsFinish(t *testing.T) {
 	close(release)
 	<-finished
 	final := reg.Snapshot()[0]
-	if early.Healthy || early.Ready || early.SlotMode != "offline" || early.LastError != "" || final.Healthy || final.LastError != "metrics status 503" {
+	if early.Healthy || early.Ready || early.ServingMode != "offline" || early.LastError != "" || final.Healthy || final.LastError != "metrics status 503" {
 		t.Fatal(early, final)
 	}
 }
@@ -311,7 +311,7 @@ vllm:kv_cache_usage_perc{model_name="bad"} NaN
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
-			fmt.Fprint(w, `{"mode":"metax","proxy_enabled":true,"slot_mode":"online","ready":true,"served_models":["qwen"]}`)
+			fmt.Fprint(w, `{"mode":"metax","proxy_enabled":true,"serving_mode":"online","ready":true,"served_models":["qwen"]}`)
 			return
 		}
 		fmt.Fprint(w, "hetero_gpu_sample_real 1\nvllm:num_requests_running 0\nvllm:num_requests_waiting 0\nvllm:kv_cache_usage_perc{model_name=\"qwen\"} 0.85\n")

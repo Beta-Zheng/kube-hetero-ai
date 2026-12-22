@@ -33,15 +33,15 @@ import (
 
 const (
 	testNamespace     = "kube-hetero-ai"
-	testGPUAllocation = "c500-slot-1"
-	testSlotRes       = "hetero.ai/elastic-gpu"
+	testGPUAllocation = "c500-elastic-1"
+	testGPUResource   = "hetero.ai/elastic-gpu"
 	testOfflineLbl    = "hetero.ai/workload=offline-batch"
 	testQueue         = "hetero-local-queue"
 	testSurgeJobName  = testGPUAllocation + surgeJobSuffix
 )
 
 // fakeRemote records the side effects the reconciler performs on the agent and gateway, and
-// models the little state they hold: slot_mode in the agent's memory, the routing table in the
+// models the little state they hold: serving_mode in the agent's memory, the routing table in the
 // gateway's. Both can be perturbed by a test to simulate what a restart does to them.
 type fakeRemote struct {
 	inflight      int
@@ -49,11 +49,11 @@ type fakeRemote struct {
 	mu            sync.Mutex
 	modes         []string
 	registrations []heterov1.NodeRegistration
-	slotErr       error
+	modeErr       error
 	registerErr   error
-	// agentMode is what GetSlotState reports; SetSlotMode moves it like the real agent does.
+	// agentMode is what GetBackendState reports; SetServingMode moves it like the real agent does.
 	agentMode string
-	// agentReady is what GetSlotState reports for readiness.
+	// agentReady is what GetBackendState reports for readiness.
 	agentReady bool
 	// stateErr makes the agent look unreachable (its /health cannot be read).
 	stateErr error
@@ -61,15 +61,15 @@ type fakeRemote struct {
 	registered bool
 	// gatewayErr makes the routing table unreadable.
 	gatewayErr error
-	// reads counts GetSlotState calls.
+	// reads counts GetBackendState calls.
 	reads int
 }
 
-func (f *fakeRemote) SetSlotMode(_ context.Context, _ string, mode string) error {
+func (f *fakeRemote) SetServingMode(_ context.Context, _ string, mode string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.slotErr != nil {
-		return f.slotErr
+	if f.modeErr != nil {
+		return f.modeErr
 	}
 	f.modes = append(f.modes, mode)
 	f.agentMode = mode
@@ -87,15 +87,15 @@ func (f *fakeRemote) RegisterNode(_ context.Context, _ string, reg heterov1.Node
 	return nil
 }
 
-func (f *fakeRemote) GetSlotState(_ context.Context, _ string) (remotenode.SlotState, error) {
+func (f *fakeRemote) GetBackendState(_ context.Context, _ string) (remotenode.BackendState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads++
 	if f.stateErr != nil {
-		return remotenode.SlotState{}, f.stateErr
+		return remotenode.BackendState{}, f.stateErr
 	}
 	n := f.inflight
-	return remotenode.SlotState{SlotMode: f.agentMode, Ready: f.agentReady && f.agentMode == remotenode.ModeOnline, Inflight: &n}, nil
+	return remotenode.BackendState{ServingMode: f.agentMode, Ready: f.agentReady && f.agentMode == remotenode.ModeOnline, Inflight: &n}, nil
 }
 
 func (f *fakeRemote) GatewayState(_ context.Context, _ string, _ heterov1.NodeRegistration) (bool, bool, error) {
@@ -129,13 +129,13 @@ func newLease() *heterov1.GPUAllocation {
 	return &heterov1.GPUAllocation{
 		ObjectMeta: metav1.ObjectMeta{Name: testGPUAllocation, Namespace: testNamespace, Generation: 1},
 		Spec: heterov1.GPUAllocationSpec{
-			LeaseDeployment: "online-slot-lease",
+			LeaseDeployment: "online-capacity",
 			OfflineJobLabel: testOfflineLbl,
 			QueueName:       testQueue,
-			GPUResource:     testSlotRes,
+			GPUResource:     testGPUResource,
 			Node: heterov1.AllocationNode{
-				AgentURL:     "http://c500-slot1:8000",
-				Registration: heterov1.NodeRegistration{NodeID: "moark-c500-slot1", URL: "http://c500-slot1:8000", Vendor: "metax", GPUModel: "MetaX-C500-64G"},
+				AgentURL:     "http://c500-elastic-1:8000",
+				Registration: heterov1.NodeRegistration{NodeID: "moark-c500-elastic-1", URL: "http://c500-elastic-1:8000", Vendor: "metax", GPUModel: "MetaX-C500-64G"},
 			},
 			SurgeJob: heterov1.SurgeJobSpec{GatewayURL: "http://gateway:8080"},
 		},
@@ -144,7 +144,7 @@ func newLease() *heterov1.GPUAllocation {
 
 func newDeployment(replicas int32) *appsv1.Deployment {
 	return &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "online-slot-lease", Namespace: testNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "online-capacity", Namespace: testNamespace},
 		Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
 	}
 }
@@ -183,7 +183,7 @@ type recordedDelete struct {
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
 	t.Helper()
-	// The agent boots offline, as the elastic backend's agent does (DEFAULT_SLOT_MODE=offline).
+	// The agent boots offline, as the elastic backend's agent does (DEFAULT_SERVING_MODE=offline).
 	h := &harness{t: t, remote: &fakeRemote{agentMode: remotenode.ModeOffline}, clock: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
 	h.req = reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: testGPUAllocation}}
 	recordDeletes := interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -253,7 +253,7 @@ func (h *harness) surgeJob() (*batchv1.Job, error) {
 func (h *harness) setReplicas(replicas int32) {
 	h.t.Helper()
 	var dep appsv1.Deployment
-	if err := h.kclient.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: "online-slot-lease"}, &dep); err != nil {
+	if err := h.kclient.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: "online-capacity"}, &dep); err != nil {
 		h.t.Fatal(err)
 	}
 	dep.Spec.Replicas = &replicas
@@ -334,9 +334,9 @@ func TestReconcileSurgeCreatesKueueManagedPriorityJob(t *testing.T) {
 		t.Fatalf("surge job must be created suspended")
 	}
 	// It must contend for the same elastic resource the offline Job holds, otherwise Kueue never preempts.
-	req := job.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceName(testSlotRes)]
+	req := job.Spec.Template.Spec.Containers[0].Resources.Requests[corev1.ResourceName(testGPUResource)]
 	if req.String() != "1" {
-		t.Fatalf("surge job must request 1 %s, got %q", testSlotRes, req.String())
+		t.Fatalf("surge job must request 1 %s, got %q", testGPUResource, req.String())
 	}
 	if len(job.OwnerReferences) != 1 || !*job.OwnerReferences[0].Controller || job.OwnerReferences[0].Kind != "GPUAllocation" {
 		t.Fatalf("surge job must be owned by the GPUAllocation, got %+v", job.OwnerReferences)
@@ -494,7 +494,7 @@ func TestReconcileSurgeIgnoresFinishedOfflinePods(t *testing.T) {
 	}
 }
 
-func TestReconcileScaleDownReleasesSlotAndDeletesSurgeJob(t *testing.T) {
+func TestReconcileScaleDownReleasesGPUAndDeletesSurgeJob(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", false))
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
@@ -694,7 +694,7 @@ func TestReconcileOfflineJobTermination(t *testing.T) {
 
 func TestReconcileAgentFailureKeepsPreemptingAndReportsCondition(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
-	h.remote.slotErr = errors.New("dial tcp: i/o timeout")
+	h.remote.modeErr = errors.New("dial tcp: i/o timeout")
 	// Pass 1: Offline -> Preempting (surge Job submitted). Pass 2: Kueue already suspended offline,
 	// so the agent is called and fails.
 	if _, err := h.reconcile(); err != nil {
@@ -833,7 +833,7 @@ func TestDrainBeforeReleaseOrDeletion(t *testing.T) {
 		}
 		st := h.lease().Status
 		cond := meta.FindStatusCondition(st.Conditions, ConditionSurgeReady)
-		if st.Phase != heterov1.AllocationPhaseDraining || st.ObservedSlotMode != "offline" || st.AgentReady == nil || *st.AgentReady || cond == nil || cond.Reason != "Draining" || cond.Status != metav1.ConditionFalse {
+		if st.Phase != heterov1.AllocationPhaseDraining || st.ObservedServingMode != "offline" || st.AgentReady == nil || *st.AgentReady || cond == nil || cond.Reason != "Draining" || cond.Status != metav1.ConditionFalse {
 			t.Fatalf("stale drain status: %+v", st)
 		}
 		h.remote.inflight = 0
@@ -869,7 +869,7 @@ func TestSurgeJobNameAndOfflineLabelParsing(t *testing.T) {
 func TestWatchMappings(t *testing.T) {
 	lease := newLease()
 	other := newLease()
-	other.Name = "c500-slot-2"
+	other.Name = "c500-elastic-2"
 	other.Spec.LeaseDeployment = "other-lease"
 	// The real manager indexes leases by leaseDeployment; replicate that for the mapper under test.
 	idx := fake.NewClientBuilder().
@@ -881,7 +881,7 @@ func TestWatchMappings(t *testing.T) {
 		Build()
 	r := &GPUAllocationReconciler{Client: idx, Scheme: testScheme(t), Remote: &fakeRemote{}}
 
-	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "online-slot-lease", Namespace: testNamespace}}
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "online-capacity", Namespace: testNamespace}}
 	reqs := r.leasesForDeployment(context.Background(), dep)
 	if len(reqs) != 1 || reqs[0].Name != testGPUAllocation {
 		t.Fatalf("deployment mapping = %+v", reqs)
@@ -933,7 +933,7 @@ func drainEvents(h *harness) []string {
 	}
 }
 
-// An agent restart loses slot_mode (it lives in memory). Read in a steady phase, that must be
+// An agent restart loses serving_mode (it lives in memory). Read in a steady phase, that must be
 // detected and undone instead of silently leaving the backend offline while the lease says Online.
 func TestReconcileSteadyOnlineCorrectsAgentDrift(t *testing.T) {
 	h := newHarness(t, newLease(), newDeployment(2), newOfflineJob("offline-1", true))
@@ -958,17 +958,17 @@ func TestReconcileSteadyOnlineCorrectsAgentDrift(t *testing.T) {
 		t.Fatalf("expected the online switch to be re-applied once, got %v", modes)
 	}
 	if regs != 1 {
-		t.Fatalf("a slot-mode drift must not touch the gateway registration, got %d registrations", regs)
+		t.Fatalf("a serving-mode drift must not touch the gateway registration, got %d registrations", regs)
 	}
 	lease := h.lease()
-	if lease.Status.DriftCorrections != 1 || lease.Status.ObservedSlotMode != "offline" {
-		t.Fatalf("driftCorrections=%d observedSlotMode=%q, want 1 and the pre-correction value", lease.Status.DriftCorrections, lease.Status.ObservedSlotMode)
+	if lease.Status.DriftCorrections != 1 || lease.Status.ObservedServingMode != "offline" {
+		t.Fatalf("driftCorrections=%d observedServingMode=%q, want 1 and the pre-correction value", lease.Status.DriftCorrections, lease.Status.ObservedServingMode)
 	}
 	if c := meta.FindStatusCondition(lease.Status.Conditions, ConditionSurgeReady); c == nil || c.Reason != "DriftCorrected" {
 		t.Fatalf("condition = %+v", c)
 	}
 	events := drainEvents(h)
-	if len(events) != 1 || !strings.Contains(events[0], "Warning SlotDriftCorrected") || !strings.Contains(events[0], "agent reported slot_mode=offline, re-applied online") {
+	if len(events) != 1 || !strings.Contains(events[0], "Warning BackendDriftCorrected") || !strings.Contains(events[0], "agent reported serving_mode=offline, re-applied online") {
 		t.Fatalf("a drift must be published as one Warning event, got %q", events)
 	}
 	if got := testutil.ToFloat64(driftCorrectionsGauge.WithLabelValues(testGPUAllocation)); got != 1 {
@@ -1172,7 +1172,7 @@ func TestReconcileSteadyOfflineRemovesLeftoverSurgeObjects(t *testing.T) {
 	if lease.Status.DriftCorrections != 0 {
 		t.Fatalf("cleanup is not drift: driftCorrections = %d, want 0", lease.Status.DriftCorrections)
 	}
-	if events := drainEvents(h); len(events) != 1 || !strings.Contains(events[0], "SurgeObjectsCleaned") || !strings.Contains(events[0], "left behind while the backend is offline") || strings.Contains(events[0], "SlotDriftCorrected") {
+	if events := drainEvents(h); len(events) != 1 || !strings.Contains(events[0], "SurgeObjectsCleaned") || !strings.Contains(events[0], "left behind while the backend is offline") || strings.Contains(events[0], "BackendDriftCorrected") {
 		t.Fatalf("cleanup must be published as a normal cleanup event, not drift, events = %q", events)
 	}
 	if modes, _ := h.remote.calls(); len(modes) != 0 {
@@ -1232,7 +1232,7 @@ func TestReconcileReleaseCleanupIsNotDrift(t *testing.T) {
 	if got := h.lease().Status.DriftCorrections; got != base {
 		t.Fatalf("cleaning up release leftovers must not count as drift: got %d, want %d", got, base)
 	}
-	if events := drainEvents(h); len(events) != 1 || !strings.Contains(events[0], "SurgeObjectsCleaned") || strings.Contains(events[0], "SlotDriftCorrected") {
+	if events := drainEvents(h); len(events) != 1 || !strings.Contains(events[0], "SurgeObjectsCleaned") || strings.Contains(events[0], "BackendDriftCorrected") {
 		t.Fatalf("cleanup must not be published as a drift event, events = %q", events)
 	}
 
@@ -1301,18 +1301,18 @@ func TestReconcileScaleDownAgentFailureKeepsPhaseOnline(t *testing.T) {
 		t.Fatalf("phase = %s, want Online", got)
 	}
 
-	// Scale down to 1 while the agent fails SetSlotMode(offline).
+	// Scale down to 1 while the agent fails SetServingMode(offline).
 	h.setReplicas(1)
-	h.remote.slotErr = errors.New("agent unreachable")
+	h.remote.modeErr = errors.New("agent unreachable")
 	if _, err := h.reconciler().Reconcile(context.Background(), h.req); err == nil {
-		t.Fatal("expected reconcile error when SetSlotMode(offline) fails")
+		t.Fatal("expected reconcile error when SetServingMode(offline) fails")
 	}
 	if got := h.lease().Status.Phase; got != heterov1.AllocationPhaseOnline {
 		t.Fatalf("phase must stay Online on drain failure so next reconcile retries, got %s", got)
 	}
 
 	// Once agent recovers, the next reconcile completes the scale-down to Offline.
-	h.remote.slotErr = nil
+	h.remote.modeErr = nil
 	h.reconcile()
 	if got := h.lease().Status.Phase; got != heterov1.AllocationPhaseOffline {
 		t.Fatalf("phase after recovery = %s, want Offline", got)
@@ -1350,7 +1350,7 @@ func TestRestartAfterRemoteSwitchAndStatusConflict(t *testing.T) {
 	if modes, regs := h.remote.calls(); len(modes) != 1 || regs != 1 {
 		t.Fatal(modes, regs)
 	}
-	if n := testutil.ToFloat64(onlineSlotsGauge.WithLabelValues(testGPUAllocation)); n != 1 {
+	if n := testutil.ToFloat64(onlineBackendsGauge.WithLabelValues(testGPUAllocation)); n != 1 {
 		t.Fatal(n)
 	}
 	// 每次重新构造控制器，仅保留 API 对象和远端状态。

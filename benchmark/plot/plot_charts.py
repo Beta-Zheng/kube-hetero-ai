@@ -144,10 +144,13 @@ def plot_sim_128gpu_national() -> Path:
 
 def plot_exp3_colocation() -> Path:
     data = load_json(ROOT / "benchmark" / "results" / "real_c500_exp3_colocation.json")
+    # Read immutable experiment exports created before the backend terminology change.
+    if "peak_preemption_dual_backend" not in data:
+        data["peak_preemption_dual_backend"] = data["peak_preemption_dual_slot"]
     phases = [
         ("Baseline\n(Unisolated)", data["baseline"]),
         ("Concurrent serving\n(online + batch)", data["isolated_colocation"]),
-        ("Peak Preemption\n(Dual-Slot Online)", data["peak_preemption_dual_slot"]),
+        ("Peak Preemption\n(Dual-Backend Online)", data["peak_preemption_dual_backend"]),
     ]
     labels = [p[0] for p in phases]
     p50s = [p[1]["online_ttft_p50_ms"] for p in phases]
@@ -193,7 +196,7 @@ def plot_exp3_colocation() -> Path:
     for bar in list(b3) + list(b4):
         h = bar.get_height()
         ax2.text(bar.get_x() + bar.get_width() / 2, h + 3, f"{h:.1f}", ha="center", va="bottom", fontsize=8.5)
-    sw_s = data["peak_preemption_dual_slot"]["switchover_ms"] / 1000.0
+    sw_s = data["peak_preemption_dual_backend"]["switchover_ms"] / 1000.0
     ax2.text(
         0.56,
         0.72,

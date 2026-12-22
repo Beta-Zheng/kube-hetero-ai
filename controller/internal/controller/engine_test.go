@@ -14,20 +14,20 @@ const gpuUUID = "GPU-12345678-aaaa-bbbb-cccc-123456789abc"
 
 type engineRemote struct {
 	*fakeRemote
-	state    remotenode.SlotState
+	state    remotenode.BackendState
 	lastMode string
 }
 
-func (m *engineRemote) GetSlotState(context.Context, string) (remotenode.SlotState, error) {
+func (m *engineRemote) GetBackendState(context.Context, string) (remotenode.BackendState, error) {
 	return m.state, nil
 }
 func (m *engineRemote) SetEngine(_ context.Context, _ string, c remotenode.EngineCommand) error {
 	m.lastMode = c.Mode
 	if c.Mode == "offline" || c.Mode == "sleep" {
-		m.state.SlotMode = "offline"
+		m.state.ServingMode = "offline"
 		m.state.Ready = false
 	} else if m.state.Phase == "Ready" {
-		m.state.SlotMode = "online"
+		m.state.ServingMode = "online"
 		m.state.Ready = true
 	}
 	return nil
@@ -39,7 +39,7 @@ func TestManagedHandoff(t *testing.T) {
 	l.Spec.GPUResource = deviceResource(gpuUUID)
 	h := newHarness(t, l, newDeployment(2))
 	n := 0
-	m := &engineRemote{fakeRemote: h.remote, state: remotenode.SlotState{EngineState: remotenode.EngineState{DeviceUUID: gpuUUID, Allocation: l.Namespace + "/" + l.Name, Revision: "one", Phase: "Idle"}, ReadyReported: true, Inflight: &n, SlotMode: "offline"}}
+	m := &engineRemote{fakeRemote: h.remote, state: remotenode.BackendState{EngineState: remotenode.EngineState{DeviceUUID: gpuUUID, Allocation: l.Namespace + "/" + l.Name, Revision: "one", Phase: "Idle"}, ReadyReported: true, Inflight: &n, ServingMode: "offline"}}
 	step := func(wantErr bool) {
 		t.Helper()
 		r := h.reconciler()
@@ -156,7 +156,7 @@ func TestVerifiedSleepHandoff(t *testing.T) {
 	l.Spec.SleepOnScaleDown = true
 	h := newHarness(t, l, newDeployment(2))
 	n := 0
-	m := &engineRemote{fakeRemote: h.remote, state: remotenode.SlotState{EngineState: remotenode.EngineState{DeviceUUID: gpuUUID, Allocation: l.Namespace + "/" + l.Name, Revision: "one", Phase: "Ready"}, ReadyReported: true, Inflight: &n, SlotMode: "offline"}}
+	m := &engineRemote{fakeRemote: h.remote, state: remotenode.BackendState{EngineState: remotenode.EngineState{DeviceUUID: gpuUUID, Allocation: l.Namespace + "/" + l.Name, Revision: "one", Phase: "Ready"}, ReadyReported: true, Inflight: &n, ServingMode: "offline"}}
 	step := func(expectErr bool) {
 		t.Helper()
 		r := h.reconciler()
