@@ -852,6 +852,7 @@ async def health() -> JSONResponse:
         "status": "ok",
         "node_id": cfg.node_id,
         "mode": cfg.mode,
+        "hardware_sample_real": _last_sample is not None and not sample.simulated and cfg.mode != "mock",
         "proxy_enabled": bool(cfg.upstream_vllm_url),
         "inflight_requests": state.inflight_requests,
         "slot_mode": state.slot_mode,
@@ -971,11 +972,39 @@ async def reconcile_engine(request: Request):
         raise HTTPException(403, "invalid engine signature")
     body = await request.json()
     if (body.get("device_uuid") != engine.device or body.get("allocation") != engine.owner
-            or body.get("revision") != engine.revision or body.get("mode") not in ("online", "offline")):
+            or body.get("revision") != engine.revision or body.get("mode") not in ("online", "offline", "sleep", "batch")):
         raise HTTPException(409, "invalid engine binding or stale command")
     engine.revision = secrets.token_hex(16)
-    engine.request(body["mode"] == "online", state)
+    if body["mode"] == "batch":
+        try:
+            engine.request_batch(body.get("pod_uid"), state)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    else:
+        engine.request(body["mode"] == "online", state, sleep=body["mode"] == "sleep")
     return engine.snapshot()
+
+
+@app.post("/batch/v1/chat/completions")
+async def batch_inference(request: Request):
+    if not engine or not engine.batch_token or not secrets.compare_digest(
+            request.headers.get("authorization", ""), "Bearer " + engine.batch_token):
+        raise HTTPException(403, "invalid batch credential")
+    body = await request.json()
+    if not isinstance(body, dict) or body.get("stream"):
+        raise HTTPException(400, "only non-streaming batch requests are supported")
+    pod = request.headers.get("x-batch-pod")
+    if (not pod or pod != engine.batch_pod or not engine.batch_ready
+            or time.monotonic() >= engine.batch_deadline or state.slot_mode != "offline"):
+        raise HTTPException(503, "batch worker not admitted")
+    async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
+        try:
+            result = await client.post(engine.batch_url + "/v1/chat/completions", json=body)
+        except httpx.TransportError as exc:
+            raise HTTPException(503, "batch engine interrupted") from exc
+    if pod != engine.batch_pod or not engine.batch_ready or time.monotonic() >= engine.batch_deadline:
+        raise HTTPException(503, "batch assignment expired")
+    return Response(result.content, status_code=result.status_code, media_type="application/json")
 
 
 @app.post("/admin/slot_state")

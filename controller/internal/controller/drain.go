@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,7 +29,11 @@ func recordDrainStatus(lease *heterov1.GPUAllocation, err error) {
 // endSurge drains the backend and withdraws the surge so Kueue can re-admit offline workloads.
 func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.GPUAllocation) error {
 	defer measureStage("drain_step")()
-	if err := r.setAgentMode(ctx, lease, remotenode.ModeOffline); err != nil {
+	mode := remotenode.ModeOffline
+	if lease.Spec.Node.DeviceUUID != "" && lease.Spec.SleepOnScaleDown && lease.DeletionTimestamp == nil {
+		mode = remotenode.ModeSleep
+	}
+	if err := r.setAgentMode(ctx, lease, mode); err != nil {
 		return fmt.Errorf("disable new inference requests: %w", err)
 	}
 	lease.Status.Phase = heterov1.AllocationPhaseDraining
@@ -40,10 +45,10 @@ func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.
 	}
 	lease.Status.ObservedSlotMode = state.SlotMode
 	lease.Status.AgentReady = &state.Ready
-	if state.SlotMode != remotenode.ModeOffline || state.Ready || state.Inflight == nil || *state.Inflight != 0 {
+	if state.BatchPod != "" || state.SlotMode != remotenode.ModeOffline || state.Ready || state.Inflight == nil || *state.Inflight != 0 {
 		return errDraining
 	}
-	if lease.Spec.Node.DeviceUUID != "" && state.Phase != "Released" {
+	if lease.Spec.Node.DeviceUUID != "" && state.Phase != "Released" && !(mode == remotenode.ModeSleep && state.Phase == "Sleeping") {
 		return errDraining
 	}
 	if err := r.deleteSurge(ctx, lease); err != nil {
@@ -55,4 +60,23 @@ func (r *GPUAllocationReconciler) endSurge(ctx context.Context, lease *heterov1.
 	lease.Status.OfflinePodsActive = 0
 	lease.Status.Phase = heterov1.AllocationPhaseOffline
 	return nil
+}
+
+// Persist the first low-demand observation so reconciles and leader changes do not extend the delay.
+func scaleDownDelay(l *heterov1.GPUAllocation, surge bool, now time.Time) time.Duration {
+	s := &l.Status
+	if surge || l.DeletionTimestamp != nil || s.Phase != heterov1.AllocationPhaseOnline || s.ReadyObservedAt == nil ||
+		l.Spec.MaxScaleDownDelaySeconds <= 0 || s.LastReadyMs <= 0 {
+		s.ScaleDownSinceMs = 0
+		return 0
+	}
+	ms := now.UnixMilli()
+	if s.ScaleDownSinceMs == 0 {
+		s.ScaleDownSinceMs = ms
+	}
+	if ms < s.ScaleDownSinceMs {
+		return 0
+	}
+	budget := min(s.LastReadyMs, int64(l.Spec.MaxScaleDownDelaySeconds)*1000)
+	return time.Duration(max(int64(0), budget-(ms-s.ScaleDownSinceMs))) * time.Millisecond
 }

@@ -20,28 +20,40 @@ var errDraining = errors.New("backend drain pending")
 func (r *GPUAllocationReconciler) admitted(ctx context.Context, l *heterov1.GPUAllocation) (bool, error) {
 	defer measureStage("admission")()
 	var job batchv1.Job
-	err := r.Get(ctx, client.ObjectKey{Namespace: l.Namespace, Name: surgeJobName(l)}, &job)
+	err := r.live().Get(ctx, client.ObjectKey{Namespace: l.Namespace, Name: surgeJobName(l)}, &job)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if job.UID == "" || string(job.UID) != l.Status.SurgeJobUID || !metav1.IsControlledBy(&job, l) || job.DeletionTimestamp != nil || job.Spec.Suspend == nil || *job.Spec.Suspend {
+	if job.UID == "" || string(job.UID) != l.Status.SurgeJobUID || !metav1.IsControlledBy(&job, l) {
 		return false, nil
 	}
-	if jobFinished(&job) {
+	return r.jobAdmitted(ctx, l, &job)
+}
+
+func (r *GPUAllocationReconciler) jobAdmitted(ctx context.Context, l *heterov1.GPUAllocation, job *batchv1.Job) (bool, error) {
+	if job.UID == "" || job.DeletionTimestamp != nil || job.Spec.Suspend == nil || *job.Spec.Suspend {
+		return false, nil
+	}
+	if jobFinished(job) {
 		return false, nil
 	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(kueueWorkloadListGVK)
-	if err := r.List(ctx, list, client.InNamespace(l.Namespace), client.MatchingLabels{kueueJobUIDLabel: string(job.UID)}); err != nil {
+	if err := r.live().List(ctx, list, client.InNamespace(l.Namespace), client.MatchingLabels{kueueJobUIDLabel: string(job.UID)}); err != nil {
 		return false, err
 	}
 	if len(list.Items) != 1 || list.Items[0].GetDeletionTimestamp() != nil {
 		return false, nil
 	}
 	w := list.Items[0].Object
+	if uuid := l.Spec.Node.DeviceUUID; uuid != "" {
+		if !requestsDevice(job.Spec.Template.Spec, l.Spec.GPUResource) || l.Spec.GPUResource != deviceResource(uuid) || job.Labels[kueueQueueLabel] != l.Spec.QueueName || !assignedDevice(w, l.Spec.GPUResource) {
+			return false, nil
+		}
+	}
 	active, found, err := unstructured.NestedBool(w, "spec", "active")
 	if err != nil || (found && !active) {
 		return false, err

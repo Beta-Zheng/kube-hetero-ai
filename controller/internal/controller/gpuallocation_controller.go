@@ -155,6 +155,7 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// A steady phase is verified against the agent and gateway (read back, corrected if they
 	// drifted). Right after a switch the first read-back follows quickly; afterwards on a resync.
 	interval := resyncInterval
+	delay := scaleDownDelay(&lease, surge, r.now())
 	switch {
 	case surge && phase == heterov1.AllocationPhaseOffline:
 		res, cond, err = r.beginSurge(ctx, &lease)
@@ -187,7 +188,21 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			res, cond, err = r.reconcileSteady(ctx, &lease, remotenode.ModeOnline, interval)
 		}
 
+	case !surge && delay > 0:
+		// Never retain capacity after admission loss. Do not restart an engine during a hold.
+		admitted, checkErr := r.admitted(ctx, &lease)
+		if checkErr != nil {
+			err = checkErr
+			break
+		}
+		if admitted {
+			res.RequeueAfter = min(delay, requeueWhilePreempting)
+			cond = newCondition(metav1.ConditionFalse, "ScaleDownDelayed", "holding online capacity for the last measured readiness cost")
+			break
+		}
+		fallthrough
 	case !surge && (phase == heterov1.AllocationPhaseOnline || phase == heterov1.AllocationPhasePreempting || phase == heterov1.AllocationPhaseDraining):
+		lease.Status.ScaleDownSinceMs = 0
 		err = r.endSurge(ctx, &lease)
 		if errors.Is(err, errDraining) {
 			err = nil
@@ -247,6 +262,9 @@ func (r *GPUAllocationReconciler) surgeRequested(ctx context.Context, lease *het
 	replicas := int32(1)
 	if dep.Spec.Replicas != nil {
 		replicas = *dep.Spec.Replicas
+	}
+	if lease.Spec.CapacityUnits > 0 {
+		return r.selected(ctx, lease, int64(replicas)-int64(threshold)+1)
 	}
 	return replicas >= threshold, nil
 }

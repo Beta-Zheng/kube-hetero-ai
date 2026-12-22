@@ -1,4 +1,4 @@
-"""Exclusive NVIDIA device and one local vLLM process group per Agent."""
+"""Exclusive GPU and one local vLLM process group per Agent."""
 import asyncio
 import contextlib
 import json
@@ -25,15 +25,38 @@ class ManagedEngine:
         self.url = cfg.upstream_vllm_url
         endpoint = urlparse(self.url)
         self.argv = json.loads(os.environ["ENGINE_ARGV"])
-        if (cfg.mode != "nvidia" or cfg.default_slot_mode != "offline"
+        self.metax = cfg.mode == "metax"
+        self.probe = os.getenv("ENGINE_METAX_PROBE")
+        prefix = "MX-" if self.metax else "GPU-"
+        if (cfg.mode not in ("nvidia", "metax") or (self.metax and not self.probe) or cfg.default_slot_mode != "offline"
                 or len(cfg.served_models) != 1 or not self.token.strip() or not self.owner
-                or not re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", self.device)
+                or not re.fullmatch(prefix + r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", self.device)
                 or self.limit < 0 or self.timeout <= 0
                 or endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1"
                 or not endpoint.port or endpoint.path or endpoint.query or endpoint.fragment
                 or not isinstance(self.argv, list) or not self.argv
                 or not all(isinstance(x, str) and x for x in self.argv)):
             raise ValueError("invalid exclusive engine configuration")
+        self.sleep_limit = int(os.getenv("ENGINE_SLEEP_MAX_MIB", "-1"))
+        if self.sleep_limit >= 0:
+            if ("--enable-sleep-mode" not in self.argv or "--host" not in self.argv
+                    or self.argv[self.argv.index("--host")+1:self.argv.index("--host")+2] != ["127.0.0.1"]
+                    or sum(a == "--host" or a.startswith("--host=") for a in self.argv) != 1):
+                raise ValueError("sleep requires --enable-sleep-mode and --host 127.0.0.1")
+        if self.metax and self.sleep_limit >= 0:
+            raise ValueError("MetaX sleep unsupported")
+        self.batch_argv = json.loads(os.getenv("ENGINE_BATCH_ARGV", "[]"))
+        self.batch_url = "http://127.0.0.1:8182"
+        self.batch_token = os.getenv("ENGINE_BATCH_TOKEN", "")
+        if self.batch_argv and (not isinstance(self.batch_argv, list)
+                or sum(a == "--host" or str(a).startswith("--host=") for a in self.batch_argv) != 1
+                or not all(isinstance(x, str) and x for x in self.batch_argv)
+                or not self.batch_token.strip() or self.url == self.batch_url
+                or self.batch_argv[-4:] != ["--host", "127.0.0.1", "--port", "8182"]):
+            raise ValueError("invalid local batch engine configuration")
+        self.batch_pod = ""
+        self.batch_ready = False
+        self.batch_proc = self.batch_task = None
         self.model = cfg.served_models[0]
         self.phase = "Idle"
         self.revision = secrets.token_hex(16)
@@ -48,17 +71,31 @@ class ManagedEngine:
     def acquire(self):
         import fcntl
         # The lock directory must be shared by all agents on this host.
-        self.lock = open(f"/run/lock/hetero-{self.device}.lock", "a")
+        self.lock = open(f"/run/lock/hetero-{self.device.lower()}.lock", "a")
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def snapshot(self):
-        if self.phase == "Ready" and self.proc.returncode is not None:
+        if self.phase in ("Ready", "Sleeping") and self.proc.returncode is not None:
             self.phase = "Failed"
-        return {"device_uuid": self.device, "allocation": self.owner,
+        return {"batch_pod": self.batch_pod, "batch_ready": self.batch_ready, "device_uuid": self.device, "allocation": self.owner,
                 "engine_phase": self.phase, "engine_revision": self.revision,
-                "engine_used_mib": self.used, "engine_idle_max_mib": self.limit}
+                "engine_used_mib": self.used, "engine_idle_max_mib": (
+                    self.sleep_limit if self.phase == "Sleeping" else self.limit)}
 
     def sample(self):
+        if self.metax:
+            # The local probe must report physical device identity and host PIDs, never fallback telemetry.
+            result = subprocess.run([self.probe, self.device], check=True, capture_output=True,
+                                    text=True, timeout=5, env=self.child_env(batch=True))
+            data = json.loads(result.stdout)
+            used, total, pids = data["used_mib"], data["total_mib"], data["pids"]
+            if (data["uuid"] != self.device or data["exclusive"] is not True
+                    or type(used) is not int or type(total) is not int or not 0 <= used <= total
+                    or self.limit >= total or not isinstance(pids, list)
+                    or any(type(pid) is not int or pid <= 0 for pid in pids)):
+                raise ValueError("invalid MetaX device evidence")
+            return used, "\n".join(map(str, pids))
+
         def query(fields):
             return subprocess.run(["nvidia-smi", "-i", self.device, fields,
                                    "--format=csv,noheader,nounits"], check=True,
@@ -66,15 +103,25 @@ class ManagedEngine:
         uuid, used, total = query("--query-gpu=uuid,memory.used,memory.total").split(",")
         if uuid.strip() != self.device or not 0 <= self.limit < int(total) or int(used) < 0:
             raise ValueError("invalid GPU identity or memory sample")
+        if self.phase in ("Suspending", "Waking") and self.sleep_limit >= int(total):
+            raise ValueError("sleep memory limit must be below device capacity")
         return int(used), query("--query-compute-apps=pid")
 
-    async def idle(self):
+    async def idle(self, sleeping=False):
         consecutive = 0
         while consecutive < 3:
-            if self.phase == "Loading" and self.abort_start:
+            if self.phase in ("Loading", "Waking") and self.abort_start:
                 raise RuntimeError("startup withdrawn")
             self.used, pids = await asyncio.to_thread(self.sample)
-            consecutive = consecutive + 1 if not pids and self.used <= self.limit else 0
+            if sleeping:
+                # A sleeping engine can retain its CUDA context. No foreign worker may remain.
+                if self.proc.returncode is not None:
+                    raise RuntimeError("sleeping engine exited")
+                owned = all(os.getpgid(int(pid)) == self.proc.pid for pid in pids.splitlines())
+                available = owned and self.used <= self.sleep_limit
+            else:
+                available = not pids and self.used <= self.limit
+            consecutive = consecutive + 1 if available else 0
             if consecutive < 3:
                 await asyncio.sleep(.5)
 
@@ -90,7 +137,7 @@ class ManagedEngine:
             if self.abort_start:
                 raise RuntimeError("startup withdrawn")
             self.proc = await asyncio.create_subprocess_exec(
-                *self.argv, env={**os.environ, "CUDA_VISIBLE_DEVICES": self.device},
+                *self.argv, env=self.child_env(),
                 start_new_session=True)
             while self.proc.returncode is None:
                 if self.abort_start:
@@ -105,6 +152,122 @@ class ManagedEngine:
                     pass
                 await asyncio.sleep(.5)
             raise RuntimeError("engine exited during loading")
+
+    def child_env(self, batch=False):
+        env = dict(os.environ)
+        if not self.metax:
+            env["CUDA_VISIBLE_DEVICES"] = self.device
+        env.pop("ENGINE_BATCH_TOKEN", None)
+        env.pop("VLLM_SERVER_DEV_MODE", None)
+        env.pop("ENGINE_CONTROL_TOKEN", None)
+        if self.sleep_limit >= 0 and not batch:
+            env["VLLM_SERVER_DEV_MODE"] = "1"
+        return env
+
+    async def start_batch(self):
+        await self.idle(sleeping=self.phase == "Sleeping")
+        if self.batch_stop.is_set() or time.monotonic() >= self.batch_deadline:
+            return
+        async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+            try:
+                await client.get(self.batch_url + "/health")
+            except httpx.ConnectError:
+                pass
+            else:
+                raise RuntimeError("batch port occupied")
+            if self.batch_stop.is_set() or time.monotonic() >= self.batch_deadline:
+                return
+            self.batch_proc = await asyncio.create_subprocess_exec(
+                *self.batch_argv, env=self.child_env(batch=True), start_new_session=True)
+            while not self.batch_stop.is_set() and time.monotonic() < self.batch_deadline:
+                if self.batch_proc.returncode is not None:
+                    raise RuntimeError("batch engine exited")
+                try:
+                    if (await client.get(self.batch_url + "/health")).status_code == 200:
+                        await asyncio.to_thread(self.verify_batch)
+                        if self.batch_stop.is_set() or time.monotonic() >= self.batch_deadline:
+                            return
+                        self.batch_ready = True
+                        break
+                except httpx.TransportError:
+                    pass
+                await asyncio.sleep(.5)
+
+    async def batch_run(self):
+        try:
+            await asyncio.wait_for(self.start_batch(), self.timeout)
+            while self.batch_ready and self.batch_proc.returncode is None:
+                if time.monotonic() >= self.batch_deadline:
+                    break
+                await asyncio.sleep(.5)
+        except Exception:
+            logging.exception("offline engine failed")
+        finally:
+            self.batch_ready = False
+            try:
+                if self.batch_proc is not None:
+                    proc = self.batch_proc
+                    if proc.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(proc.pid, signal.SIGTERM)
+                    await asyncio.wait_for(proc.wait(), self.timeout)
+                    while True:
+                        try:
+                            os.killpg(proc.pid, 0)
+                        except ProcessLookupError:
+                            break
+                        await asyncio.sleep(.5)
+                    self.batch_proc = None
+                await asyncio.wait_for(self.idle(sleeping=self.phase == "Sleeping"), self.timeout)
+            except Exception:
+                # Keep the binding visible. No online start after unverified cleanup.
+                logging.exception("batch release unconfirmed")
+            else:
+                self.batch_pod = ""
+
+    def verify_batch(self):
+        _, pids = self.sample()
+        groups = {os.getpgid(int(pid)) for pid in pids.splitlines()}
+        allowed = {self.batch_proc.pid}
+        if self.phase == "Sleeping":
+            allowed.add(self.proc.pid)
+        if self.batch_proc.pid not in groups or not groups <= allowed:
+            raise RuntimeError("batch device ownership mismatch")
+
+    def stop_batch(self):
+        self.batch_ready = False
+        self.batch_stop.set()
+
+    def request_batch(self, pod, state):
+        if (not self.batch_argv or not pod or state.slot_mode != "offline" or state.inflight_requests
+                or self.phase not in ("Idle", "Released", "Sleeping") or (self.task and not self.task.done())):
+            raise ValueError("batch engine unavailable")
+        if self.batch_pod and self.batch_pod != pod:
+            self.stop_batch()
+            return
+        self.batch_deadline = time.monotonic() + 45
+        if not self.batch_pod:
+            self.batch_pod = pod
+            self.batch_stop = asyncio.Event()
+            self.batch_task = asyncio.create_task(self.batch_run())
+
+    async def power(self, sleep):
+        async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+            if not sleep:
+                await self.idle(sleeping=True)
+                if self.abort_start:
+                    raise RuntimeError("wake withdrawn")
+            path = "/sleep?level=1" if sleep else "/wake_up"
+            (await client.post(self.url + path)).raise_for_status()
+            status = (await client.get(self.url + "/is_sleeping")).raise_for_status().json()
+            if status.get("is_sleeping") is not sleep:
+                raise RuntimeError("engine sleep state not confirmed")
+            if sleep:
+                await self.idle(sleeping=True)
+            else:
+                models = (await client.get(self.url + "/v1/models")).raise_for_status().json()
+                if self.model not in [item["id"] for item in models["data"]]:
+                    raise RuntimeError("unexpected model after wake")
 
     def verify_workers(self):
         self.used, pids = self.sample()
@@ -136,8 +299,14 @@ class ManagedEngine:
             self.proc = None
         await self.idle()
 
-    async def run(self, online):
-        stages = [("Loading", self.load), ("Warming", self.warmup)] if online else [("Releasing", self.release)]
+    async def run(self, online, transition=None):
+        if transition == "Suspending":
+            stages = [("Suspending", lambda: self.power(True))]
+        elif online:
+            first = ("Waking", lambda: self.power(False)) if transition == "Waking" else ("Loading", self.load)
+            stages = [first, ("Warming", self.warmup)]
+        else:
+            stages = [("Releasing", self.release)]
         for phase, action in stages:
             if online and self.abort_start:
                 self.phase = "Failed"
@@ -156,12 +325,18 @@ class ManagedEngine:
                 self.duration.labels(phase.lower(), result).observe(time.monotonic() - start)
         if online and self.abort_start:
             self.phase = "Failed"
+        elif transition == "Suspending":
+            self.phase = "Sleeping"
         else:
             self.phase = "Ready" if online else "Released"
 
-    def request(self, online, state):
+    def request(self, online, state, sleep=False):
         # No await between rejecting new traffic and inspecting the ASGI in-flight count.
         self.snapshot()
+        if self.batch_pod:
+            state.slot_mode = "offline"
+            self.stop_batch()
+            return
         if not online or self.phase != "Ready":
             state.slot_mode = "offline"
         if not online:
@@ -170,17 +345,25 @@ class ManagedEngine:
             return
         if online and self.phase == "Ready":
             state.slot_mode = "online"
-        elif not online and self.phase == "Released":
+        elif not online and (self.phase == "Released" or (sleep and self.phase == "Sleeping")):
             return
         else:
             # A failed startup may still own workers. Clean them up before retrying.
             start = online and self.phase != "Failed"
             self.abort_start = not start
-            self.phase = "Loading" if start else "Releasing"
-            self.task = asyncio.create_task(self.run(start))
+            if start and self.phase == "Sleeping":
+                self.phase = "Waking"
+            elif not online and sleep and self.phase == "Ready" and self.sleep_limit >= 0:
+                self.phase = "Suspending"
+            else:
+                self.phase = "Loading" if start else "Releasing"
+            self.task = asyncio.create_task(self.run(start, self.phase))
 
     async def close(self):
         try:
+            if self.batch_pod:
+                self.stop_batch()
+                await self.batch_task
             if self.task and not self.task.done():
                 await self.task
             if self.proc is not None:

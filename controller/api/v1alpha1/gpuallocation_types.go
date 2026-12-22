@@ -10,6 +10,20 @@ import (
 
 // GPUAllocationSpec defines the desired state of GPUAllocation.
 type GPUAllocationSpec struct {
+	// CapacityUnits is measured sustainable throughput in units of one deployment replica.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000000
+	CapacityUnits int32 `json:"capacityUnits,omitempty"`
+	// BatchEngine enables Pod-bound offline inference on the same managed device.
+	BatchEngine bool `json:"batchEngine,omitempty"`
+
+	// SleepOnScaleDown requests verified level-1 sleep instead of process exit.
+	SleepOnScaleDown bool `json:"sleepOnScaleDown,omitempty"`
+	// MaxScaleDownDelaySeconds caps the hold based on the last observed time to readiness.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3600
+	MaxScaleDownDelaySeconds int32 `json:"maxScaleDownDelaySeconds,omitempty"`
+
 	// leaseDeployment is the KEDA-scaled Deployment whose replica count signals online surge:
 	// replicas >= surgeReplicas means the elastic GPU must serve online traffic.
 	LeaseDeployment string `json:"leaseDeployment"`
@@ -44,7 +58,7 @@ type GPUAllocationSpec struct {
 // +kubebuilder:validation:XValidation:rule="has(self.deviceUUID) == has(oldSelf.deviceUUID) && (!has(self.deviceUUID) || (self.deviceUUID == oldSelf.deviceUUID && self.agentURL == oldSelf.agentURL && self.registration.url == self.agentURL))",message="device UUID and agent binding are immutable in agent-managed mode"
 type AllocationNode struct {
 	// DeviceUUID enables agent-managed inference engine lifecycle on an exclusive GPU.
-	// +kubebuilder:validation:Pattern="^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+	// +kubebuilder:validation:Pattern="^(GPU|MX)-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 	DeviceUUID string `json:"deviceUUID,omitempty"`
 	// agentURL is the base URL of the remote agent (e.g. "http://c500-slot1:8000").
 	AgentURL string `json:"agentURL"`
@@ -94,6 +108,7 @@ const (
 // zero (observed on the cluster: `driftCorrections: Required value` on an allocation that had never
 // drifted). Keep status fields optional.
 type GPUAllocationStatus struct {
+	ScaleDownSinceMs   int64  `json:"scaleDownSinceMs,omitempty"`
 	EnginePhase        string `json:"enginePhase,omitempty"`
 	ObservedDeviceUUID string `json:"observedDeviceUUID,omitempty"`
 	// phase is the current GPU allocation lifecycle state.

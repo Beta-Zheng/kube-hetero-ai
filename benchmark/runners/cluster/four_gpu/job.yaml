@@ -1,0 +1,51 @@
+# REQUIRES_CLUSTER. Use only with a dedicated queue and a fenced remote batch endpoint.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: real-batch-
+  namespace: kube-hetero-ai
+  labels:
+    hetero.ai/workload: offline-batch
+    kueue.x-k8s.io/queue-name: hetero-local-queue
+    kueue.x-k8s.io/priority-class: offline-batch-low
+spec:
+  suspend: true
+  parallelism: 1
+  template:
+    metadata:
+      labels:
+        hetero.ai/workload: offline-batch
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: batch
+          image: real-batch:local
+          command: ["python", "/app/batch.py"]
+          args: ["$(BATCH_URL)", "$(MODEL)", "/input/prompts.json", "/data/$(JOB_UID).db", "--tokens", "$(TOKENS)"]
+          envFrom:
+            - secretRef:
+                name: real-batch
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: JOB_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+          resources:
+            requests:
+              hetero.ai/elastic-gpu: "1"
+            limits:
+              hetero.ai/elastic-gpu: "1"
+          volumeMounts:
+            - {name: input, mountPath: /input, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: input
+          configMap:
+            name: real-prompts
+        - name: data
+          persistentVolumeClaim:
+            claimName: real-checkpoints

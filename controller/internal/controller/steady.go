@@ -118,7 +118,28 @@ func (r *GPUAllocationReconciler) reconcileSteady(ctx context.Context, lease *he
 		if err != nil {
 			return res, newCondition(metav1.ConditionFalse, "EngineReadFailed", err.Error()), err
 		}
-		if want == remotenode.ModeOffline && (state.SlotMode != "offline" || state.Ready || state.Inflight == nil || *state.Inflight != 0 || (state.Phase != "Idle" && state.Phase != "Released")) {
+		if want == remotenode.ModeOffline && (lease.Spec.BatchEngine || state.BatchPod != "") && state.SlotMode == "offline" && !state.Ready && state.Inflight != nil && *state.Inflight == 0 && (state.Phase == "Idle" || state.Phase == "Released" || state.Phase == "Sleeping") {
+			var pod string
+			var e error
+			if lease.Spec.BatchEngine {
+				pod, e = r.batchPod(ctx, lease)
+			}
+			if pod != "" || state.BatchPod != "" {
+				mode := remotenode.ModeOffline
+				if pod != "" {
+					mode = "batch"
+				} else if state.Phase == "Sleeping" && lease.Spec.SleepOnScaleDown {
+					mode = remotenode.ModeSleep
+				}
+				if cmdErr := r.commandEngine(ctx, lease, mode, pod); cmdErr != nil {
+					return res, newCondition(metav1.ConditionFalse, "BatchCommandFailed", cmdErr.Error()), cmdErr
+				}
+			}
+			if e != nil {
+				return res, newCondition(metav1.ConditionFalse, "BatchBindingFailed", e.Error()), e
+			}
+		}
+		if want == remotenode.ModeOffline && (state.SlotMode != "offline" || state.Ready || state.Inflight == nil || *state.Inflight != 0 || (state.Phase != "Idle" && state.Phase != "Released" && !(lease.Spec.SleepOnScaleDown && state.Phase == "Sleeping"))) {
 			lease.Status.Phase = heterov1.AllocationPhaseDraining
 			return ctrl.Result{RequeueAfter: requeueWhilePreempting}, drainCondition(errDraining), nil
 		}

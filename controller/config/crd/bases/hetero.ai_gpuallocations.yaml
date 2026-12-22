@@ -53,8 +53,29 @@ spec:
           metadata:
             type: object
           spec:
+            x-kubernetes-validations:
+            - rule: "!has(self.batchEngine) || !self.batchEngine || has(self.node.deviceUUID)"
+              message: batchEngine requires a managed device
+            - rule: "!has(self.node.deviceUUID) || (self.gpuResource == oldSelf.gpuResource && self.queueName == oldSelf.queueName && self.offlineJobLabel == oldSelf.offlineJobLabel)"
+              message: managed queue, resource and selector are immutable
             description: GPUAllocationSpec defines the desired state of GPUAllocation.
             properties:
+              capacityUnits:
+                type: integer
+                format: int32
+                minimum: 1
+                maximum: 1000000
+              batchEngine:
+                type: boolean
+              sleepOnScaleDown:
+                type: boolean
+                description: Request verified level-1 sleep on an agent-managed GPU.
+              maxScaleDownDelaySeconds:
+                type: integer
+                format: int32
+                minimum: 0
+                maximum: 3600
+                description: Cap the scale-down delay based on the last observed time to readiness.
               gpuResource:
                 description: |-
                   gpuResource is the extended resource that represents one elastic GPU unit (e.g.
@@ -73,7 +94,7 @@ spec:
                 properties:
                   deviceUUID:
                     type: string
-                    pattern: '^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+                    pattern: '^(GPU|MX)-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
                   agentURL:
                     description: agentURL is the base URL of the remote agent (e.g.
                       "http://c500-slot1:8000").
@@ -236,6 +257,9 @@ spec:
                   by the controller.
                 format: int64
                 type: integer
+              scaleDownSinceMs:
+                type: integer
+                format: int64
               enginePhase:
                 type: string
               observedDeviceUUID:

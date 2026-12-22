@@ -157,7 +157,7 @@ func (r *GPUAllocationReconciler) offlineJobStates(ctx context.Context, lease *h
 	defer measureStage("offline_jobs")()
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var jobs batchv1.JobList
-	if err := r.List(ctx, &jobs, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
+	if err := r.live().List(ctx, &jobs, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
 		return nil, nil, fmt.Errorf("list offline jobs: %w", err)
 	}
 	for _, j := range jobs.Items {
@@ -180,7 +180,7 @@ func (r *GPUAllocationReconciler) offlinePodsActive(ctx context.Context, lease *
 	defer measureStage("offline_pods")()
 	key, value, _ := strings.Cut(lease.Spec.OfflineJobLabel, "=")
 	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
+	if err := r.live().List(ctx, &pods, client.InNamespace(lease.Namespace), client.MatchingLabels{key: value}); err != nil {
 		return 0, fmt.Errorf("list offline pods: %w", err)
 	}
 	active := 0

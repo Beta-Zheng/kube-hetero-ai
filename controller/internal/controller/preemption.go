@@ -80,7 +80,7 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 	if !admitted {
 		// 上一次切换可能在远端成功后写回失败。
 		observed, readErr := r.readAgent(ctx, lease.Spec.Node.AgentURL)
-		if readErr == nil && (observed.SlotMode == remotenode.ModeOnline || lease.Spec.Node.DeviceUUID != "" && observed.Phase != "Idle" && observed.Phase != "Released") {
+		if readErr == nil && (observed.SlotMode == remotenode.ModeOnline || lease.Spec.Node.DeviceUUID != "" && observed.Phase != "Idle" && observed.Phase != "Released" && observed.Phase != "Sleeping") {
 			readErr = r.setAgentMode(ctx, lease, remotenode.ModeOffline)
 		}
 		return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "PendingAdmission", "waiting for the current Kueue Workload"), readErr
@@ -98,7 +98,7 @@ func (r *GPUAllocationReconciler) completeSurge(ctx context.Context, lease *hete
 		if err != nil {
 			return ctrl.Result{}, newCondition(metav1.ConditionFalse, "EngineReadFailed", err.Error()), err
 		}
-		if state.Phase != "Ready" || !state.Ready || state.SlotMode != remotenode.ModeOnline {
+		if state.BatchPod != "" || state.Phase != "Ready" || !state.Ready || state.SlotMode != remotenode.ModeOnline {
 			return ctrl.Result{RequeueAfter: requeueWhilePreempting}, newCondition(metav1.ConditionFalse, "EnginePending", "waiting for model load and warmup: "+state.Phase), nil
 		}
 	}

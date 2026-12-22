@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"strings"
 
 	heterov1 "github.com/charm/kube-hetero-ai/controller/api/v1alpha1"
@@ -17,6 +16,9 @@ func (r *GPUAllocationReconciler) readAgent(ctx context.Context, url string) (re
 }
 func (r *GPUAllocationReconciler) setAgentMode(ctx context.Context, lease *heterov1.GPUAllocation, mode string) error {
 	defer measureStage("agent_set")()
+	return r.commandEngine(ctx, lease, mode, "")
+}
+func (r *GPUAllocationReconciler) commandEngine(ctx context.Context, lease *heterov1.GPUAllocation, mode, pod string) error {
 	node := lease.Spec.Node
 	if node.DeviceUUID == "" {
 		return r.Remote.SetSlotMode(ctx, node.AgentURL, mode)
@@ -31,16 +33,16 @@ func (r *GPUAllocationReconciler) setAgentMode(ctx context.Context, lease *heter
 	if err != nil {
 		return err
 	}
-	return remote.SetEngine(ctx, node.AgentURL, remotenode.EngineCommand{DeviceUUID: node.DeviceUUID, Allocation: state.Allocation, Revision: state.Revision, Mode: mode})
+	return remote.SetEngine(ctx, node.AgentURL, remotenode.EngineCommand{DeviceUUID: node.DeviceUUID, Allocation: state.Allocation, Revision: state.Revision, Mode: mode, PodUID: pod})
 }
 
 func (r *GPUAllocationReconciler) checkDevice(ctx context.Context, lease *heterov1.GPUAllocation) error {
-	reader := r.AllocationReader
-	if reader == nil {
-		reader = r.Client
+	if lease.Spec.GPUResource != deviceResource(lease.Spec.Node.DeviceUUID) {
+		return fmt.Errorf("managed device requires resource %s", deviceResource(lease.Spec.Node.DeviceUUID))
 	}
+	reader := r.live()
 	var allocations heterov1.GPUAllocationList
-	if err := reader.List(ctx, &allocations, client.InNamespace(lease.Namespace)); err != nil {
+	if err := reader.List(ctx, &allocations); err != nil {
 		return err
 	}
 	for _, other := range allocations.Items {
@@ -62,7 +64,7 @@ func (r *GPUAllocationReconciler) engineState(ctx context.Context, lease *hetero
 	if lease.Spec.Node.DeviceUUID != "" {
 		lease.Status.EnginePhase = state.Phase
 		lease.Status.ObservedDeviceUUID = state.DeviceUUID
-		if state.Phase == "Released" && (state.UsedMiB == nil || state.IdleMaxMiB == nil || *state.UsedMiB < 0 || *state.UsedMiB > *state.IdleMaxMiB) {
+		if (state.Phase == "Released" || state.Phase == "Sleeping") && (state.UsedMiB == nil || state.IdleMaxMiB == nil || *state.UsedMiB < 0 || *state.UsedMiB > *state.IdleMaxMiB) {
 			return state, fmt.Errorf("missing or inconsistent GPU release evidence")
 		}
 		if state.DeviceUUID != lease.Spec.Node.DeviceUUID || state.Allocation != lease.Namespace+"/"+lease.Name || state.Revision == "" || state.Phase == "" || !state.ReadyReported || lease.Spec.Node.Registration.URL != lease.Spec.Node.AgentURL {
@@ -80,7 +82,7 @@ func (r *GPUAllocationReconciler) stopUnadmittedEngine(ctx context.Context, leas
 	if err != nil {
 		return err
 	}
-	if state.Phase == "Idle" || state.Phase == "Released" {
+	if state.Phase == "Idle" || state.Phase == "Released" || state.Phase == "Sleeping" {
 		return nil
 	}
 	return r.setAgentMode(ctx, lease, remotenode.ModeOffline)

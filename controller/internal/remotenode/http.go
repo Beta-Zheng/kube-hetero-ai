@@ -23,10 +23,12 @@ import (
 const (
 	ModeOnline  = "online"
 	ModeOffline = "offline"
+	ModeSleep   = "sleep"
 )
 
 // Missing device evidence must remain distinct from an explicit zero reading.
 type EngineState struct {
+	BatchPod   string `json:"batch_pod"`
 	UsedMiB    *int64 `json:"engine_used_mib"`
 	IdleMaxMiB *int64 `json:"engine_idle_max_mib"`
 	DeviceUUID string `json:"device_uuid"`
@@ -140,6 +142,7 @@ func (h *HTTPClient) getJSON(ctx context.Context, target string, out any) error 
 }
 
 type EngineCommand struct {
+	PodUID     string `json:"pod_uid,omitempty"`
 	DeviceUUID string `json:"device_uuid"`
 	Allocation string `json:"allocation"`
 	Revision   string `json:"revision"`

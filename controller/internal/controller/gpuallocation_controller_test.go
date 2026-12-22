@@ -32,12 +32,12 @@ import (
 )
 
 const (
-	testNamespace    = "kube-hetero-ai"
-	testGPUAllocation    = "c500-slot-1"
-	testSlotRes      = "hetero.ai/elastic-gpu"
-	testOfflineLbl   = "hetero.ai/workload=offline-batch"
-	testQueue        = "hetero-local-queue"
-	testSurgeJobName = testGPUAllocation + surgeJobSuffix
+	testNamespace     = "kube-hetero-ai"
+	testGPUAllocation = "c500-slot-1"
+	testSlotRes       = "hetero.ai/elastic-gpu"
+	testOfflineLbl    = "hetero.ai/workload=offline-batch"
+	testQueue         = "hetero-local-queue"
+	testSurgeJobName  = testGPUAllocation + surgeJobSuffix
 )
 
 // fakeRemote records the side effects the reconciler performs on the agent and gateway, and
@@ -132,7 +132,7 @@ func newLease() *heterov1.GPUAllocation {
 			LeaseDeployment: "online-slot-lease",
 			OfflineJobLabel: testOfflineLbl,
 			QueueName:       testQueue,
-			GPUResource:    testSlotRes,
+			GPUResource:     testSlotRes,
 			Node: heterov1.AllocationNode{
 				AgentURL:     "http://c500-slot1:8000",
 				Registration: heterov1.NodeRegistration{NodeID: "moark-c500-slot1", URL: "http://c500-slot1:8000", Vendor: "metax", GPUModel: "MetaX-C500-64G"},
@@ -221,7 +221,7 @@ func (h *harness) reconciler() *GPUAllocationReconciler {
 			}
 			w := newWorkload("job-"+testSurgeJobName+"-admit", map[string]string{kueueJobUIDLabel: string(j.UID)})
 			w.Object["spec"] = map[string]any{"queueName": testQueue}
-			w.Object["status"] = map[string]any{"admission": map[string]any{"clusterQueue": "test"}, "conditions": []any{map[string]any{"type": "Admitted", "status": "True"}}}
+			w.Object["status"] = map[string]any{"admission": map[string]any{"clusterQueue": "test", "podSetAssignments": []any{map[string]any{"resourceUsage": map[string]any{deviceResource(gpuUUID): "1"}, "flavors": map[string]any{deviceResource(gpuUUID): "test"}}}}, "conditions": []any{map[string]any{"type": "Admitted", "status": "True"}}}
 			if err := h.kclient.Create(context.Background(), w); err != nil {
 				h.t.Fatal(err)
 			}

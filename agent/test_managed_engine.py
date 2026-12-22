@@ -210,3 +210,196 @@ def test_worker_group_identity(agent, monkeypatch):
         engine.verify_workers()
     monkeypatch.setattr(os, "getpgid", lambda pid: 123)
     engine.verify_workers()
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_sleep_after_drain(agent, monkeypatch, confirmed):
+    engine = agent.engine
+    engine.phase = "Ready"
+    engine.sleep_limit = 100
+    engine.proc = SimpleNamespace(pid=123, returncode=None)
+    state = SimpleNamespace(slot_mode="online", inflight_requests=1)
+    sleeping = False
+
+    def serve(request):
+        nonlocal sleeping
+        if request.url.path == "/sleep":
+            sleeping = confirmed
+        elif request.url.path == "/wake_up":
+            sleeping = False
+        return httpx.Response(200, json={"is_sleeping": sleeping, "data": [{"id": "model"}], "choices": [{}]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw))
+    monkeypatch.setattr(engine, "sample", lambda: (75, "123"))
+    monkeypatch.setattr(os, "getpgid", lambda pid: 123, raising=False)
+
+    async def scenario():
+        engine.request(False, state, sleep=True)
+        assert state.slot_mode == "offline" and engine.task is None
+        state.inflight_requests = 0
+        engine.request(False, state, sleep=True)
+        await engine.task
+        if not confirmed:
+            assert engine.phase == "Failed"
+            return
+        assert engine.phase == "Sleeping"
+        engine.request(True, state)
+        await engine.task
+        assert engine.phase == "Ready" and state.slot_mode == "offline"
+        engine.request(True, state)
+        assert state.slot_mode == "online"
+
+    asyncio.run(scenario())
+
+
+def test_metax_exclusive_device_evidence(agent, monkeypatch):
+    import subprocess
+    e = agent.engine
+    e.metax, e.probe, e.device = True, "probe", UUID.replace("GPU-", "MX-")
+    evidence = dict(uuid=e.device, used_mib=20, total_mib=32000, exclusive=True, pids=[4, 5])
+
+    def probe(argv, **kwargs):
+        assert argv == ["probe", e.device]
+        assert "ENGINE_CONTROL_TOKEN" not in kwargs["env"]
+        return SimpleNamespace(stdout=json.dumps(evidence))
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert e.sample() == (20, "4\n5")
+    for key, bad in (("uuid", UUID), ("exclusive", False), ("pids", [0]), ("used_mib", -1)):
+        original = evidence[key]
+        evidence[key] = bad
+        with pytest.raises(ValueError):
+            e.sample()
+        evidence[key] = original
+
+
+def test_batch_fencing_and_handoff(agent, monkeypatch):
+    e = agent.engine
+    e.batch_argv = ["local"]
+    e.batch_token = "batch-secret"
+    started = asyncio.Event()
+    exited = asyncio.Event()
+    killed = asyncio.Event()
+
+    async def wait():
+        await exited.wait()
+        e.batch_proc.returncode = 0
+
+    async def start():
+        e.batch_proc = SimpleNamespace(pid=100, returncode=None, wait=wait)
+        e.batch_ready = True
+        started.set()
+
+    def kill(pid, sig):
+        assert pid == 100
+        if sig:
+            killed.set()
+        else:
+            raise ProcessLookupError
+
+    async def idle(**kw):
+        assert exited.is_set()
+
+    monkeypatch.setattr(e, "start_batch", start)
+    monkeypatch.setattr(e, "idle", idle)
+    monkeypatch.setattr(os, "killpg", kill, raising=False)
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json={"choices": ["ok"]}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+
+    async def scenario():
+        async with real(transport=httpx.ASGITransport(app=agent.app), base_url="http://agent") as client:
+            async def cmd(mode):
+                raw = json.dumps(dict(mode=mode, pod_uid="new", allocation=e.owner,
+                                      device_uuid=e.device, revision=e.revision)).encode()
+                response = await client.post("/admin/engine", content=raw, headers={
+                    "X-Engine-Signature": hmac.digest(e.token.encode(), raw, "sha256").hex()})
+                response.raise_for_status()
+
+            async def infer(pod):
+                return (await client.post("/batch/v1/chat/completions", json={}, headers={
+                    "Authorization": "Bearer batch-secret", "X-Batch-Pod": pod})).status_code
+
+            await cmd("batch")
+            await started.wait()
+            assert await infer("old") == 503
+            assert await infer("new") == 200
+            await cmd("online")
+            await killed.wait()
+            assert await infer("new") == 503
+            await cmd("online")
+            assert e.task is None and e.batch_pod == "new" and agent.state.slot_mode == "offline"
+            exited.set()
+            await e.batch_task
+            assert not e.batch_pod and not e.batch_proc
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Linux process group handoff")
+def test_real_process_handoff_with_mock_gpu(agent, monkeypatch, tmp_path):
+    """Start two local HTTP processes sequentially, with a fake GPU PID probe."""
+    import socket
+
+    def free_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    e = agent.engine
+    server = tmp_path / "mock.py"
+    server.write_text("""
+import sys
+from http.server import HTTPServer, BaseHTTPRequestHandler
+
+class API(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"model"}],"choices":[{}]}')
+
+    do_POST = do_GET
+
+HTTPServer(("127.0.0.1", int(sys.argv[1])), API).serve_forever()
+""", encoding="utf8")
+    port = free_port()
+    e.batch_url = f"http://127.0.0.1:{port}"
+    e.batch_argv = [sys.executable, str(server), str(port)]
+    e.batch_token = "key"
+    e.timeout = 10
+
+    def sample():
+        procs = [p for p in (e.proc, e.batch_proc) if p and p.returncode is None]
+        assert len(procs) <= 1
+        return (500, str(procs[0].pid)) if procs else (0, "")
+
+    monkeypatch.setattr(e, "sample", sample)
+
+    async def scenario():
+        try:
+            e.request_batch("one", agent.state)
+            while not e.batch_ready:
+                assert not e.batch_task.done()
+                await asyncio.sleep(.05)
+            batch_pid = e.batch_proc.pid
+            e.request(True, agent.state)
+            await e.batch_task
+            assert e.batch_pod == "" and e.batch_proc is None
+            with pytest.raises(ProcessLookupError):
+                os.killpg(batch_pid, 0)
+            online_port = free_port()
+            e.url = f"http://127.0.0.1:{online_port}"
+            e.argv = [sys.executable, str(server), str(online_port)]
+            e.request(True, agent.state)
+            await e.task
+            assert e.phase == "Ready"
+            e.request(True, agent.state)
+            assert agent.state.slot_mode == "online"
+            e.request(False, agent.state)
+            await e.task
+            assert e.phase == "Released" and sample() == (0, "")
+        finally:
+            await e.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
