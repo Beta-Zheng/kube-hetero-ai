@@ -94,7 +94,9 @@ go vet ./... && go test ./...
 
 `spec.batchEngine: true` 启用离线引擎。控制器为获得准入的离线 Pod 发送带签名的 batch 命令。Agent 在启动前检查设备，启动后核对进程组。在线请求到来前先撤销离线接流、停止离线进程组，再验证显存。Controller 停止续约时，Agent 在 45 秒有效期后拒绝离线推理。退出或显存验证失败时保留绑定，排查进程后再恢复。详见[实验配置](../benchmark/runners/cluster/four_gpu/README.md)。
 
-C500 使用 `AGENT_MODE=metax`，禁止休眠。部署方必须隔离单台整卡并提供可信本地可执行文件 `ENGINE_METAX_PROBE`。Agent 传入 MX- 前缀的规范 UUID 作为唯一参数，要求标准输出为 JSON，包含 uuid、布尔值 exclusive、整数 used_mib 和 total_mib、完整的计算进程 ID 数组 pids。设备身份必须来自独立硬件查询。驱动不提供这些证据、仅能看到 sGPU 或 PID 视图不一致时，使用外部推理模式。仓库提供协议与 Mock，尚无经过 C500 真机验证的厂商采集程序。
+C500 使用 `AGENT_MODE=metax`，禁止休眠。默认使用 [metax_probe.py](../agent/metax_probe.py)，通过 mx-smi -L 读取物理 UUID，归一为 MX- 前缀，通过 mx-smi sgpu --show-mode 和 mx-smi 检查整卡模式、显存和进程表。先在容器内执行 `python metax_probe.py --external` 查看身份。只有供应方确认单卡独占且进程可见时才设置 ENGINE_METAX_EXCLUSIVE=1，执行 `python metax_probe.py "$ENGINE_GPU_UUID"` 核验。标志本身无法证明物理隔离。管理模式拒绝 sGPU、多个可见设备、未知进程行和不匹配的 UUID。厂商输出格式仍需真机复核。参考[沐曦 mx-smi 手册](https://developer.metax-tech.com/api/client/document/preview/549/C500_mxsmiManual_CN.html)。
+
+兼容既有 ENGINE_METAX_PROBE 可执行文件。配置时优先调用该程序，唯一参数为设备 UUID。标准输出为 JSON，包含 uuid、布尔值 exclusive、整数 used_mib 和 total_mib、完整计算进程 ID 数组 pids。设备身份必须来自独立硬件查询。共享容器仅使用外部推理模式。
 
 ### 运行隔离联调
 

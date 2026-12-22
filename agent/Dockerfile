@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY hetero_node_agent.py managed_engine.py ./
+COPY hetero_node_agent.py managed_engine.py metax_probe.py ./
 # Agent 通过 FastAPI 在 8000 端口对外提供 /health、/metrics 及推理接口。
 EXPOSE 8000
 

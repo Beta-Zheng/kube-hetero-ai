@@ -219,6 +219,7 @@ class HardwareSample:
     mem_total_bytes: float
     power_watts: float
     simulated: bool = False
+    measured_power: bool = True
 
 
 class BaseHardwareCollector:
@@ -366,6 +367,7 @@ class MetaxCollector(BaseHardwareCollector):
                     mem_used_bytes=float(sgpu_m.group(1)) * scale,
                     mem_total_bytes=float(sgpu_m.group(2)) * scale,
                     power_watts=float(pwr_m.group(1)) if pwr_m else cfg.base_power_watts,
+                    measured_power=pwr_m is not None,
                 )
 
             # 整卡视图：利用率可能以表格列或 "GPU Util: xx%" 文本形式出现，
@@ -389,6 +391,7 @@ class MetaxCollector(BaseHardwareCollector):
                     mem_used_bytes=used_val * _unit_scale(used_unit),
                     mem_total_bytes=tot_val * _unit_scale(tot_unit),
                     power_watts=float(pwr_m.group(1)) if pwr_m else cfg.base_power_watts,
+                    measured_power=pwr_m is not None,
                 )
         except Exception as exc:
             # mx-smi 缺失或输出格式变化时不让指标接口报错，记录日志并降级。
@@ -843,6 +846,31 @@ async def _serving_status() -> Tuple[bool, str]:
     return True, ""
 
 
+@app.get("/experiment/device")
+async def experiment_device():
+    if os.getenv("EXPERIMENT_DEVICE_CHECK") != "1" or cfg.mode not in ("metax", "nvidia"):
+        raise HTTPException(404, "device checks disabled")
+
+    def inspect():
+        if cfg.mode == "metax":
+            from metax_probe import collect
+            sample = collect(external=True)
+            sample.pop("pids")
+            return sample
+        raw = subprocess.check_output(["nvidia-smi", "--query-gpu=uuid,name,memory.used,memory.total",
+                                       "--format=csv,noheader,nounits"], text=True, timeout=4)
+        device, name, used, total = map(str.strip, raw.strip().split(","))
+        if "A100" not in name or not device.startswith("GPU-") or not 0 <= int(used) <= int(total):
+            raise ValueError("unexpected A100 evidence")
+        return dict(uuid=device, used_mib=int(used), total_mib=int(total), shared=False)
+
+    try:
+        data = await asyncio.to_thread(inspect)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503, "device identity or telemetry unavailable") from exc
+    return dict(data, node_id=cfg.node_id)
+
+
 @app.get("/health")
 async def health() -> JSONResponse:
     """进程存活检查（Liveness）：进程可达即返回 200。
@@ -856,6 +884,9 @@ async def health() -> JSONResponse:
         "status": "ok",
         "node_id": cfg.node_id,
         "mode": cfg.mode,
+        "gpu_util_ratio": sample.util_ratio,
+        "power_watts": sample.power_watts if _last_sample and sample.measured_power and not sample.simulated else None,
+        "sample_age_s": time.monotonic() - _last_sample_ts if _last_sample is not None else None,
         "hardware_sample_real": _last_sample is not None and not sample.simulated and cfg.mode != "mock",
         "proxy_enabled": bool(cfg.upstream_vllm_url),
         "inflight_requests": state.inflight_requests,

@@ -6,6 +6,7 @@ bin/
 .venv/
 .qoder/
 AGENTS.md
+HANDOFF.md
 
 sim/
 docs/*.md

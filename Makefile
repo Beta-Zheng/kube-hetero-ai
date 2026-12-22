@@ -18,10 +18,11 @@ lint:
 	cd gateway && $(GO) vet ./...
 	cd controller && $(GO) vet ./...
 	$(PYTHON) -m py_compile agent/managed_engine.py agent/test_managed_engine.py agent/hetero_node_agent.py agent/test_hetero_node_agent.py \
-		benchmark/*.py benchmark/plot/*.py benchmark/runners/cluster/*.py benchmark/runners/models/*.py
+		agent/metax_probe.py agent/test_metax_probe.py \
+		benchmark/*.py benchmark/plot/*.py benchmark/runners/cluster/*.py benchmark/runners/cluster/four_gpu/*.py benchmark/runners/models/*.py
 
 test-unit:
-	$(PYTEST) -v agent/test_hetero_node_agent.py agent/test_managed_engine.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py benchmark/test_four_gpu.py
+	$(PYTEST) -v agent/test_hetero_node_agent.py agent/test_managed_engine.py agent/test_metax_probe.py benchmark/test_routing_comparison.py benchmark/test_experiment_checks.py benchmark/test_four_gpu.py
 	cd gateway && $(GO) test -count=1 -v ./...
 	cd controller && $(GO) test -count=1 -v ./...
 

@@ -28,7 +28,7 @@ class ManagedEngine:
         self.metax = cfg.mode == "metax"
         self.probe = os.getenv("ENGINE_METAX_PROBE")
         prefix = "MX-" if self.metax else "GPU-"
-        if (cfg.mode not in ("nvidia", "metax") or (self.metax and not self.probe) or cfg.default_serving_mode != "offline"
+        if (cfg.mode not in ("nvidia", "metax") or cfg.default_serving_mode != "offline"
                 or len(cfg.served_models) != 1 or not self.token.strip() or not self.owner
                 or not re.fullmatch(prefix + r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", self.device)
                 or self.limit < 0 or self.timeout <= 0
@@ -77,12 +77,20 @@ class ManagedEngine:
     def snapshot(self):
         if self.phase in ("Ready", "Sleeping") and self.proc.returncode is not None:
             self.phase = "Failed"
-        return {"batch_pod": self.batch_pod, "batch_ready": self.batch_ready, "device_uuid": self.device, "allocation": self.owner,
+        return {"sleep_enabled": self.sleep_limit >= 0, "batch_enabled": bool(self.batch_argv),
+                "batch_pod": self.batch_pod, "batch_ready": self.batch_ready,
+                "device_uuid": self.device, "allocation": self.owner,
                 "engine_phase": self.phase, "engine_revision": self.revision,
                 "engine_used_mib": self.used, "engine_idle_max_mib": (
                     self.sleep_limit if self.phase == "Sleeping" else self.limit)}
 
     def sample(self):
+        if self.metax and not self.probe:
+            from metax_probe import collect
+            evidence = collect(self.device)
+            if self.limit >= evidence["total_mib"]:
+                raise ValueError("invalid idle threshold")
+            return evidence["used_mib"], "\n".join(map(str, evidence["pids"]))
         if self.metax:
             # The local probe must report physical device identity and host PIDs, never fallback telemetry.
             result = subprocess.run([self.probe, self.device], check=True, capture_output=True,

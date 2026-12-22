@@ -74,5 +74,57 @@ def test_render_device_queue():
     assert manifest.count("hetero.ai/" + device.lower()) == 4
     assert manifest.count("hetero.ai/device: " + device.lower()) == 2
     assert "name: batch-" + device.lower() in manifest
+    assert manifest.count("kubernetes.io/metadata.name: kube-hetero-ai") == 1
+    assert manifest.count("namespace: kube-hetero-ai") == 2
+
+    isolated = device_queue.render(device, namespace="four-gpu-exp")
+    assert "kube-hetero-ai" not in isolated
+    assert isolated.count("kubernetes.io/metadata.name: four-gpu-exp") == 1
+    assert isolated.count("namespace: four-gpu-exp") == 2
+
     with pytest.raises(ValueError):
         device_queue.render("shared")
+    with pytest.raises(ValueError):
+        device_queue.render(device, namespace="Invalid_NS")
+
+
+def test_campaign_guards_and_restore(tmp_path):
+    import time
+    from types import SimpleNamespace
+    from runners.cluster.four_gpu import campaign, rehearsal
+
+    async def scenario():
+        cluster = rehearsal.Mock()
+        cfg = SimpleNamespace(model="mock", seconds=.2, slo_ms=1000, end=time.time()+120, mode="mock",
+                              transport=httpx.MockTransport(cluster.handle))
+        trace = campaign.plan(10, 30, .2, ["p"], 4)
+        await cluster.set(False, False)
+        try:
+            for fault in ("duplicate", "fallback", "hpa"):
+                cfg.out = tmp_path/fault
+                cluster.fault = fault
+                with pytest.raises(ValueError):
+                    await campaign.run(cfg, cluster, trace)
+                assert not cluster.online
+            cfg.out = tmp_path/"expired"
+            cfg.end = time.time()-1
+            with pytest.raises(ValueError, match="expired"):
+                await campaign.run(cfg, cluster, trace)
+            cluster.fault = None
+            cfg.end = time.time()+120
+            cfg.out = tmp_path/"lost"
+            original = cluster.set
+
+            async def fail(online, sleep):
+                await original(online, sleep)
+                if online:
+                    raise TimeoutError("lost tunnel")
+
+            cluster.set = fail
+            with pytest.raises(TimeoutError):
+                await campaign.run(cfg, cluster, trace)
+            assert not cluster.online and cluster.job
+            assert "restored" in (cfg.out/"events.jsonl").read_text()
+        finally:
+            await cluster.close()
+    asyncio.run(scenario())
