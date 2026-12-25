@@ -13,13 +13,13 @@ else:
 
 
 class Mock:
-    def __init__(self):
+    def __init__(self, cards=4):
         self.online = False
         self.pod = 0
         self.phase = "Idle"
         self.job = None
         self.db = sqlite3.connect(":memory:")
-        self.nodes = replay.NODES
+        self.nodes = replay.nodes_for(cards)
         self.cursor = 0
         self.fault = None
 
@@ -52,7 +52,7 @@ class Mock:
                 return dict(items=[dict(spec=dict(scaleTargetRef=dict(name="lease")))])
             return dict(items=[])
 
-        self.control = Cluster("mock","test")
+        self.control = Cluster("mock", "test", elastic=self.nodes[-1])
         self.control.get = get
         return await self.control.inspect(state)
 
@@ -94,7 +94,7 @@ class Mock:
         if path in ("/health","/experiment/device"):
             i = req.url.port-18001
             uid = ("MX-" if i<2 else "GPU-") + f"10000000-0000-0000-0000-{i:012d}"
-            online = i<3 or self.online
+            online = i < len(self.nodes) - 1 or self.online
             gb = 32 if i<2 else 40
             if path=="/experiment/device":
                 if self.fault=="duplicate" and i==1:
@@ -107,11 +107,11 @@ class Mock:
                 sleep_enabled=True,batch_enabled=True,batch_ready=not online, batch_pod="" if online else str(self.pod),
                 engine_phase=self.phase))
         if path=="/admin/backends":
-            return httpx.Response(200,json={"backends":[dict(endpoint={"node_id":n},healthy=i<3 or self.online)
+            return httpx.Response(200,json={"backends":[dict(endpoint={"node_id":n},healthy=i < len(self.nodes) - 1 or self.online)
                                                        for i,n in enumerate(self.nodes)]})
         assert path=="/v1/chat/completions"
         self.cursor += 1
-        node = self.nodes[self.cursor % (4 if self.online else 3)]
+        node = self.nodes[self.cursor % (len(self.nodes) if self.online else len(self.nodes) - 1)]
         data = json.dumps({"choices":[{"delta":{"content":"ok"}}]})
         return httpx.Response(200, text=f"data: {data}\n\ndata: [DONE]\n\n",
                               headers={"X-Selected-Node":node,"X-Request-Id":str(self.cursor)})

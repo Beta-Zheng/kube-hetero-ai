@@ -128,3 +128,29 @@ def test_campaign_guards_and_restore(tmp_path):
         finally:
             await cluster.close()
     asyncio.run(scenario())
+
+
+def test_campaign_three_card_mode(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from runners.cluster.four_gpu import campaign, rehearsal
+
+    async def scenario():
+        cluster = rehearsal.Mock(cards=3)
+        cfg = SimpleNamespace(model="mock", seconds=.2, slo_ms=1000, end=time.time()+120, mode="mock",
+                              cards=3, out=tmp_path/"three", transport=httpx.MockTransport(cluster.handle))
+        trace = campaign.plan(10, 30, .2, ["p"], 4)
+        await cluster.set(False, False)
+        try:
+            await campaign.run(cfg, cluster, trace)
+            results = json.loads((cfg.out/"results.json").read_text("utf8"))
+            cal = json.loads((cfg.out/"calibration.json").read_text("utf8"))
+            assert len(results) == 8 and all(r["valid"] for r in results)
+            assert {c["cards"] for c in cal} == {2, 3}
+            assert set(results[0]["node_counts"]) == {"c500-real-0", "c500-real-1", "a100-real-0"}
+            arm_b = next(r for r in results if r["label"].endswith("B"))
+            assert arm_b["node_counts"]["a100-real-0"] == 0 and arm_b["offline_items"] > 0
+            assert arm_b["items_per_card_hour"] == pytest.approx(arm_b["offline_items"] * 3600 / (3 * 3 * .2))
+        finally:
+            await cluster.close()
+    asyncio.run(scenario())

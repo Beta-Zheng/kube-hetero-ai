@@ -36,8 +36,8 @@ def plan(low, high, seconds, prompts, tokens):
 
 
 class Cluster:
-    def __init__(self, ns, allocation):
-        self.ns, self.name = ns, allocation
+    def __init__(self, ns, allocation, elastic=ELASTIC):
+        self.ns, self.name, self.elastic = ns, allocation, elastic
 
     async def k(self, *args):
         def run():
@@ -59,7 +59,7 @@ class Cluster:
         self.original = spec.get("sleepOnScaleDown", False)
         resource = "hetero.ai/" + state["device_uuid"].lower()
         require(spec["node"]["deviceUUID"] == state["device_uuid"] and spec["gpuResource"] == resource
-                and spec["node"]["registration"]["node_id"] == ELASTIC
+                and spec["node"]["registration"]["node_id"] == self.elastic
                 and spec.get("batchEngine") and not spec.get("capacityUnits")
                 and not spec.get("maxScaleDownDelaySeconds") and spec.get("surgeReplicas", 2) == 2
                 and state["allocation"] == self.ns + "/" + self.name, "allocation mismatch")
@@ -107,6 +107,9 @@ class Cluster:
 class Campaign:
     def __init__(self, cluster, client, cfg, out):
         self.cluster, self.client, self.cfg, self.out = cluster, client, cfg, out
+        self.nodes = replay.nodes_for(getattr(cfg, "cards", 4))
+        self.elastic = self.nodes[-1]
+        self.elastic_port = 18001 + len(self.nodes) - 1
         self.mock = cfg.mode == "mock"
         self.gw = "http://127.0.0.1:30080"
         self.key = "mock" if self.mock else os.environ["GATEWAY_KEY"]
@@ -118,19 +121,19 @@ class Campaign:
             print(json.dumps(dict(data, time=time.time(), event=event, mock=self.mock)), file=f)
 
     async def inventory(self):
-        states = await replay.check(self.client, self.cfg.model)
+        states = await replay.check(self.client, self.cfg.model, nodes=self.nodes)
         devices = await asyncio.gather(*(self.client.get(f"http://127.0.0.1:{port}/experiment/device")
-                                        for port in range(18001, 18005)))
+                                        for port in range(18001, 18001 + len(self.nodes))))
         devices = [r.raise_for_status().json() for r in devices]
         ids = [d["uuid"].lower().split("-", 1)[-1] for d in devices]
-        require(len(set(ids)) == 4 and (not self.ids or self.ids == ids), "duplicate or replaced GPU")
+        require(len(set(ids)) == len(self.nodes) and (not self.ids or self.ids == ids), "duplicate or replaced GPU")
         self.ids = ids
         for i, (s, d) in enumerate(zip(states, devices)):
             size = d["total_mib"]/1024
-            require(d["node_id"] == NODES[i] and d["uuid"].startswith("MX-" if i < 2 else "GPU-")
+            require(d["node_id"] == self.nodes[i] and d["uuid"].startswith("MX-" if i < 2 else "GPU-")
                     and 0 <= s["sample_age_s"] <= 10 and abs(size-s["vram_total_gb"]) <= 1
                     and abs(size-(32 if i < 2 else 40)) <= 2 and 0 <= d["used_mib"] <= d["total_mib"],
-                    f"hardware mismatch or stale telemetry at {NODES[i]}")
+                    f"hardware mismatch or stale telemetry at {self.nodes[i]}")
         require(states[-1]["device_uuid"] == devices[-1]["uuid"] and states[-1]["sleep_enabled"]
                 and states[-1]["batch_enabled"] and not devices[-1]["shared"], "elastic engine mismatch")
         for s in states:
@@ -142,8 +145,8 @@ class Campaign:
         for url in self.gateways:
             rows = (await self.client.get(url+"/admin/backends")).raise_for_status().json()["backends"]
             nodes = [b["endpoint"]["node_id"] for b in rows]
-            require(len(nodes) == len(set(nodes)) and set(nodes) <= set(NODES), "unexpected gateway pool")
-            if {n for n,b in zip(nodes,rows) if b["healthy"]} != set(NODES if online else NODES[:-1]):
+            require(len(nodes) == len(set(nodes)) and set(nodes) <= set(self.nodes), "unexpected gateway pool")
+            if {n for n,b in zip(nodes,rows) if b["healthy"]} != set(self.nodes if online else self.nodes[:-1]):
                 return False
         return True
 
@@ -155,8 +158,8 @@ class Campaign:
         # The client-facing port may still point at an earlier Mock Gateway.
         require(self.gw not in self.gateways, "invalid Gateway discovery")
         records = (await self.client.get(self.gw+"/admin/backends")).raise_for_status().json()["backends"]
-        require({r["endpoint"]["node_id"] for r in records} <= set(NODES)
-                and {r["endpoint"]["node_id"] for r in records if r["healthy"]} == set(NODES[:-1]),
+        require({r["endpoint"]["node_id"] for r in records} <= set(self.nodes)
+                and {r["endpoint"]["node_id"] for r in records if r["healthy"]} == set(self.nodes[:-1]),
                 "unexpected pool on port 30080")
         before, _ = await self.cluster.count(state["batch_pod"], 0, time.time())
         while True:
@@ -167,7 +170,7 @@ class Campaign:
         for url in [self.gw, *self.gateways]:
             async with self.connection(url) as c:
                 row = await replay.send(c, self.cfg.model, dict(at=0, tokens=32, prompt="Reply with OK"),
-                                        time.monotonic(), NODES[:-1])
+                                        time.monotonic(), self.nodes[:-1])
                 require(row["ok"], "SSE smoke failed: "+str(row))
         self.log("preflight_pass", replicas=len(self.gateways))
 
@@ -180,8 +183,8 @@ class Campaign:
         start = time.monotonic()
         await self.cluster.set(online, sleep)
         while True:
-            state = (await self.client.get("http://127.0.0.1:18004/health")).raise_for_status().json()
-            require(state["node_id"] == ELASTIC and state["hardware_sample_real"]
+            state = (await self.client.get(f"http://127.0.0.1:{self.elastic_port}/health")).raise_for_status().json()
+            require(state["node_id"] == self.elastic and state["hardware_sample_real"]
                     and state["device_uuid"].lower().split("-", 1)[1] == self.ids[-1], "elastic identity changed")
             phase = state["engine_phase"]
             if online:
@@ -196,7 +199,7 @@ class Campaign:
             await asyncio.sleep(.01 if self.mock else 2)
 
     async def calibrate(self, trace):
-        # Repeat the identical short low and high samples with three and four serving nodes.
+        # Repeat the identical short low and high samples with base and full serving nodes.
         samples = []
         window = min(self.cfg.seconds, .4 if self.mock else 30)
         for online in (False, True):
@@ -208,11 +211,11 @@ class Campaign:
                 async with self.connection(self.gw) as client:
                     start = time.monotonic()
                     rows = await asyncio.gather(*(replay.send(client, self.cfg.model, e, start,
-                                                NODES if online else NODES[:-1]) for e in events))
+                                                self.nodes if online else self.nodes[:-1]) for e in events))
                     await asyncio.sleep(max(0, start+window-time.monotonic()))
                 report = replay.summary(rows, self.cfg.slo_ms)
                 require(report["completed"], "no successful calibration response")
-                samples.append(dict(cards=3+int(online), phase=phase, **report))
+                samples.append(dict(cards=len(self.nodes)-1+int(online), phase=phase, **report))
                 self.log("calibration", **samples[-1])
         # Exercise the physical transitions before spending the remaining window.
         await self.switch(False, True)
@@ -250,7 +253,7 @@ class Campaign:
             async def traffic():
                 with path.open("x", encoding="utf8") as f:
                     async def one(e):
-                        r = await replay.send(c, self.cfg.model, e, t, NODES[:-1] if arm=="B" else NODES)
+                        r = await replay.send(c, self.cfg.model, e, t, self.nodes[:-1] if arm=="B" else self.nodes)
                         r["phase"] = e["phase"]
                         rows.append(r)
                         print(json.dumps(r), file=f, flush=True)
@@ -278,13 +281,13 @@ class Campaign:
         stats.update(label=label, mock=self.mock, offline_items=items, offline_tokens=tokens,
                      start=wall, end=wall+3*duration,
                      max_dispatch_lag_ms=max(r["lag_ms"] for r in rows),
-                     node_counts={n:sum(r.get("node")==n for r in rows) for n in NODES},
-                     items_per_card_hour=items*3600/(4*3*duration),
+                     node_counts={n:sum(r.get("node")==n for r in rows) for n in self.nodes},
+                     items_per_card_hour=items*3600/(len(self.nodes)*3*duration),
                      phases=[replay.summary([r for r in rows if r["phase"]==i], self.cfg.slo_ms) for i in range(3)])
         stats["valid"] = (len(rows)==len(trace) and (arm=="A" or items>0)
-                          and not any(r.get("status")==200 and (r.get("node") not in NODES or (arm=="B" and r.get("node")==ELASTIC)) for r in rows)
+                          and not any(r.get("status")==200 and (r.get("node") not in self.nodes or (arm=="B" and r.get("node")==self.elastic)) for r in rows)
                           and all(p["completed"] for p in stats["phases"])
-                          and (arm=="B" or any(r["ok"] and r["node"]==ELASTIC and r["phase"]==1 for r in rows)))
+                          and (arm=="B" or any(r["ok"] and r["node"]==self.elastic and r["phase"]==1 for r in rows)))
         self.log("result", **stats)
         return stats
 
@@ -348,13 +351,15 @@ async def main():
     p.add_argument("--tokens", type=int, default=64)
     p.add_argument("--slo-ms", type=float)
     p.add_argument("--prompts", type=Path)
+    p.add_argument("--cards", type=int, choices=[3, 4], default=4)
     cfg = p.parse_args()
+    nodes = replay.nodes_for(cfg.cards)
     if cfg.mode == "mock":
         if __package__:
             from .rehearsal import Mock
         else:
             from rehearsal import Mock
-        cluster = Mock()
+        cluster = Mock(cards=cfg.cards)
         await cluster.set(False, False)
         cfg.model, cfg.slo_ms, cfg.end, cfg.seconds = "mock", 1000, time.time()+120, .4
         cfg.transport = httpx.MockTransport(cluster.handle)
@@ -366,7 +371,7 @@ async def main():
         require(end.utcoffset() is not None and 0 < end.timestamp()-time.time() <= 14400, "invalid four-hour cutoff")
         cfg.end = end.timestamp()
         cfg.transport = None
-        cluster = Cluster(cfg.namespace, cfg.allocation)
+        cluster = Cluster(cfg.namespace, cfg.allocation, elastic=nodes[-1])
         trace = plan(cfg.low, cfg.high, cfg.seconds, json.loads(cfg.prompts.read_text("utf8")), cfg.tokens)
     if os.name == "posix":
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)

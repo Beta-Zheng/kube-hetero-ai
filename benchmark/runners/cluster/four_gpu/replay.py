@@ -13,15 +13,21 @@ import httpx
 NODES = ("c500-real-0", "c500-real-1", "a100-real-0", "a100-real-1")
 
 
-async def check(client, model):
+def nodes_for(cards=4):
+    if cards not in (3, 4):
+        raise ValueError("expected 3 or 4 cards")
+    return NODES[:cards]
+
+
+async def check(client, model, nodes=NODES):
     states = []
-    for port, node in enumerate(NODES, 18001):
+    for port, node in enumerate(nodes, 18001):
         state = (await client.get(f"http://127.0.0.1:{port}/health")).raise_for_status().json()
         if (state["hardware_sample_real"] is not True
                 or state["mode"] != ("metax" if port <= 18002 else "nvidia")
                 or state["node_id"] != node or state["proxy_enabled"] is not True
                 or model not in state["served_models"] or state["vram_total_gb"] <= 0
-                or (node != NODES[-1] and state["ready"] is not True)):
+                or (node != nodes[-1] and state["ready"] is not True)):
             raise ValueError(f"unexpected Agent at {port}: {node}")
         states.append(state)
     return states
@@ -71,9 +77,11 @@ async def main():
     p.add_argument("--trace", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--slo-ms", type=float)
+    p.add_argument("--cards", type=int, choices=[3, 4], default=4)
     args = p.parse_args()
+    nodes = nodes_for(args.cards)
     async with httpx.AsyncClient(trust_env=False) as client:
-        states = await check(client, args.model)
+        states = await check(client, args.model, nodes=nodes)
     if args.arm == "check":
         print(json.dumps(states))
         return
@@ -86,7 +94,7 @@ async def main():
     if not trace or not all(0 <= e["at"] < math.inf and e["prompt"] and e["tokens"] > 0 for e in trace):
         p.error("invalid trace")
     headers = {"Authorization": "Bearer " + os.environ["GATEWAY_KEY"]}
-    allowed = NODES[:-1] if args.arm == "B" else NODES
+    allowed = nodes[:-1] if args.arm == "B" else nodes
     async with httpx.AsyncClient(base_url="http://127.0.0.1:30080", headers=headers,
                                  timeout=120, trust_env=False, limits=httpx.Limits(max_connections=None)) as client:
         with args.out.open("x", encoding="utf8") as out:
