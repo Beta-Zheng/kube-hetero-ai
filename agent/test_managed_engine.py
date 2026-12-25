@@ -403,3 +403,105 @@ HTTPServer(("127.0.0.1", int(sys.argv[1])), API).serve_forever()
             await e.close()
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
+
+
+def test_sglang_memory_saver_lifecycle(monkeypatch):
+    import socket
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    for name in ("SERVED_MODELS", "UPSTREAM_VLLM_URL", "AGENT_MODE", "DEFAULT_SERVING_MODE"):
+        monkeypatch.setenv(name, "")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    calls = []
+    mem_state = {"used": 18000}
+
+    class SGLangMock(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            calls.append(self.path)
+            if self.path == "/release_memory_occupation":
+                mem_state["used"] = 600
+            elif self.path == "/resume_memory_occupation":
+                mem_state["used"] = 18000
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"choices":[{"message":{"content":"ok"}}]}')
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"model"}]}')
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", port), SGLangMock)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for key, value in {
+            "ENGINE_GPU_UUID": UUID,
+            "ENGINE_ALLOCATION": "ns/test",
+            "ENGINE_CONTROL_TOKEN": "test",
+            "ENGINE_IDLE_MAX_MIB": "50",
+            "ENGINE_SLEEP_MAX_MIB": "1024",
+            "ENGINE_BACKEND": "sglang",
+            "ENGINE_ARGV": json.dumps([sys.executable, "-m", "sglang.launch_server",
+                                       "--host", "127.0.0.1", "--port", str(port),
+                                       "--enable-memory-saver"]),
+        }.items():
+            monkeypatch.setenv(key, value)
+        mod = _load_agent(AGENT_MODE="nvidia", DEFAULT_SERVING_MODE="offline",
+                          SERVED_MODELS="model", UPSTREAM_VLLM_URL=f"http://127.0.0.1:{port}")
+        e = mod.engine
+        assert e.backend == "sglang"
+        assert e.snapshot()["engine_backend"] == "sglang"
+        assert "VLLM_SERVER_DEV_MODE" not in e.child_env()
+
+        e.proc = SimpleNamespace(pid=os.getpid(), returncode=None)
+        e.phase = "Ready"
+        monkeypatch.setattr(e, "sample", lambda: (mem_state["used"], str(os.getpid())))
+        monkeypatch.setattr(e, "verify_workers", lambda: None)
+        if os.name == "nt":
+            monkeypatch.setattr(os, "getpgid", lambda pid: pid, raising=False)
+
+        async def fast_sleep(_):
+            pass
+
+        monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+
+        asyncio.run(e.run(False, "Suspending"))
+        assert e.phase == "Sleeping"
+        assert calls == ["/release_memory_occupation"]
+
+        asyncio.run(e.run(True, "Waking"))
+        assert e.phase == "Ready"
+        assert calls == ["/release_memory_occupation", "/resume_memory_occupation", "/v1/chat/completions"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_sglang_requires_memory_saver_flag(monkeypatch):
+    for name in ("SERVED_MODELS", "UPSTREAM_VLLM_URL", "AGENT_MODE", "DEFAULT_SERVING_MODE"):
+        monkeypatch.setenv(name, "")
+    for key, value in {
+        "ENGINE_GPU_UUID": UUID,
+        "ENGINE_ALLOCATION": "ns/test",
+        "ENGINE_CONTROL_TOKEN": "test",
+        "ENGINE_IDLE_MAX_MIB": "50",
+        "ENGINE_SLEEP_MAX_MIB": "1024",
+        "ENGINE_BACKEND": "sglang",
+        "ENGINE_ARGV": json.dumps([sys.executable, "-m", "sglang.launch_server",
+                                   "--host", "127.0.0.1", "--port", "8102"]),
+    }.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match="--enable-memory-saver"):
+        _load_agent(AGENT_MODE="nvidia", DEFAULT_SERVING_MODE="offline",
+                    SERVED_MODELS="model", UPSTREAM_VLLM_URL="http://127.0.0.1:8102")

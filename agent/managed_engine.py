@@ -24,11 +24,13 @@ class ManagedEngine:
         self.timeout = int(os.getenv("ENGINE_TIMEOUT_SECONDS", "600"))
         self.url = cfg.upstream_vllm_url
         endpoint = urlparse(self.url)
+        self.backend = os.getenv("ENGINE_BACKEND", "vllm").strip().lower()
         self.argv = json.loads(os.environ["ENGINE_ARGV"])
         self.metax = cfg.mode == "metax"
         self.probe = os.getenv("ENGINE_METAX_PROBE")
         prefix = "MX-" if self.metax else "GPU-"
         if (cfg.mode not in ("nvidia", "metax") or cfg.default_serving_mode != "offline"
+                or self.backend not in ("vllm", "sglang")
                 or len(cfg.served_models) != 1 or not self.token.strip() or not self.owner
                 or not re.fullmatch(prefix + r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", self.device)
                 or self.limit < 0 or self.timeout <= 0
@@ -39,10 +41,11 @@ class ManagedEngine:
             raise ValueError("invalid exclusive engine configuration")
         self.sleep_limit = int(os.getenv("ENGINE_SLEEP_MAX_MIB", "-1"))
         if self.sleep_limit >= 0:
-            if ("--enable-sleep-mode" not in self.argv or "--host" not in self.argv
+            sleep_flag = "--enable-memory-saver" if self.backend == "sglang" else "--enable-sleep-mode"
+            if (sleep_flag not in self.argv or "--host" not in self.argv
                     or self.argv[self.argv.index("--host")+1:self.argv.index("--host")+2] != ["127.0.0.1"]
                     or sum(a == "--host" or a.startswith("--host=") for a in self.argv) != 1):
-                raise ValueError("sleep requires --enable-sleep-mode and --host 127.0.0.1")
+                raise ValueError(f"sleep requires {sleep_flag} and --host 127.0.0.1")
         if self.metax and self.sleep_limit >= 0:
             raise ValueError("MetaX sleep unsupported")
         self.batch_argv = json.loads(os.getenv("ENGINE_BATCH_ARGV", "[]"))
@@ -80,6 +83,7 @@ class ManagedEngine:
         return {"sleep_enabled": self.sleep_limit >= 0, "batch_enabled": bool(self.batch_argv),
                 "batch_pod": self.batch_pod, "batch_ready": self.batch_ready,
                 "device_uuid": self.device, "allocation": self.owner,
+                "engine_backend": self.backend,
                 "engine_phase": self.phase, "engine_revision": self.revision,
                 "engine_used_mib": self.used, "engine_idle_max_mib": (
                     self.sleep_limit if self.phase == "Sleeping" else self.limit)}
@@ -168,7 +172,7 @@ class ManagedEngine:
         env.pop("ENGINE_BATCH_TOKEN", None)
         env.pop("VLLM_SERVER_DEV_MODE", None)
         env.pop("ENGINE_CONTROL_TOKEN", None)
-        if self.sleep_limit >= 0 and not batch:
+        if self.sleep_limit >= 0 and not batch and self.backend == "vllm":
             env["VLLM_SERVER_DEV_MODE"] = "1"
         return env
 
@@ -265,11 +269,15 @@ class ManagedEngine:
                 await self.idle(sleeping=True)
                 if self.abort_start:
                     raise RuntimeError("wake withdrawn")
-            path = "/sleep?level=1" if sleep else "/wake_up"
-            (await client.post(self.url + path)).raise_for_status()
-            status = (await client.get(self.url + "/is_sleeping")).raise_for_status().json()
-            if status.get("is_sleeping") is not sleep:
-                raise RuntimeError("engine sleep state not confirmed")
+            if self.backend == "sglang":
+                path = "/release_memory_occupation" if sleep else "/resume_memory_occupation"
+                (await client.post(self.url + path, json={})).raise_for_status()
+            else:
+                path = "/sleep?level=1" if sleep else "/wake_up"
+                (await client.post(self.url + path)).raise_for_status()
+                status = (await client.get(self.url + "/is_sleeping")).raise_for_status().json()
+                if status.get("is_sleeping") is not sleep:
+                    raise RuntimeError("engine sleep state not confirmed")
             if sleep:
                 await self.idle(sleeping=True)
             else:

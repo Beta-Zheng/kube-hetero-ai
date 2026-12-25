@@ -15,8 +15,8 @@ def command(*args):
 
 def identity(listing):
     matches = re.findall(r"UUID\s*:\s*(?:(?:GPU|MX)-)?([a-f0-9-]{36})\b", listing, re.I)
-    if len(matches) != 1 or not re.search(r"C500\b", listing, re.I):
-        raise ValueError("expected one visible C500 UUID")
+    if len(matches) != 1 or not re.search(r"C5[05]0\b", listing, re.I):
+        raise ValueError("expected one visible C500/C550 UUID")
     device = uuid.UUID(matches[0])
     if not device.int:
         raise ValueError("zero device UUID")
@@ -60,10 +60,10 @@ def collect(expected=None, *, read=command, external=False):
         used, total = map(int, rows[0])
         pids = None
     else:
-        cards = re.findall(r"\|\s*(\d+)\s+(?:MetaX\s*|MX)?C500\b[^\n]*\bNative\b", table, re.I)
+        cards = re.findall(r"\|\s*(\d+)\s+(?:MetaX\s*|MX)?C5[05]0\b[^\n]*\bNative\b", table, re.I)
         rows = re.findall(r"\|\s*(\d+)\s*(?:MiB)?\s*/\s*(\d+)\s*MiB\s*\|", table)
         if modes[0].lower() not in ("disable", "disabled") or len(cards) != 1 or len(rows) != 1:
-            raise ValueError("expected one native C500 and one memory reading")
+            raise ValueError("expected one native C500/C550 and one memory reading")
         used, total = map(int, rows[0])
         pids = processes(table, int(cards[0]))
         if not external:

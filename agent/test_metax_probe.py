@@ -43,3 +43,22 @@ def test_shared_external_only():
     assert collect(read=shared, external=True)["shared"]
     with pytest.raises(ValueError, match="sGPU"):
         collect(read=shared)
+
+
+def test_c550_supported(monkeypatch):
+    import os
+    monkeypatch.setenv("ENGINE_METAX_EXCLUSIVE", "1")
+    monkeypatch.setattr(os, "getpgid", lambda pid: 7, raising=False)
+
+    def read_c550(*args):
+        return read(*args).replace("C500", "C550")
+
+    data = collect("MX-" + ID, read=read_c550)
+    assert data["uuid"] == "MX-" + ID and data["used_mib"] == 123 and data["exclusive"]
+
+    def shared_c550(*args):
+        if not args:
+            return "| 002 0 0 50% | 4/32000 MiB | 10% |"
+        return read_c550(*args).replace("Disabled", "Enable")
+
+    assert collect(read=shared_c550, external=True)["shared"]
