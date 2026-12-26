@@ -1,0 +1,67 @@
+{
+  "engine": "vllm",
+  "version": "0.36.0",
+  "torch": "2.14.0+cu130",
+  "model": "Qwen3-8B",
+  "gpu": "NVIDIA L4 (23034 MiB, Driver 580.82.07)",
+  "url": "http://127.0.0.1:8102",
+  "mock": false,
+  "timestamp": 1798246901.9877617,
+  "argv": [
+    "/opt/vllm-venv/bin/python",
+    "-m",
+    "vllm.entrypoints.openai.api_server",
+    "--model",
+    "/content/models/Qwen3-8B",
+    "--served-model-name",
+    "Qwen3-8B",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8102",
+    "--dtype",
+    "bfloat16",
+    "--gpu-memory-utilization",
+    "0.90",
+    "--max-model-len",
+    "8192",
+    "--enable-prefix-caching",
+    "--enable-chunked-prefill",
+    "--enable-sleep-mode"
+  ],
+  "concurrency": [
+    {"concurrency": 1, "requests": 16, "completed": 16, "success_rate": 1.0, "wall_s": 124.844, "ttft_p50_ms": 173.01, "ttft_p95_ms": 180.17, "ttft_p99_ms": 180.17, "tpot_p50_ms": 60.1, "tpot_p95_ms": 60.14, "e2e_p50_ms": 7802.47, "e2e_p95_ms": 7818.39, "output_tokens": 2048, "output_tok_s": 16.4, "total_tok_s": 70.15},
+    {"concurrency": 4, "requests": 16, "completed": 16, "success_rate": 1.0, "wall_s": 34.78, "ttft_p50_ms": 560.57, "ttft_p95_ms": 575.14, "ttft_p99_ms": 575.14, "tpot_p50_ms": 64.02, "tpot_p95_ms": 66.6, "e2e_p50_ms": 8691.59, "e2e_p95_ms": 8704.89, "output_tokens": 2048, "output_tok_s": 58.89, "total_tok_s": 252.82},
+    {"concurrency": 8, "requests": 16, "completed": 16, "success_rate": 1.0, "wall_s": 18.772, "ttft_p50_ms": 779.22, "ttft_p95_ms": 1091.27, "ttft_p99_ms": 1091.27, "tpot_p50_ms": 67.32, "tpot_p95_ms": 71.48, "e2e_p50_ms": 9375.97, "e2e_p95_ms": 9395.14, "output_tokens": 2048, "output_tok_s": 109.1, "total_tok_s": 467.98},
+    {"concurrency": 16, "requests": 16, "completed": 16, "success_rate": 1.0, "wall_s": 10.794, "ttft_p50_ms": 1391.86, "ttft_p95_ms": 2112.67, "ttft_p99_ms": 2112.67, "tpot_p50_ms": 73.02, "tpot_p95_ms": 81.44, "e2e_p50_ms": 10666.78, "e2e_p95_ms": 10792.35, "output_tokens": 2048, "output_tok_s": 189.73, "total_tok_s": 811.82},
+    {"concurrency": 32, "requests": 32, "completed": 32, "success_rate": 1.0, "wall_s": 14.094, "ttft_p50_ms": 2630.62, "ttft_p95_ms": 4157.76, "ttft_p99_ms": 4157.96, "tpot_p50_ms": 88.65, "tpot_p95_ms": 101.28, "e2e_p50_ms": 13888.45, "e2e_p95_ms": 14088.9, "output_tokens": 4096, "output_tok_s": 290.62, "total_tok_s": 1246.84}
+  ],
+  "prefix": {
+    "prefix_tokens_approx": 2048,
+    "concurrency": 8,
+    "cold_ttft_ms": 476.56,
+    "warm": {"requests": 16, "completed": 16, "success_rate": 1.0, "wall_s": 17.53, "ttft_p50_ms": 305.06, "ttft_p95_ms": 343.76, "ttft_p99_ms": 343.76, "tpot_p50_ms": 66.46, "tpot_p95_ms": 67.53, "e2e_p50_ms": 8748.1, "e2e_p95_ms": 8783.17, "output_tokens": 2048, "output_tok_s": 116.83, "total_tok_s": 1521.84},
+    "ttft_speedup_p50": 1.56
+  },
+  "batch": {
+    "requests": 32,
+    "completed": 32,
+    "concurrency": 16,
+    "wall_s": 20.419,
+    "items_per_min": 94.03,
+    "output_tok_s": 200.59,
+    "e2e_p95_ms": 10285.15,
+    "gpu_sample": {"gpu_name": "NVIDIA L4", "vram_used_mib": 20258, "vram_total_mib": 23034, "gpu_util_pct": 81.0, "power_w": 69.24}
+  },
+  "lifecycle": {
+    "cold_start_s": 198.763,
+    "sleep_s": 8.73,
+    "sleep_confirmed": true,
+    "wake_s": 1.779,
+    "post_wake_ttft_ms": 73.71,
+    "post_wake_ok": true,
+    "vram_before_mib": 20258,
+    "vram_sleeping_mib": 868,
+    "vram_after_wake_mib": 19996
+  }
+}
