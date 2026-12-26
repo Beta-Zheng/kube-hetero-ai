@@ -363,9 +363,11 @@ async def run_lifecycle_suite(
     engine: str,
     model: str,
     cold_start_s: float | None = None,
+    admin_api_key: str | None = None,
 ) -> dict:
     """Measure sleep/memory-release and wake/memory-resume latency plus post-wake TTFT."""
     before_gpu = sample_gpu_metrics()
+    sg_headers = {"Authorization": f"Bearer {admin_api_key}"} if admin_api_key else None
 
     t_sleep = time.monotonic()
     if engine == "vllm":
@@ -373,7 +375,7 @@ async def run_lifecycle_suite(
         status = (await client.get("/is_sleeping")).raise_for_status().json()
         sleep_confirmed = bool(status.get("is_sleeping"))
     else:
-        (await client.post("/release_memory_occupation", json={})).raise_for_status()
+        (await client.post("/release_memory_occupation", json={}, headers=sg_headers)).raise_for_status()
         sleep_confirmed = True
     sleep_s = time.monotonic() - t_sleep
     sleeping_gpu = sample_gpu_metrics()
@@ -382,7 +384,7 @@ async def run_lifecycle_suite(
     if engine == "vllm":
         (await client.post("/wake_up")).raise_for_status()
     else:
-        (await client.post("/resume_memory_occupation", json={})).raise_for_status()
+        (await client.post("/resume_memory_occupation", json={}, headers=sg_headers)).raise_for_status()
     wake_s = time.monotonic() - t_wake
 
     first_req = await send_stream_request(
@@ -574,6 +576,7 @@ async def execute_run(
     batch_concurrency: int,
     run_lifecycle: bool,
     cold_start_s: float | None = None,
+    admin_api_key: str | None = None,
     mock: bool = False,
     seed: int = 42,
 ) -> dict:
@@ -590,7 +593,9 @@ async def execute_run(
         )
         lifecycle_res = None
         if run_lifecycle:
-            lifecycle_res = await run_lifecycle_suite(client, engine, model, cold_start_s=cold_start_s)
+            lifecycle_res = await run_lifecycle_suite(
+                client, engine, model, cold_start_s=cold_start_s, admin_api_key=admin_api_key
+            )
 
     result = {
         "engine": engine,
@@ -628,6 +633,7 @@ async def main() -> None:
     p_run.add_argument("--batch-concurrency", type=int, default=16)
     p_run.add_argument("--skip-lifecycle", action="store_true")
     p_run.add_argument("--launch-cmd-json", help="Optional JSON argv to launch engine and measure cold start")
+    p_run.add_argument("--admin-api-key", help="Admin API key for SGLang admin_force endpoints (e.g. memory saver)")
     p_run.add_argument("--seed", type=int, default=42)
 
     p_rep = sub.add_parser("report", help="Render Markdown comparison from vLLM and SGLang results.json")
@@ -697,6 +703,7 @@ async def main() -> None:
             batch_concurrency=args.batch_concurrency,
             run_lifecycle=not args.skip_lifecycle,
             cold_start_s=cold_start_s,
+            admin_api_key=args.admin_api_key,
             mock=False,
             seed=args.seed,
         )

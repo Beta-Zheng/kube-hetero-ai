@@ -60,6 +60,7 @@ class ManagedEngine:
         self.batch_pod = ""
         self.batch_ready = False
         self.batch_proc = self.batch_task = None
+        self.admin_token = os.getenv("ENGINE_ADMIN_TOKEN", "")
         self.model = cfg.served_models[0]
         self.phase = "Idle"
         self.revision = secrets.token_hex(16)
@@ -172,6 +173,7 @@ class ManagedEngine:
         env.pop("ENGINE_BATCH_TOKEN", None)
         env.pop("VLLM_SERVER_DEV_MODE", None)
         env.pop("ENGINE_CONTROL_TOKEN", None)
+        env.pop("ENGINE_ADMIN_TOKEN", None)
         if self.sleep_limit >= 0 and not batch and self.backend == "vllm":
             env["VLLM_SERVER_DEV_MODE"] = "1"
         return env
@@ -271,7 +273,8 @@ class ManagedEngine:
                     raise RuntimeError("wake withdrawn")
             if self.backend == "sglang":
                 path = "/release_memory_occupation" if sleep else "/resume_memory_occupation"
-                (await client.post(self.url + path, json={})).raise_for_status()
+                headers = {"Authorization": f"Bearer {self.admin_token}"} if self.admin_token else None
+                (await client.post(self.url + path, json={}, headers=headers)).raise_for_status()
             else:
                 path = "/sleep?level=1" if sleep else "/wake_up"
                 (await client.post(self.url + path)).raise_for_status()

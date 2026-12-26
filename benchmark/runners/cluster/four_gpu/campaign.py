@@ -130,9 +130,10 @@ class Campaign:
         self.ids = ids
         for i, (s, d) in enumerate(zip(states, devices)):
             size = d["total_mib"]/1024
+            valid_vram = (abs(size-32) <= 2) if i < 2 else any(abs(size-t) <= 2.5 for t in (24, 40, 48, 80, 96))
             require(d["node_id"] == self.nodes[i] and d["uuid"].startswith("MX-" if i < 2 else "GPU-")
                     and 0 <= s["sample_age_s"] <= 10 and abs(size-s["vram_total_gb"]) <= 1
-                    and abs(size-(32 if i < 2 else 40)) <= 2 and 0 <= d["used_mib"] <= d["total_mib"],
+                    and valid_vram and 0 <= d["used_mib"] <= d["total_mib"],
                     f"hardware mismatch or stale telemetry at {self.nodes[i]}")
         require(states[-1]["device_uuid"] == devices[-1]["uuid"] and states[-1]["sleep_enabled"]
                 and states[-1]["batch_enabled"] and not devices[-1]["shared"], "elastic engine mismatch")
